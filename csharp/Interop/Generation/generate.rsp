@@ -1,0 +1,16 @@
+-f
+..\..\..\rust\include\parquet_sharp_rust_ffi.h
+-x
+c
+-n
+ParquetSharpRust.Interop.Generated
+-m
+Methods
+-o
+..\Generated\NativeMethods.cs
+-l
+parquet_sharp_rust_ffi
+-g
+helper-types
+-was
+*=Internal

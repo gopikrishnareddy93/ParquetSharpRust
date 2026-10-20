@@ -1,0 +1,1056 @@
+use std::ffi::c_void;
+use std::io::Write;
+use std::sync::Mutex;
+
+use parquet::file::reader::{FileReader, SerializedFileReader};
+use parquet::record::RowAccessor;
+
+use crate::parquet_file_writer::{CallbackSink, ColumnDefinition, ParquetFileWriter};
+
+struct Sink {
+    file: std::fs::File,
+    fail: bool,
+    calls: usize,
+}
+
+unsafe extern "C" fn write(context: *mut c_void, bytes: *const u8, length: usize) -> i32 {
+    let sink = unsafe { &*context.cast::<Mutex<Sink>>() };
+    let mut sink = sink.lock().unwrap();
+    sink.calls += 1;
+    if sink.fail {
+        return -1;
+    }
+    match sink
+        .file
+        .write_all(unsafe { std::slice::from_raw_parts(bytes, length) })
+    {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+fn create(sink: &Mutex<Sink>, compression: u32) -> ParquetFileWriter {
+    ParquetFileWriter::new(
+        CallbackSink {
+            context: sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "id".into(),
+                nullable: false,
+                field_id: 42,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "optional value".into(),
+                nullable: true,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ],
+        compression,
+    )
+    .unwrap()
+}
+
+#[test]
+fn version_six_struct_layout_is_stable_on_64_bit_targets() {
+    use crate::{
+        ffi::{PsrColumn, PsrColumnEncoding, PsrColumnOptions, PsrSortingColumn},
+        schema::PsrType,
+        writer_properties::PsrOptions,
+    };
+    assert_eq!(size_of::<usize>(), 8);
+    assert_eq!(size_of::<PsrType>(), 36);
+    assert_eq!(std::mem::offset_of!(PsrType, unit), 28);
+    assert_eq!(size_of::<PsrOptions>(), 56);
+    assert_eq!(std::mem::offset_of!(PsrOptions, page_size), 16);
+    assert_eq!(crate::psr_abi_version(), 6);
+    assert_eq!(size_of::<PsrColumn>(), 80);
+    assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
+    assert_eq!(std::mem::offset_of!(PsrColumn, schema_json), 64);
+    assert_eq!(std::mem::offset_of!(PsrColumn, schema_json_length), 72);
+    assert_eq!(size_of::<PsrColumnEncoding>(), 24);
+    assert_eq!(std::mem::offset_of!(PsrColumnEncoding, encoding), 16);
+    assert_eq!(size_of::<PsrColumnOptions>(), 32);
+    assert_eq!(std::mem::offset_of!(PsrColumnOptions, write_page_index), 26);
+    assert_eq!(size_of::<PsrSortingColumn>(), 8);
+    assert_eq!(std::mem::offset_of!(PsrSortingColumn, descending), 4);
+    assert_eq!(std::mem::offset_of!(PsrSortingColumn, nulls_first), 5);
+}
+
+#[test]
+fn finalized_metadata_export_owns_snapshot_and_resets_outputs_on_failure() {
+    use crate::ffi::*;
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    let generation = writer.append_row_group().unwrap();
+    let first = writer.next_column(generation).unwrap();
+    writer
+        .write_batch(generation, first, &[7, 11], &[])
+        .unwrap();
+    let second = writer.next_column(generation).unwrap();
+    writer
+        .write_batch(generation, second, &[9], &[1, 0])
+        .unwrap();
+    writer.metadata("source".into(), "snapshot".into()).unwrap();
+    let handle = Box::into_raw(Box::new(Mutex::new(writer))).cast();
+    let mut result = std::ptr::null_mut();
+    let mut length = 0;
+    let mut error = std::ptr::null_mut();
+    unsafe {
+        assert_ne!(
+            psr_writer_close_with_metadata(handle, std::ptr::null_mut(), &mut length, &mut error),
+            0
+        );
+        psr_error_free(error);
+        assert_eq!(
+            psr_writer_close_with_metadata(handle, &mut result, &mut length, &mut error),
+            0
+        );
+        assert!(error.is_null());
+        psr_writer_free(handle);
+        let snapshot = std::slice::from_raw_parts(result, length).to_vec();
+        psr_reader_buffer_free(result, length);
+        let bytes = std::fs::read(output.path()).unwrap();
+        assert_eq!(
+            snapshot,
+            crate::parquet_reader::metadata_json(&bytes, None).unwrap()
+        );
+        result = std::ptr::dangling_mut();
+        length = usize::MAX;
+        assert_ne!(
+            psr_writer_close_with_metadata(
+                std::ptr::null_mut(),
+                &mut result,
+                &mut length,
+                &mut error
+            ),
+            0
+        );
+        assert!(result.is_null());
+        assert_eq!(length, 0);
+        psr_error_free(error);
+    }
+}
+
+fn nested_columns() -> Vec<ColumnDefinition> {
+    [false, true]
+        .into_iter()
+        .enumerate()
+        .map(|(index, nullable)| ColumnDefinition {
+            name: "value".into(),
+            nullable,
+            field_id: index as i32 + 10,
+            data_type: crate::schema::PsrType {
+                physical: 1,
+                length: -1,
+                ..Default::default()
+            },
+        })
+        .collect()
+}
+
+fn nested_tree() -> serde_json::Value {
+    serde_json::json!({
+        "name": "records", "repetition": 0, "fieldId": 7, "logicalType": "none",
+        "children": [
+            {"name": "left", "repetition": 0, "fieldId": 1, "logicalType": "none",
+             "children": [
+                 {"name": "value", "repetition": 0, "fieldId": 10, "columnIndex": 0}
+             ]},
+            {"name": "right", "repetition": 0, "fieldId": -1, "logicalType": "none",
+             "children": [
+                 {"name": "inner", "repetition": 0, "fieldId": 2, "logicalType": "none",
+                  "children": [
+                      {"name": "value", "repetition": 1, "fieldId": 11, "columnIndex": 1}
+                  ]}
+             ]}
+        ]
+    })
+}
+
+#[test]
+fn ffi_required_groups_roundtrip_values_paths_and_schema_tree() {
+    use crate::ffi::*;
+    use crate::writer_properties::PsrOptions;
+    use std::ffi::CStr;
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let tree = nested_tree();
+    let json = serde_json::to_vec(&tree).unwrap();
+    let definitions = nested_columns();
+    let columns = definitions
+        .iter()
+        .enumerate()
+        .map(|(index, column)| PsrColumn {
+            name: column.name.as_ptr(),
+            name_length: column.name.len(),
+            nullable: column.nullable as u8,
+            field_id: column.field_id,
+            data_type: column.data_type,
+            schema_json: if index == 0 {
+                json.as_ptr()
+            } else {
+                std::ptr::null()
+            },
+            schema_json_length: if index == 0 { json.len() } else { 0 },
+        })
+        .collect::<Vec<_>>();
+    let path = b"right.inner.value";
+    let column_options = PsrColumnOptions {
+        path: path.as_ptr(),
+        path_length: path.len(),
+        compression: 1,
+        compression_level: i32::MIN,
+        dictionary: 0,
+        statistics: 0,
+        write_page_index: 0,
+    };
+    let options = PsrOptions {
+        compression: 0,
+        ..Default::default()
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut error = std::ptr::null_mut();
+    unsafe {
+        let status = psr_writer_create_with_column_options(
+            columns.as_ptr(),
+            columns.len(),
+            &options,
+            b"nested-test".as_ptr(),
+            11,
+            &column_options,
+            1,
+            &sink as *const _ as *mut c_void,
+            Some(write),
+            &mut handle,
+            &mut error,
+        );
+        assert_eq!(
+            status,
+            0,
+            "{}",
+            if error.is_null() {
+                "".into()
+            } else {
+                CStr::from_ptr(error).to_string_lossy()
+            }
+        );
+        let mut generation = 0;
+        assert_eq!(
+            psr_writer_append_row_group(handle, &mut generation, &mut error),
+            0
+        );
+        for (index, values, levels) in [
+            (0, vec![1_i32, 2, 3], vec![]),
+            (1, vec![10_i32, 30], vec![1_i16, 0, 1]),
+        ] {
+            let mut actual_index = u32::MAX;
+            assert_eq!(
+                psr_writer_next_column(handle, generation, &mut actual_index, &mut error),
+                0
+            );
+            assert_eq!(actual_index, index);
+            let bytes = values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                psr_writer_write_batch(
+                    handle,
+                    generation,
+                    index,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    values.len(),
+                    levels.as_ptr(),
+                    levels.len(),
+                    &mut error,
+                ),
+                0
+            );
+        }
+        assert_eq!(psr_writer_close(handle, &mut error), 0);
+        psr_writer_free(handle);
+    }
+    let bytes = std::fs::read(output.path()).unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&crate::parquet_reader::metadata_json(&bytes, None).unwrap())
+            .unwrap();
+    assert_eq!(metadata["schemaTree"], tree);
+    assert_eq!(
+        metadata["schema"][0]["path"],
+        serde_json::json!(["left", "value"])
+    );
+    assert_eq!(
+        metadata["schema"][1]["path"],
+        serde_json::json!(["right", "inner", "value"])
+    );
+    assert_eq!(
+        metadata["rowGroups"][0]["columns"][0]["compression"],
+        "UNCOMPRESSED"
+    );
+    assert_eq!(
+        metadata["rowGroups"][0]["columns"][1]["compression"],
+        "SNAPPY"
+    );
+    for (index, values, levels) in [
+        (0, serde_json::json!([1, 2, 3]), serde_json::Value::Null),
+        (1, serde_json::json!([10, 30]), serde_json::json!([1, 0, 1])),
+    ] {
+        let column: serde_json::Value = serde_json::from_slice(
+            &crate::parquet_reader::column_json(&bytes, 0, index, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(column["recordCount"], 3);
+        assert_eq!(column["values"], values);
+        assert_eq!(column["definitionLevels"], levels);
+    }
+}
+
+#[test]
+fn writer_rejects_unsupported_or_inconsistent_schema_trees() {
+    let mut cases = Vec::new();
+    for repetition in [2, 3] {
+        let mut tree = nested_tree();
+        tree["children"][0]["repetition"] = repetition.into();
+        cases.push(tree);
+    }
+    for logical in ["list", "map", "unsupported"] {
+        let mut tree = nested_tree();
+        tree["children"][0]["logicalType"] = logical.into();
+        cases.push(tree);
+    }
+    for (key, value) in [
+        ("repetition", serde_json::json!(2)),
+        ("columnIndex", serde_json::json!(1)),
+        ("name", serde_json::json!("wrong")),
+        ("fieldId", serde_json::json!(99)),
+        ("children", serde_json::json!([])),
+        ("physicalType", serde_json::json!("DOUBLE")),
+    ] {
+        let mut tree = nested_tree();
+        tree["children"][0]["children"][0][key] = value;
+        cases.push(tree);
+    }
+    let mut missing = nested_tree();
+    missing["children"].as_array_mut().unwrap().pop();
+    cases.push(missing);
+    let mut duplicate = nested_tree();
+    duplicate["children"][1]["name"] = "left".into();
+    cases.push(duplicate);
+    for tree in cases {
+        let json = serde_json::to_vec(&tree).unwrap();
+        assert!(
+            crate::schema::writer_schema(&nested_columns(), Some(&json)).is_err(),
+            "{tree}"
+        );
+    }
+    let mut invalid_type = nested_columns();
+    invalid_type[1].data_type.physical = u32::MAX;
+    assert!(
+        crate::schema::writer_schema(
+            &invalid_type,
+            Some(&serde_json::to_vec(&nested_tree()).unwrap())
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn nested_binary_columns_use_full_paths_for_automatic_dictionaries() {
+    use crate::writer_properties::PsrOptions;
+    use crate::writer_properties::WriterAdvancedOptions;
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut columns = nested_columns();
+    columns[1].data_type.physical = 5;
+    columns[1].data_type.logical = 2;
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        columns,
+        PsrOptions {
+            compression: 0,
+            dictionary: 2,
+            ..Default::default()
+        },
+        "nested-test".into(),
+        vec![],
+        WriterAdvancedOptions {
+            schema_json: Some(serde_json::to_vec(&nested_tree()).unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 0, &[1, 2, 3], &[]))
+        .unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_encoded(generation, 1, b"\x01\0\0\0a\x01\0\0\0a", 2, &[1, 0, 1]))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+    let bytes = std::fs::read(output.path()).unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&crate::parquet_reader::metadata_json(&bytes, None).unwrap())
+            .unwrap();
+    assert!(
+        metadata["rowGroups"][0]["columns"][1]["encodings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|encoding| encoding == "RLE_DICTIONARY")
+    );
+    let column: serde_json::Value =
+        serde_json::from_slice(&crate::parquet_reader::column_json(&bytes, 0, 1, None).unwrap())
+            .unwrap();
+    assert_eq!(column["values"], serde_json::json!([[97], [97]]));
+    assert_eq!(column["definitionLevels"], serde_json::json!([1, 0, 1]));
+}
+
+#[test]
+fn repeated_batches_preserve_null_empty_and_nullable_elements_and_reject_invalid_levels() {
+    use crate::writer_properties::PsrOptions;
+    use crate::writer_properties::WriterAdvancedOptions;
+    let schema = serde_json::to_vec(&serde_json::json!({
+        "name": "schema", "repetition": 0, "fieldId": -1, "logicalType": "none",
+        "children": [{
+            "name": "values", "repetition": 1, "fieldId": 7, "logicalType": "list",
+            "children": [{
+                "name": "list", "repetition": 2, "fieldId": -1, "logicalType": "none",
+                "children": [{"name": "element", "repetition": 1, "fieldId": 77, "columnIndex": 0}]
+            }]
+        }]
+    }))
+    .unwrap();
+    for invalid in 0..6 {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let sink = Mutex::new(Sink {
+            file: output.reopen().unwrap(),
+            fail: false,
+            calls: 0,
+        });
+        let mut writer = ParquetFileWriter::with_advanced_options(
+            CallbackSink {
+                context: &sink as *const _ as usize,
+                callback: write,
+                enabled: true,
+            },
+            vec![ColumnDefinition {
+                name: "element".into(),
+                nullable: true,
+                field_id: 77,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            }],
+            PsrOptions::default(),
+            "repeated-test".into(),
+            vec![],
+            WriterAdvancedOptions {
+                schema_json: Some(schema.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+        writer.apply(|w| w.next_column(generation)).unwrap();
+        let bytes = [10_i32, 30]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>();
+        match invalid {
+            0 => {
+                writer
+                    .apply(|w| {
+                        w.write_encoded_levels(
+                            generation,
+                            0,
+                            &bytes,
+                            2,
+                            &[0, 1, 2, 3, 2, 3],
+                            &[0, 0, 0, 0, 1, 1],
+                        )
+                    })
+                    .unwrap();
+                writer
+                    .apply(|w| w.write_encoded_levels(generation, 0, &[], 0, &[1], &[0]))
+                    .unwrap();
+                writer.apply(ParquetFileWriter::close).unwrap();
+                let data = std::fs::read(output.path()).unwrap();
+                let column: serde_json::Value = serde_json::from_slice(
+                    &crate::parquet_reader::column_json(&data, 0, 0, None).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(column["recordCount"], 7);
+                assert_eq!(column["values"], serde_json::json!([10, 30]));
+                assert_eq!(
+                    column["definitionLevels"],
+                    serde_json::json!([0, 1, 2, 3, 2, 3, 1])
+                );
+                assert_eq!(
+                    column["repetitionLevels"],
+                    serde_json::json!([0, 0, 0, 0, 1, 1, 0])
+                );
+                let reader = SerializedFileReader::new(output.reopen().unwrap()).unwrap();
+                assert_eq!(reader.metadata().file_metadata().num_rows(), 5);
+            }
+            1 => assert!(
+                writer
+                    .apply(|w| w.write_encoded_levels(generation, 0, &bytes, 2, &[3, 3], &[1, 1]))
+                    .is_err()
+            ),
+            2 => assert!(
+                writer
+                    .apply(|w| w.write_encoded_levels(generation, 0, &bytes, 2, &[3, 3], &[0, 2]))
+                    .is_err()
+            ),
+            3 => assert!(
+                writer
+                    .apply(|w| w.write_encoded_levels(generation, 0, &bytes, 2, &[3, 3], &[0]))
+                    .is_err()
+            ),
+            4 => assert!(
+                writer
+                    .apply(|w| w.write_encoded_levels(generation, 0, &[], 0, &[1, 1], &[0, 1]))
+                    .is_err()
+            ),
+            _ => assert!(
+                writer
+                    .apply(|w| w.write_encoded(generation, 0, &bytes, 2, &[3, 3]))
+                    .is_err()
+            ),
+        }
+    }
+}
+
+#[test]
+fn metadata_preserves_unsupported_shapes_but_value_reads_reject_them() {
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+    use std::sync::Arc;
+
+    for (message, repetition, logical) in [
+        (
+            "message root { REPEATED group g { REQUIRED INT32 v; } }",
+            2,
+            "none",
+        ),
+        (
+            "message root { REQUIRED group g { REPEATED INT32 v; } }",
+            0,
+            "none",
+        ),
+        (
+            "message root { REQUIRED group g (LIST) { REPEATED INT32 v; } }",
+            0,
+            "list",
+        ),
+    ] {
+        let schema = Arc::new(parse_message_type(message).unwrap());
+        let descriptor = parquet::schema::types::SchemaDescriptor::new(Arc::clone(&schema));
+        let mut writer =
+            SerializedFileWriter::new(std::io::Cursor::new(Vec::new()), schema, Default::default())
+                .unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        let mut index = 0;
+        while let Some(mut column) = group.next_column().unwrap() {
+            let repetitions = (descriptor.column(index).max_rep_level() > 0).then_some([0_i16]);
+            let definitions = [descriptor.column(index).max_def_level()];
+            column
+                .typed::<parquet::data_type::Int32Type>()
+                .write_batch(
+                    &[42],
+                    Some(&definitions),
+                    repetitions.as_ref().map(|levels| levels.as_slice()),
+                )
+                .unwrap();
+            column.close().unwrap();
+            index += 1;
+        }
+        group.close().unwrap();
+        let bytes = writer.into_inner().unwrap().into_inner();
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&crate::parquet_reader::metadata_json(&bytes, None).unwrap())
+                .unwrap();
+        assert_eq!(
+            metadata["schemaTree"]["children"][0]["repetition"],
+            repetition
+        );
+        assert_eq!(
+            metadata["schemaTree"]["children"][0]["logicalType"],
+            logical
+        );
+        assert!(
+            crate::parquet_reader::column_json(&bytes, 0, 0, None).is_err(),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn per_column_page_indexes_write_only_the_selected_column_indexes_and_offsets() {
+    use crate::writer_properties::WriterAdvancedOptions;
+    use crate::writer_properties::{ColumnOptions, PsrOptions};
+
+    for global in [false, true] {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let sink = Mutex::new(Sink {
+            file: output.reopen().unwrap(),
+            fail: false,
+            calls: 0,
+        });
+        let names = ["literal.dot", "other"];
+        let mut writer = ParquetFileWriter::with_advanced_options(
+            CallbackSink {
+                context: &sink as *const _ as usize,
+                callback: write,
+                enabled: true,
+            },
+            names
+                .iter()
+                .map(|name| ColumnDefinition {
+                    name: (*name).into(),
+                    nullable: false,
+                    field_id: -1,
+                    data_type: crate::schema::PsrType {
+                        physical: 1,
+                        length: -1,
+                        ..Default::default()
+                    },
+                })
+                .collect(),
+            PsrOptions {
+                page_size: 128,
+                batch_size: 16,
+                ..Default::default()
+            },
+            "selective-index-test".into(),
+            vec![ColumnOptions {
+                path: names[usize::from(global)].into(),
+                encoding: None,
+                compression: None,
+                compression_level: None,
+                dictionary: None,
+                statistics: if global { Some(false) } else { None },
+                page_index: Some(!global),
+            }],
+            WriterAdvancedOptions {
+                write_page_index: global,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let values: Vec<i32> = (0..2048).collect();
+        for _ in 0..2 {
+            let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+            for column in 0..2 {
+                writer.apply(|w| w.next_column(generation)).unwrap();
+                writer
+                    .apply(|w| w.write_batch(generation, column, &values, &[]))
+                    .unwrap();
+            }
+            writer.apply(|w| w.close_row_group(generation)).unwrap();
+        }
+        writer.apply(ParquetFileWriter::close).unwrap();
+        let reader = SerializedFileReader::new(output.reopen().unwrap()).unwrap();
+        for row_group in reader.metadata().row_groups() {
+            for column in 0..2 {
+                assert_eq!(
+                    row_group.column(column).column_index_offset().is_some(),
+                    column == 0
+                );
+                assert_eq!(
+                    row_group.column(column).offset_index_offset().is_some(),
+                    column == 0
+                );
+                assert_eq!(
+                    row_group.column(column).statistics().is_some(),
+                    !global || column == 0
+                );
+            }
+        }
+        let rows: Vec<_> = reader
+            .get_row_iter(None)
+            .unwrap()
+            .map(|row| row.unwrap().get_int(0).unwrap())
+            .collect();
+        assert_eq!(rows, [values.clone(), values].concat());
+    }
+}
+
+#[test]
+fn unaligned_numeric_batches_use_the_copy_path() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 0);
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    let mut aligned = [0_u32; 3];
+    // u32 has no padding; use a one-byte offset to exercise an unaligned ABI input.
+    let bytes = unsafe {
+        std::slice::from_raw_parts_mut(aligned.as_mut_ptr().cast::<u8>(), size_of_val(&aligned))
+    };
+    bytes[1..5].copy_from_slice(&i32::MIN.to_le_bytes());
+    bytes[5..9].copy_from_slice(&i32::MAX.to_le_bytes());
+    writer
+        .apply(|w| w.write_encoded(generation, 0, &bytes[1..9], 2, &[]))
+        .unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_encoded(generation, 1, &[], 0, &[0, 0]))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+    let reader = SerializedFileReader::new(output.reopen().unwrap()).unwrap();
+    let values: Vec<_> = reader
+        .get_row_iter(None)
+        .unwrap()
+        .map(|row| row.unwrap().get_int(0).unwrap())
+        .collect();
+    assert_eq!(values, vec![i32::MIN, i32::MAX]);
+}
+
+#[test]
+fn advanced_writer_options_write_sorting_and_page_index_metadata() {
+    use crate::writer_properties::PsrOptions;
+    use crate::writer_properties::{ColumnEncoding, WriterAdvancedOptions};
+    use parquet::file::metadata::SortingColumn;
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "id".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "rank".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ],
+        PsrOptions::default(),
+        "test".into(),
+        vec![],
+        WriterAdvancedOptions {
+            default_encoding: 0,
+            column_encodings: vec![ColumnEncoding {
+                path: "id".into(),
+                encoding: 0,
+            }],
+            write_page_index: true,
+            sorting_columns: vec![SortingColumn {
+                column_idx: 1,
+                descending: true,
+                nulls_first: false,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 0, &[1, 2, 3], &[]))
+        .unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 1, &[3, 2, 1], &[]))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let reader = SerializedFileReader::new(output.reopen().unwrap()).unwrap();
+    let row_group = reader.metadata().row_group(0);
+    assert_eq!(
+        row_group.sorting_columns().unwrap(),
+        &[SortingColumn {
+            column_idx: 1,
+            descending: true,
+            nulls_first: false,
+        }]
+    );
+    for column in 0..2 {
+        assert!(row_group.column(column).column_index_offset().is_some());
+        assert!(row_group.column(column).offset_index_offset().is_some());
+    }
+}
+
+#[test]
+fn malformed_batches_fault_the_writer() {
+    for (bytes, count, levels) in [
+        (vec![1, 2, 3], 1, vec![]),
+        (vec![0; 4], usize::MAX, vec![]),
+        (vec![0; 4], 1, vec![1]),
+    ] {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let sink = Mutex::new(Sink {
+            file: output.reopen().unwrap(),
+            fail: false,
+            calls: 0,
+        });
+        let mut writer = create(&sink, 0);
+        let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+        writer.apply(|w| w.next_column(generation)).unwrap();
+        assert!(
+            writer
+                .apply(|w| w.write_encoded(generation, 0, &bytes, count, &levels))
+                .is_err()
+        );
+        assert!(writer.apply(ParquetFileWriter::close).is_err());
+    }
+}
+
+#[test]
+fn repeated_batches_multiple_groups_and_nullable_values_round_trip() {
+    for compression in [0, 1, 2, 4] {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let sink = Mutex::new(Sink {
+            file: output.reopen().unwrap(),
+            fail: false,
+            calls: 0,
+        });
+        let mut writer = create(&sink, compression);
+        for _ in 0..2 {
+            let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+            assert_eq!(writer.apply(|w| w.next_column(generation)).unwrap(), 0);
+            writer
+                .apply(|w| w.write_batch(generation, 0, &[1, 2], &[]))
+                .unwrap();
+            writer
+                .apply(|w| w.write_batch(generation, 0, &[3], &[]))
+                .unwrap();
+            assert_eq!(writer.apply(|w| w.next_column(generation)).unwrap(), 1);
+            writer
+                .apply(|w| w.write_batch(generation, 1, &[7], &[1, 0]))
+                .unwrap();
+            writer
+                .apply(|w| w.write_batch(generation, 1, &[9], &[1]))
+                .unwrap();
+        }
+        writer
+            .apply(|w| w.metadata("application".into(), "test".into()))
+            .unwrap();
+        writer.apply(ParquetFileWriter::close).unwrap();
+        let reader = SerializedFileReader::new(output.reopen().unwrap()).unwrap();
+        assert_eq!(reader.metadata().num_row_groups(), 2);
+        assert_eq!(reader.metadata().file_metadata().num_rows(), 6);
+        assert_eq!(
+            reader
+                .metadata()
+                .file_metadata()
+                .schema_descr()
+                .column(0)
+                .self_type()
+                .get_basic_info()
+                .id(),
+            42
+        );
+        let rows: Vec<_> = reader
+            .get_row_iter(None)
+            .unwrap()
+            .map(|row| {
+                let row = row.unwrap();
+                (row.get_int(0).unwrap(), row.get_int(1).ok())
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (1, Some(7)),
+                (2, None),
+                (3, Some(9)),
+                (1, Some(7)),
+                (2, None),
+                (3, Some(9))
+            ]
+        );
+        let metadata = reader
+            .metadata()
+            .file_metadata()
+            .key_value_metadata()
+            .unwrap();
+        assert!(
+            metadata
+                .iter()
+                .any(|kv| kv.key == "application" && kv.value.as_deref() == Some("test"))
+        );
+    }
+}
+
+#[test]
+fn failure_removes_temporary_chunks_and_faults_writer() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    let path = writer.active.as_ref().unwrap().temporary_path();
+    writer
+        .apply(|w| w.write_batch(generation, 0, &[1], &[]))
+        .unwrap();
+    assert!(path.exists());
+    assert!(
+        writer
+            .apply(ParquetFileWriter::close)
+            .unwrap_err()
+            .to_string()
+            .contains("missing columns")
+    );
+    assert!(!path.exists());
+    assert!(writer.apply(ParquetFileWriter::append_row_group).is_err());
+}
+
+#[test]
+fn unequal_row_counts_are_rejected() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 0, &[1, 2], &[]))
+        .unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 1, &[1], &[1]))
+        .unwrap();
+    assert!(
+        writer
+            .apply(ParquetFileWriter::close)
+            .unwrap_err()
+            .to_string()
+            .contains("row counts")
+    );
+}
+
+#[test]
+fn drop_never_calls_managed_sink_even_after_failure() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 0, &[1], &[]))
+        .unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 1, &[], &[0]))
+        .unwrap();
+    sink.lock().unwrap().fail = true;
+    assert!(writer.apply(ParquetFileWriter::close).is_err());
+    let calls = sink.lock().unwrap().calls;
+    drop(writer);
+    assert_eq!(calls, sink.lock().unwrap().calls);
+}
+
+#[test]
+fn abandoning_unfinished_writer_does_not_flush_buffered_output() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    let calls = sink.lock().unwrap().calls;
+    drop(writer);
+    assert_eq!(calls, sink.lock().unwrap().calls);
+}
+
+#[test]
+fn successful_close_removes_staged_column_files() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 0, &[1], &[]))
+        .unwrap();
+    let first = writer.active.as_ref().unwrap().temporary_path();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    let second = writer.active.as_ref().unwrap().temporary_path();
+    writer
+        .apply(|w| w.write_batch(generation, 1, &[], &[0]))
+        .unwrap();
+    assert!(first.exists() && second.exists());
+    writer.apply(ParquetFileWriter::close).unwrap();
+    assert!(!first.exists() && !second.exists());
+}

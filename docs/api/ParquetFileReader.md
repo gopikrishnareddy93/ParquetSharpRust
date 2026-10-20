@@ -1,0 +1,25 @@
+# ParquetFileReader
+
+[Scope and compatibility](../compatibility-contract.md)
+
+Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
+Declared public members only; optional defaults and nullable-reference annotations are omitted.
+Ticks compare signatures, not behavior, supported values, or full generic constraints.
+
+Framework base: `object` (framework-inherited members excluded).
+
+| Class / type | Function or member | ParquetSharp | ParquetSharpRust |
+|---|---|:---:|:---:|
+| `ParquetFileReader` | Type declaration (class) | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(ParquetSharp.IO.RandomAccessFile randomAccessFile)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(ParquetSharp.IO.RandomAccessFile randomAccessFile, ParquetSharp.ReaderProperties readerProperties)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(Stream stream, ParquetSharp.ReaderProperties readerProperties, bool leaveOpen)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(Stream stream, bool leaveOpen)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(string path)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(string path, ParquetSharp.ReaderProperties readerProperties)` | ✓ | ✓ |
+| `ParquetFileReader` | `void Close()` | ✓ | ✓ |
+| `ParquetFileReader` | `void Dispose()` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetSharp.RowGroupReader RowGroup(int i)` | ✓ | ✓ |
+| `ParquetFileReader` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |
+| `ParquetFileReader` | `property ParquetSharp.LogicalReadConverterFactory LogicalReadConverterFactory { get; set; }` | ✓ | ✓ |
+| `ParquetFileReader` | `property ParquetSharp.LogicalTypeFactory LogicalTypeFactory { get; set; }` | ✓ | ✓ |

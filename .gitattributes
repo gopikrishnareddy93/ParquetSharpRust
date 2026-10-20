@@ -1,2 +1,5 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Use LF for text files in the repository and working tree on every platform.
+* text=auto eol=lf
+*.sh text eol=lf
+/csharp/Interop/Generated/NativeMethods.cs text eol=lf
+/rust/include/parquet_sharp_rust_ffi.h text eol=lf

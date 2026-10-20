@@ -1,0 +1,70 @@
+using System;
+
+namespace ParquetSharpRust;
+
+public sealed class RowGroupWriter : IDisposable
+{
+    internal RowGroupWriter(ParquetFileWriter parquetFileWriter, ulong generation, bool buffered, int numColumns)
+    {
+        ParquetFileWriter = parquetFileWriter;
+        _generation = generation;
+        _buffered = buffered;
+        _columns = new ColumnWriter?[numColumns];
+    }
+
+    public ParquetFileWriter ParquetFileWriter { get; }
+
+    public bool Buffered => _buffered;
+
+    public int CurrentColumn => ParquetFileWriter.GetCurrentColumn(_generation);
+
+    public int NumColumns => ParquetFileWriter.GetNumColumns(_generation);
+
+    public long NumRows => ParquetFileWriter.GetNumRows(_generation);
+    public long TotalBytesWritten => throw new NotImplementedException();
+    public long TotalCompressedBytes => throw new NotImplementedException();
+
+    public ColumnWriter NextColumn()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+        if (_closed) throw new InvalidOperationException("The row group writer is closed.");
+        var index = ParquetFileWriter.GetCurrentColumn(_generation) + 1;
+        if ((uint)index >= (uint)_columns.Length)
+            throw new InvalidOperationException("All columns have already been requested.");
+        var column = ParquetFileWriter.NextColumn(_generation);
+        _columns[index] = column;
+        return column;
+    }
+
+    public ColumnWriter Column(int i)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+        if (_closed) throw new InvalidOperationException("The row group writer is closed.");
+        if ((uint)i >= (uint)_columns.Length) throw new ArgumentOutOfRangeException(nameof(i));
+        if (_columns[i] != null) return _columns[i]!;
+        if (i != ParquetFileWriter.GetCurrentColumn(_generation) + 1)
+            throw new InvalidOperationException("Columns must be requested in schema order.");
+        var column = ParquetFileWriter.NextColumn(_generation);
+        _columns[i] = column;
+        return column;
+    }
+
+    public void Close()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+        if (_closed) return;
+        ParquetFileWriter.CloseRowGroup(_generation);
+        _closed = true;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+    }
+
+    private readonly ulong _generation;
+    private readonly bool _buffered;
+    private readonly ColumnWriter?[] _columns;
+    private bool _disposed;
+    private bool _closed;
+}

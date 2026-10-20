@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "Apache.Arrow": {
+        "type": "Transitive",
+        "resolved": "18.0.0",
+        "contentHash": "YaWKYdyPhTFCcrqT5F1KmIkNdKO7lQg+TAyg8sdQg8Xw3CE3jyjdixlOoTT36Af15O0z5CUIYfnkEzm9Lix+Hg=="
+      },
+      "PackageTest.a74c9e2b": {
+        "type": "Project",
+        "dependencies": {
+          "Apache.Arrow": "[18.0.0, )"
+        }
+      }
+    },
+    "net8.0": {
+      "Apache.Arrow": {
+        "type": "Transitive",
+        "resolved": "18.0.0",
+        "contentHash": "YaWKYdyPhTFCcrqT5F1KmIkNdKO7lQg+TAyg8sdQg8Xw3CE3jyjdixlOoTT36Af15O0z5CUIYfnkEzm9Lix+Hg=="
+      },
+      "PackageTest.a74c9e2b": {
+        "type": "Project",
+        "dependencies": {
+          "Apache.Arrow": "[18.0.0, )"
+        }
+      }
+    }
+  }
+}
