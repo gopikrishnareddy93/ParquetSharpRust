@@ -1,8 +1,8 @@
 # Arrow bridge
 
-`ParquetSharpRust.Arrow` provides a managed Apache.Arrow 18 bridge over the existing
-Rust-backed flat-column reader/writer. The API matrices in this directory describe
-**signature availability**, not unrestricted compatibility.
+`ParquetSharpRust.Arrow` provides a managed Apache.Arrow 18 bridge over the existing Rust-backed flat-column reader/writer.
+
+The API matrices in this directory document **signature availability**. Supported data mappings and execution behavior are described below.
 
 ## Supported data
 
@@ -123,7 +123,4 @@ silently ignoring them. Default representation/settings do not enable unsupporte
 types. `ArrowReaderProperties` is mutable until disposed; readers snapshot the
 batch size at construction.
 
-Core FFI, nested-schema, and memory/IO changes would be needed for a native
-zero-copy bridge, nested arrays, or reader parallelism/pre-buffering. Generic
-fixed-binary writing requires additional core column/schema support.
-None of those surfaces are modified by this bridge.
+Native zero-copy transfer, nested arrays, and reader parallelism/pre-buffering require further FFI, schema, and memory/IO integration. Generic fixed-binary writing requires additional core column/schema support. The current bridge uses the existing core APIs.
