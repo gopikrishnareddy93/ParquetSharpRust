@@ -1,5 +1,7 @@
 # ParquetSharpRust
 
+[![Build and package](https://github.com/gopikrishnareddy93/ParquetSharpRust/actions/workflows/build.yml/badge.svg)](https://github.com/gopikrishnareddy93/ParquetSharpRust/actions/workflows/build.yml)
+
 ## Introduction
 
 **ParquetSharpRust** is an independent .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files.
