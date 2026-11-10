@@ -6,7 +6,7 @@
 
 **ParquetSharpRust** is an independent .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files.
 
-ParquetSharpRust connects C# to the [Apache arrow-rs Parquet implementation](https://github.com/apache/arrow-rs) through P/Invoke. It offers [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs backed by Rust rather than Apache Parquet C++.
+ParquetSharpRust connects C# to the Rust [`parquet` crate](https://crates.io/crates/parquet) through a native FFI (Foreign Function Interface) layer. It offers [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs backed by Rust rather than Apache Parquet C++.
 
 The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [API reference](docs/api) and [planned support](#planned-support). ParquetSharpRust is independently developed. It is not an official ParquetSharp backend, and migrating may require code changes.
 
@@ -30,7 +30,7 @@ The Rust Parquet crate has useful building blocks: [typed column writers](https:
 Features also reach different implementations at different times. Some examples that make the Rust backend interesting:
 
 - **FLOAT16:** the [Parquet implementation-status table](https://parquet.apache.org/docs/file-format/implementationstatus/#logical-types) records support in Rust 49.0.0 (November 2023), ahead of Arrow C++ 15.0.0 (January 2024).
-- **ALP floating-point encoding:** the [Rust 60.0.0 release](https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/) identifies arrow-rs as the first Parquet implementation to support it.
+- **ALP floating-point encoding:** the [Rust 60.0.0 release](https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/) identifies the Rust Parquet implementation as the first to support it.
 - **Variant and reader controls:** [Rust 57.0.0](https://arrow.apache.org/blog/2025/10/30/arrow-rs-57.0.0/) added normal and shredded Variant read/write support; 60.0.0 added public page-index decoders and APIs for supplying external or cached indexes.
 
 These are upstream capabilities, not a list of features currently exposed by ParquetSharpRust. They suggest possible directions for the wrapper; they do not establish that Rust always gets features first.
@@ -43,7 +43,7 @@ Corrections to the documentation, comparisons, and implementation are welcome, a
 
 For NuGet installation and usage, see the [package README](README.NuGet.md).
 
-The following examples write and then read a Parquet file with three columns representing a timeseries of object-value pairs. They use the low-level API for native .NET types. A bounded [Arrow-based API](docs/api/Arrow/README.md) is also available.
+The following examples write and then read a Parquet file with three columns representing a timeseries of object-value pairs. They use the low-level API for native .NET types. A bounded [Arrow integration API](docs/api/Arrow/README.md) is also available.
 
 ### 1. Initialize a new project
 
@@ -224,7 +224,7 @@ Current releases include Windows x64 and glibc-based Linux x64 native libraries 
 
 ### Backend and API coverage
 
-The backend is Rust arrow-rs, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas support required/optional groups and canonical three-level LIST/MAP values. Flat class/struct rows and tuple arities 1–7 are supported.
+The backend is the Rust `parquet` crate, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas support required/optional groups and canonical three-level LIST/MAP values. Flat class/struct rows and tuple arities 1–7 are supported.
 
 ### Writer defaults
 

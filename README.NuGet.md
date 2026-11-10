@@ -1,6 +1,6 @@
 # ParquetSharpRust
 
-ParquetSharpRust is a .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files, backed by the [Apache arrow-rs Parquet implementation](https://github.com/apache/arrow-rs).
+ParquetSharpRust is a .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files, backed by the Rust [`parquet` crate](https://crates.io/crates/parquet).
 
 ParquetSharpRust is an independently developed library with [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs. It is not an official ParquetSharp backend, and migrating may require code changes.
 
