@@ -145,9 +145,9 @@ Parquet.Net is a benchmark-only dependency; it is not used by the production
 ParquetSharpRust package. Its own dependencies include RecyclableMemoryStream;
 these results are not a controlled A/B test of that component.
 
-The project targets .NET 8, .NET 10, and .NET 11 RC3. Select `-f net8.0` or `-f net11.0` for a separate runtime comparison; do not compare runtimes as though they were an implementation-only change.
+The project targets .NET 8, .NET 10, and .NET 11. Select `-f net8.0` or `-f net11.0` for a separate runtime comparison; do not compare runtimes as though they were an implementation-only change.
 
-The .NET 11 RC3 target uses BenchmarkDotNet 0.16.0-preview.2 for runtime support. The .NET 8 and .NET 10 targets retain BenchmarkDotNet 0.15.8.
+The .NET 11 target uses BenchmarkDotNet 0.16.0-preview.2 for runtime support. The .NET 8 and .NET 10 targets retain BenchmarkDotNet 0.15.8.
 
 ## Buffering and conversion changes
 

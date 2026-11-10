@@ -6,9 +6,9 @@
 
 **ParquetSharpRust** is an independent .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files.
 
-ParquetSharpRust connects C# to the [Apache arrow-rs Parquet implementation](https://github.com/apache/arrow-rs) through P/Invoke. It offers [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs backed by Rust rather than Apache Parquet C++.
+ParquetSharpRust connects C# to the Rust [`parquet` crate](https://crates.io/crates/parquet) through a native FFI (Foreign Function Interface) layer. It offers [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs backed by Rust rather than Apache Parquet C++.
 
-The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [compatibility contract](docs/compatibility-contract.md) and [known limitations](#known-limitations). This is an independent project, not an official ParquetSharp backend or a drop-in replacement.
+The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [API reference](docs/api) and [planned support](#planned-support). ParquetSharpRust is independently developed. It is not an official ParquetSharp backend, and migrating may require code changes.
 
 Supported platforms:
 
@@ -17,7 +17,7 @@ Supported platforms:
 | x64 | ✓ | ✓ | ✗ |
 | arm64 | ✗ | ✗ | ✗ |
 
-Managed assets target **.NET 8, .NET 10, and .NET 11 RC3**. Other platforms and architectures are deferred.
+Managed assets target **.NET 8, .NET 10, and .NET 11**. Support for additional platforms and architectures is planned for future releases.
 
 ## Why a new Parquet library?
 
@@ -30,18 +30,20 @@ The Rust Parquet crate has useful building blocks: [typed column writers](https:
 Features also reach different implementations at different times. Some examples that make the Rust backend interesting:
 
 - **FLOAT16:** the [Parquet implementation-status table](https://parquet.apache.org/docs/file-format/implementationstatus/#logical-types) records support in Rust 49.0.0 (November 2023), ahead of Arrow C++ 15.0.0 (January 2024).
-- **ALP floating-point encoding:** the [Rust 60.0.0 release](https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/) identifies arrow-rs as the first Parquet implementation to support it.
+- **ALP floating-point encoding:** the [Rust 60.0.0 release](https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/) identifies the Rust Parquet implementation as the first to support it.
 - **Variant and reader controls:** [Rust 57.0.0](https://arrow.apache.org/blog/2025/10/30/arrow-rs-57.0.0/) added normal and shredded Variant read/write support; 60.0.0 added public page-index decoders and APIs for supplying external or cached indexes.
 
 These are upstream capabilities, not a list of features currently exposed by ParquetSharpRust. They suggest possible directions for the wrapper; they do not establish that Rust always gets features first.
 
 Rust's ownership model and automatic cleanup are also appealing for managing native lifetimes. They are not a guarantee against memory leaks: [safe Rust can still leak resources](https://doc.rust-lang.org/std/mem/fn.forget.html), and this library's unsafe interop boundary still needs care. We have not established a memory-leak advantage over ParquetSharp. Dispose readers and writers, and call `Close()` when write failures need to be observed.
 
-This is a work in progress. Corrections to the documentation, comparisons, and implementation are welcome, along with fixes and reproducible reports of discrepancies.
+Corrections to the documentation, comparisons, and implementation are welcome, along with fixes and reproducible reports of discrepancies.
 
 ## Quickstart
 
-The following examples write and then read a Parquet file with three columns representing a timeseries of object-value pairs. They use the low-level API for native .NET types. A bounded [Arrow-based API](docs/api/Arrow/README.md) is also available.
+For NuGet installation and usage, see the [package README](README.NuGet.md).
+
+The following examples write and then read a Parquet file with three columns representing a timeseries of object-value pairs. They use the low-level API for native .NET types. A bounded [Arrow integration API](docs/api/Arrow/README.md) is also available.
 
 ### 1. Initialize a new project
 
@@ -184,7 +186,7 @@ Timestamp: 2025-01-25 10:16:25 AM, ObjectId: 2, Value: 4.56
 
 ## Documentation
 
-See the [API reference](docs/api) and [compatibility contract](docs/compatibility-contract.md). Type-specific pages cover [Arrow](docs/api/Arrow/README.md), [encryption](docs/api/Encryption), [I/O](docs/api/IO), [row-oriented APIs](docs/api/RowOriented), and [schemas](docs/api/Schema).
+See the [API reference](docs/api) and [major differences from ParquetSharp](#major-differences-from-parquetsharp). Type-specific pages cover [Arrow](docs/api/Arrow/README.md), [encryption](docs/api/Encryption), [I/O](docs/api/IO), [row-oriented APIs](docs/api/RowOriented), and [schemas](docs/api/Schema).
 
 API tables compare against ParquetSharp **25.0.1**. ✓ marks implemented APIs. ✗ marks absent or unimplemented APIs, including placeholders that throw `NotImplementedException`. These marks do not certify full behavioral parity.
 
@@ -210,17 +212,19 @@ dotnet run --configuration Release --framework net10.0 --project csharp.benchmar
 
 Benchmark your own workloads. Encoding, compression, and temporary-file staging affect results. These measurements do not establish a general performance advantage.
 
-## Known Limitations
+<a name="known-limitations"></a>
 
-Windows x64 and glibc-based Linux x64 are supported native targets. ARM64, macOS, and Linux musl are not supported. .NET Framework and .NET Standard are not targeted. Minimum OS-version certification remains a release gate.
+## Planned Support
 
-See the [API tables](docs/api) for the crossed-out members.
+Support for additional platforms and architectures is planned for future releases, including ARM64, macOS, and Linux musl. Broader API coverage and minimum OS-version certification are also planned. These additions will be introduced as implementation and native-host validation are completed.
+
+Current releases include Windows x64 and glibc-based Linux x64 native libraries with .NET 8, .NET 10, and .NET 11 managed assets. See the [API tables](docs/api) for current implementation status and areas for future API support.
 
 ## Major Differences from ParquetSharp
 
 ### Backend and API coverage
 
-The backend is Rust arrow-rs, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas support required/optional groups and canonical three-level LIST/MAP values. Flat class/struct rows and tuple arities 1–7 are supported.
+The backend is the Rust `parquet` crate, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas support required/optional groups and canonical three-level LIST/MAP values. Flat class/struct rows and tuple arities 1–7 are supported.
 
 ### Writer defaults
 
@@ -238,7 +242,7 @@ Nanosecond wrappers preserve exact values without implicit DateTime/TimeSpan tru
 
 ### Build prerequisites
 
-Use the .NET 11 RC3 SDK selected by [global.json](global.json), which allows newer patch releases within the configured feature band, along with the pinned Rust toolchain and cbindgen version. Install the .NET 8, .NET 10, and .NET 11 RC3 runtimes to run all tests and examples. Windows binding generation requires a Visual Studio C++ toolchain and Windows SDK. Managed code uses explicit usings.
+Use the released .NET 11 SDK selected by [global.json](global.json), which allows newer stable patch releases within the configured feature band, along with the pinned Rust toolchain and cbindgen version. Install the .NET 8, .NET 10, and .NET 11 runtimes to run all tests and examples. Windows binding generation requires a Visual Studio C++ toolchain and Windows SDK. Managed code uses explicit usings.
 
 ### Windows
 
