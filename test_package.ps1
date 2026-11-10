@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$frameworks = @("net8.0", "net10.0", "net11.0")
 
 function Read-PackageManifest {
     param([IO.Compression.ZipArchive] $Archive)
@@ -72,13 +73,13 @@ try {
         }) {
             throw "The package must contain only Windows x64 and Linux x64 native assets."
         }
-        foreach ($framework in @("net8.0", "net10.0")) {
+        foreach ($framework in $frameworks) {
             if (-not $archive.GetEntry("lib/$framework/ParquetSharpRust.dll")) {
                 throw "Package is missing the $framework managed library."
             }
         }
         if ($archive.Entries | Where-Object {
-            ($_.FullName -like "lib/*" -and $_.FullName -notlike "lib/net8.0/*" -and $_.FullName -notlike "lib/net10.0/*") `
+            ($_.FullName -like "lib/*" -and ($_.FullName -split "/")[1] -notin $frameworks) `
                 -or $_.FullName -like "buildTransitive/*"
         }) {
             throw "The current release must not contain legacy framework assets or copy targets."
@@ -92,7 +93,7 @@ try {
         if ($symbolManifest.package.metadata.id -ne $packageId -or $symbolManifest.package.metadata.version -ne $version) {
             throw "Symbol package identity must match the main package."
         }
-        $expectedSymbols = @("lib/net8.0/ParquetSharpRust.pdb", "lib/net10.0/ParquetSharpRust.pdb")
+        $expectedSymbols = @($frameworks | ForEach-Object { "lib/$_/ParquetSharpRust.pdb" })
         if ($symbols.Entries | Where-Object { $_.FullName -like "*.pdb" -and $_.FullName -notin $expectedSymbols }) {
             throw "The symbol package must contain only the managed portable PDBs; native Windows PDBs are not supported by nuget.org."
         }
@@ -120,7 +121,6 @@ try {
     Copy-Item (Join-Path $PSScriptRoot "global.json") $projectDirectory
     $project = Join-Path $projectDirectory "ParquetSharpRust.SmokeTest.csproj"
     $packageDirectory = Split-Path $package
-    $frameworks = @("net8.0", "net10.0")
     Push-Location $projectDirectory
     try {
         foreach ($framework in $frameworks) {

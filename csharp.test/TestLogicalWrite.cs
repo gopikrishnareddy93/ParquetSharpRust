@@ -465,6 +465,7 @@ public sealed class TestLogicalWrite
     private static T[] Read<T>(string path, int count)
     {
         using var reader = new ParquetSharp.ParquetFileReader(path);
+        reader.LogicalReadConverterFactory = new ExactDecimalReadConverterFactory();
         reader.LogicalTypeFactory = new ParquetSharp.LogicalTypeFactory
         {
             DateAsDateOnly = true,
@@ -473,6 +474,28 @@ public sealed class TestLogicalWrite
         using var group = reader.RowGroup(0);
         using var logical = group.Column(0).LogicalReader<T>();
         return logical.ReadAll(count);
+    }
+
+    private sealed class ExactDecimalReadConverterFactory : ParquetSharp.LogicalReadConverterFactory
+    {
+        public override Delegate GetConverter<TLogical, TPhysical>(
+            ParquetSharp.ColumnDescriptor descriptor, ParquetSharp.ColumnChunkMetaData metadata)
+        {
+            if (typeof(TPhysical) != typeof(ParquetSharp.FixedLenByteArray) || descriptor.TypeScale < 23
+                || (typeof(TLogical) != typeof(decimal) && typeof(TLogical) != typeof(decimal?)))
+                return base.GetConverter<TLogical, TPhysical>(descriptor, metadata);
+
+            // ParquetSharp 25's double-based scale multiplier loses precision on .NET 11.
+            var multiplier = 1m;
+            for (var scale = 0; scale < descriptor.TypeScale; ++scale) multiplier *= 10m;
+            var typeLength = descriptor.TypeLength;
+            if (typeof(TLogical) == typeof(decimal))
+                return (ParquetSharp.LogicalRead<decimal, ParquetSharp.FixedLenByteArray>.Converter)
+                    ((source, _, destination, _) => ParquetSharp.LogicalRead.ConvertDecimal(source, destination, multiplier, typeLength));
+            return (ParquetSharp.LogicalRead<decimal?, ParquetSharp.FixedLenByteArray>.Converter)
+                ((source, definitions, destination, definedLevel) =>
+                    ParquetSharp.LogicalRead.ConvertDecimal(source, definitions, destination, multiplier, typeLength, definedLevel));
+        }
     }
 
     private static void AssertSchema<T>(LogicalType? logical = null, ParquetSharp.LogicalType? referenceLogical = null)

@@ -189,6 +189,36 @@ public sealed class TestParquetFileReader
         Assert.Equal(TimeSpan.FromTicks(9876540), Assert.Single(durations.ReadAll(1)));
     }
 
+    [Theory]
+    [InlineData(23)]
+    [InlineData(24)]
+    [InlineData(25)]
+    [InlineData(26)]
+    [InlineData(27)]
+    [InlineData(28)]
+    public void HighScaleDecimalsPreserveExactValues(int scale)
+    {
+        var values = new decimal?[]
+        {
+            null, -1m, 0m, 1m, new decimal(1, 0, 0, false, (byte)scale),
+            new decimal(-1, -1, -1, false, (byte)scale), null
+        };
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output,
+                   new Column[] { new Column<decimal?>("value", LogicalType.Decimal(29, scale)) }, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            using var column = group.NextColumn().LogicalWriter<decimal?>();
+            column.WriteBatch(values);
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var logical = rowGroup.Column(0).LogicalReader<decimal?>();
+        Assert.Equal(values, logical.ReadAll(values.Length));
+    }
+
     [Fact]
     public void LogicalReadConvertersPreserveNullSlotsAndConvertSupportedValues()
     {

@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net8.0;net10.0;net11.0</TargetFrameworks>
     <LangVersion>11.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -12,7 +12,7 @@
     <RootNamespace>ParquetSharpRust</RootNamespace>
     <PackageId>PackageTest.a74c9e2b</PackageId>
     <VersionPrefix>0.1.0</VersionPrefix>
-    <VersionSuffix>test.1</VersionSuffix>
+    <VersionSuffix>test.2</VersionSuffix>
     <Description>Test package for Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64. Not intended for production use.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>

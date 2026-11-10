@@ -17,7 +17,7 @@ Supported platforms:
 | x64 | ✓ | ✓ | ✗ |
 | arm64 | ✗ | ✗ | ✗ |
 
-Managed assets target **.NET 8 and .NET 10**. Other platforms and architectures are deferred.
+Managed assets target **.NET 8, .NET 10, and .NET 11 RC3**. Other platforms and architectures are deferred.
 
 ## Why a new Parquet library?
 
@@ -238,7 +238,7 @@ Nanosecond wrappers preserve exact values without implicit DateTime/TimeSpan tru
 
 ### Build prerequisites
 
-Use a .NET SDK compatible with [global.json](global.json), which allows newer patch releases within the configured feature band, along with the pinned Rust toolchain and cbindgen version. Install both .NET 8 and .NET 10 runtimes. Windows binding generation requires a Visual Studio C++ toolchain and Windows SDK. Managed code uses explicit usings.
+Use the .NET 11 RC3 SDK selected by [global.json](global.json), which allows newer patch releases within the configured feature band, along with the pinned Rust toolchain and cbindgen version. Install the .NET 8, .NET 10, and .NET 11 RC3 runtimes to run all tests and examples. Windows binding generation requires a Visual Studio C++ toolchain and Windows SDK. Managed code uses explicit usings.
 
 ### Windows
 
@@ -294,7 +294,7 @@ bash ./build_unix.sh pack
 pwsh -NoProfile -File ./test_package.ps1
 ```
 
-Packages are written under `artifacts\packages`. They include Windows x64 and Linux x64 native assets, .NET 8/10 assemblies, and third-party notices. Managed portable symbols are supplied in the companion `.snupkg`; native Windows PDBs remain in the native build/staging output and CI native artifacts because nuget.org's symbol server does not accept them. The package check reads the default package ID and version from the project; use `-PackagePath <nupkg>` to check a different package and its companion `.snupkg`. The [CI workflow](.github/workflows/build.yml) builds, tests, and checks package consumers on both platforms. Publishing to nuget.org is a separate, manual opt-in after those checks pass.
+Packages are written under `artifacts\packages`. They include Windows x64 and Linux x64 native assets, .NET 8/10/11 assemblies, and third-party notices. Managed portable symbols are supplied in the companion `.snupkg`; native Windows PDBs remain in the native build/staging output and CI native artifacts because nuget.org's symbol server does not accept them. The package check reads the default package ID and version from the project; use `-PackagePath <nupkg>` to check a different package and its companion `.snupkg`. The [CI workflow](.github/workflows/build.yml) builds, tests, and checks package consumers on both platforms. Publishing to nuget.org is a separate, manual opt-in after those checks pass.
 
 The package bundles the native library and compression codecs; no separate native installation is needed on supported platforms. Consumer applications can use self-contained publishing to bundle .NET.
 
