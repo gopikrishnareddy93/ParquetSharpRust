@@ -1,0 +1,606 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using TextEncoding = System.Text.Encoding;
+using Xunit;
+
+namespace ParquetSharpRust.Test;
+
+[Collection("Managed memory pool")]
+public sealed class TestParquetFileReader
+{
+    [Fact]
+    public void ReadsFileAndRowGroupMetadataFromPathAndStream()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output,
+                   new Column[] { new Column<int>("id"), new Column<string>("label") },
+                   leaveOpen: true,
+                   keyValueMetadata: new System.Collections.Generic.Dictionary<string, string> { ["origin"] = "test" }))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 5, 8, 13 });
+            group.NextColumn().LogicalWriter<string?>().WriteBatch(new string?[] { "a", "b", "c" });
+            writer.Close();
+        }
+
+        var bytes = output.ToArray();
+        using var reader = new ParquetFileReader(new MemoryStream(bytes), leaveOpen: true);
+        using var referenceRandomAccess = new ParquetSharp.IO.ManagedRandomAccessFile(new MemoryStream(bytes));
+        using var referenceReader = new ParquetSharp.ParquetFileReader(referenceRandomAccess);
+        var metadata = reader.FileMetaData;
+        var referenceMetadata = referenceReader.FileMetaData;
+        Assert.Equal(2, metadata.NumColumns);
+        Assert.Equal(1, metadata.NumRowGroups);
+        Assert.Equal(3, metadata.NumRows);
+        Assert.Equal("test", metadata.KeyValueMetadata["origin"]);
+        Assert.Equal(2, metadata.Schema.NumColumns);
+        Assert.Equal(referenceMetadata.NumSchemaElements, metadata.NumSchemaElements);
+        Assert.Equal("id", metadata.Schema.Column(0).Name);
+        Assert.Equal(PhysicalType.Int32, metadata.Schema.Column(0).PhysicalType);
+        Assert.IsType<IntLogicalType>(metadata.Schema.Column(0).LogicalType);
+        Assert.Equal((int)referenceMetadata.Version, (int)metadata.Version);
+        Assert.Equal(referenceMetadata.Size, metadata.Size);
+        Assert.Equal(referenceMetadata.WriterVersion.Application, metadata.WriterVersion.Application);
+        Assert.Equal(referenceMetadata.WriterVersion.Major, metadata.WriterVersion.Major);
+        Assert.Equal(referenceMetadata.WriterVersion.Minor, metadata.WriterVersion.Minor);
+        Assert.Equal(referenceMetadata.WriterVersion.Patch, metadata.WriterVersion.Patch);
+
+        using var rowGroup = reader.RowGroup(0);
+        var rowGroupMetadata = rowGroup.MetaData;
+        Assert.Equal(2, rowGroupMetadata.NumColumns);
+        Assert.Equal(3, rowGroupMetadata.NumRows);
+        Assert.True(rowGroupMetadata.TotalByteSize > 0);
+        var column = rowGroupMetadata.GetColumnChunkMetaData(0);
+        Assert.Equal(Compression.Snappy, column.Compression);
+        Assert.Equal(PhysicalType.Int32, column.Type);
+        Assert.Equal(3, column.NumValues);
+        Assert.True(column.TotalCompressedSize > 0);
+        Assert.True(column.IsStatsSet);
+        Assert.Equal(5, column.Statistics!.MinUntyped);
+        Assert.Equal(13, column.Statistics.MaxUntyped);
+        Assert.Throws<ArgumentOutOfRangeException>(() => rowGroupMetadata.GetColumnChunkMetaData(2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => reader.RowGroup(1));
+    }
+
+    [Fact]
+    public void RejectsMalformedInputAndHonorsStreamOwnership()
+    {
+        using var empty = new MemoryStream();
+        Assert.Throws<ArgumentException>(() => new ParquetFileReader(empty, leaveOpen: true));
+        Assert.True(empty.CanRead);
+        Assert.Throws<ArgumentException>(() => new ParquetFileReader(new DisposedStream()));
+
+        Assert.Throws<ParquetException>(() =>
+            new ParquetFileReader(new MemoryStream(new byte[] { 1, 2, 3 })));
+    }
+
+    [Fact]
+    public void ReaderMetadataRemainsAvailableAfterClose()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<int>("id") }, leaveOpen: true))
+        {
+            writer.Close();
+        }
+        var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        var metadata = reader.FileMetaData;
+        reader.Close();
+        Assert.Equal(0, metadata.NumRows);
+        Assert.Throws<ObjectDisposedException>(() => reader.FileMetaData);
+        metadata.Dispose();
+        Assert.Equal("schema", metadata.Schema.Name);
+    }
+
+    [Fact]
+    public void ReadsPhysicalAndLogicalColumnBatches()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[] { new Column<int>("id"), new Column<string>("label"), new Column<int?>("optional") },
+                   leaveOpen: true))
+        {
+            using (var group = writer.AppendRowGroup())
+            {
+                group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 4, 7, 9 });
+                group.NextColumn().LogicalWriter<string?>().WriteBatch(new string?[] { "alpha", null, "gamma" });
+                group.NextColumn().LogicalWriter<int?>().WriteBatch(new int?[] { 10, null, 30 });
+            }
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var physical = rowGroup.Column(0);
+        Assert.Equal(PhysicalType.Int32, physical.Type);
+        Assert.Equal(0, physical.ColumnIndex);
+        Assert.Equal(typeof(int), physical.Apply(new ColumnReaderTypeVisitor()));
+        Assert.Equal(new[] { 4, 7, 9 }, ReadPhysical<int>(physical));
+
+        using var labelsPhysical = (ColumnReader<byte[]>)rowGroup.Column(1);
+        Span<short> labelDefinitions = stackalloc short[3];
+        var labelValues = new byte[3][];
+        Assert.Equal(3, labelsPhysical.ReadBatch(3, labelDefinitions, default, labelValues, out var labelValuesRead));
+        Assert.Equal(new short[] { 1, 0, 1 }, labelDefinitions.ToArray());
+        Assert.Equal(2, labelValuesRead);
+        using var labels = rowGroup.Column(1).LogicalReader<string?>();
+        Assert.Equal(new string?[] { "alpha", null, "gamma" }, labels.ReadAll(3));
+        using var logical = rowGroup.Column(0).LogicalReader();
+        var typedLogical = logical.Apply(new Int32LogicalReaderVisitor());
+        Assert.Equal(new[] { 4, 7, 9 }, typedLogical.ReadAll(3));
+        using var logicalTyped = rowGroup.Column(0).LogicalReader<int>();
+        Assert.Same(logicalTyped, logicalTyped.Apply(new Int32LogicalReaderVisitor()));
+        using var optional = rowGroup.Column(2);
+        var typedOptional = (ColumnReader<int>)optional;
+        Span<short> definitions = stackalloc short[3];
+        Span<int> values = stackalloc int[3];
+        Assert.Equal(3, typedOptional.ReadBatch(3, definitions, default, values, out var valuesRead));
+        Assert.Equal(2, valuesRead);
+        Assert.Equal(new short[] { 1, 0, 1 }, definitions.ToArray());
+        Assert.Equal(new[] { 10, 30 }, values[..(int)valuesRead].ToArray());
+        Assert.False(optional.HasNext);
+        using var optionalLogical = rowGroup.Column(2).LogicalReader();
+        Assert.Equal(new int?[] { 10, null, 30 },
+            optionalLogical.Apply(new NullableInt32LogicalReaderVisitor()).ReadAll(3));
+    }
+
+    [Fact]
+    public void ReadsLogicalTemporalDecimalUuidAndBinaryColumns()
+    {
+        using var output = new MemoryStream();
+        var timestamp = new DateTime(2024, 2, 3, 4, 5, 6, DateTimeKind.Utc).AddTicks(1230);
+        var guid = Guid.Parse("d4f2ab31-6534-4e99-8b19-4c142672e50a");
+        using (var writer = new ParquetFileWriter(output, new Column[]
+               {
+                   new Column<DateTime>("timestamp"),
+                   new Column<DateOnly>("date"),
+                   new Column<decimal>("amount", LogicalType.Decimal(precision: 12, scale: 2)),
+                   new Column<Guid>("id"),
+                   new Column<byte[]>("payload"),
+                   new Column<TimeSpan>("duration")
+               }, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<DateTime>().WriteBatch(new[] { timestamp });
+            group.NextColumn().LogicalWriter<DateOnly>().WriteBatch(new[] { new DateOnly(2024, 2, 3) });
+            group.NextColumn().LogicalWriter<decimal>().WriteBatch(new[] { 1234.56m });
+            group.NextColumn().LogicalWriter<Guid>().WriteBatch(new[] { guid });
+            group.NextColumn().LogicalWriter<byte[]>().WriteBatch(new[] { new byte[] { 0, 1, 255 } });
+            group.NextColumn().LogicalWriter<TimeSpan>().WriteBatch(new[] { TimeSpan.FromTicks(9876540) });
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var timestamps = rowGroup.Column(0).LogicalReader<DateTime>();
+        Assert.Equal(timestamp, Assert.Single(timestamps.ReadAll(1)));
+        using var dates = rowGroup.Column(1).LogicalReader<DateOnly>();
+        Assert.Equal(new DateOnly(2024, 2, 3), Assert.Single(dates.ReadAll(1)));
+        using var amounts = rowGroup.Column(2).LogicalReader<decimal>();
+        Assert.Equal(1234.56m, Assert.Single(amounts.ReadAll(1)));
+        using var ids = rowGroup.Column(3).LogicalReader<Guid>();
+        Assert.Equal(guid, Assert.Single(ids.ReadAll(1)));
+        using var payloads = rowGroup.Column(4).LogicalReader<byte[]>();
+        Assert.Equal(new byte[] { 0, 1, 255 }, Assert.Single(payloads.ReadAll(1)));
+        using var durations = rowGroup.Column(5).LogicalReader<TimeSpan>();
+        Assert.Equal(TimeSpan.FromTicks(9876540), Assert.Single(durations.ReadAll(1)));
+    }
+
+    [Fact]
+    public void LogicalReadConvertersPreserveNullSlotsAndConvertSupportedValues()
+    {
+        Span<DateOnly?> dates = stackalloc DateOnly?[3];
+        LogicalRead.ConvertDateOnly(new[] { 0, 1 }, new short[] { 1, 0, 1 }, dates, 1);
+        Assert.Equal(new DateOnly(1970, 1, 1), dates[0]);
+        Assert.Null(dates[1]);
+        Assert.Equal(new DateOnly(1970, 1, 2), dates[2]);
+
+        Span<short?> narrow = stackalloc short?[3];
+        LogicalRead.ConvertInt16(new[] { 12, -7 }, new short[] { 1, 0, 1 }, narrow, 1);
+        Assert.Equal((short)12, narrow[0]);
+        Assert.Null(narrow[1]);
+        Assert.Equal((short)-7, narrow[2]);
+
+        Span<DateTime> timestamps = stackalloc DateTime[1];
+        LogicalRead.ConvertDateTimeMicros(new long[] { 1 }, timestamps, DateTimeKind.Utc);
+        Assert.Equal(DateTime.UnixEpoch.AddTicks(10), timestamps[0]);
+        Assert.Equal(DateOnly.FromDateTime(DateTime.UnixEpoch), LogicalRead.ToDateOnly(0));
+        Assert.Equal(TimeSpan.FromTicks(10), LogicalRead.ToTimeSpanMicros(1));
+    }
+
+    [Fact]
+    public void LogicalReadConverterFactoryBuildsDirectAndSchemaAwareConverters()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output,
+                   new Column[] { new Column<int>("id"), new Column<string>("label"), new Column<int?>("optional") },
+                   leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 3, 4, 5 });
+            group.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "hello", "world", "!" });
+            group.NextColumn().LogicalWriter<int?>().WriteBatch(new int?[] { 10, null, 30 });
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        var metadata = rowGroup.MetaData;
+        using var idChunk = metadata.GetColumnChunkMetaData(0);
+        using var labelChunk = metadata.GetColumnChunkMetaData(1);
+        using var optionalChunk = metadata.GetColumnChunkMetaData(2);
+
+        var factory = new LogicalReadConverterFactory();
+        var convertLabel = Assert.IsType<LogicalRead<string, byte[]>.Converter>(
+            factory.GetConverter<string, byte[]>(reader.FileMetaData.Schema.Column(1), labelChunk));
+        var labelDestination = new string[1];
+        convertLabel(new[] { TextEncoding.UTF8.GetBytes("hello") }, new short[] { 1 }, labelDestination, 1);
+        Assert.Equal("hello", labelDestination[0]);
+        var convertInt = Assert.IsType<LogicalRead<int, int>.Converter>(
+            factory.GetConverter<int, int>(reader.FileMetaData.Schema.Column(0), idChunk));
+        Span<int> intDestination = stackalloc int[1];
+        convertInt(new[] { 7 }, new short[] { 1 }, intDestination, 1);
+        Assert.Equal(7, intDestination[0]);
+        var direct = Assert.IsType<LogicalRead<int, int>.DirectReader>(
+            factory.GetDirectReader<int, int>());
+        using var physicalReader = rowGroup.Column(0);
+        Assert.Equal(1, direct((ColumnReader<int>)physicalReader, intDestination));
+        Assert.Equal(3, intDestination[0]);
+        var convertOptional = Assert.IsType<LogicalRead<int?, int>.Converter>(
+            factory.GetConverter<int?, int>(reader.FileMetaData.Schema.Column(2), optionalChunk));
+        Span<int?> optionalDestination = stackalloc int?[3];
+        convertOptional(new[] { 10, 30 }, new short[] { 1, 0, 1 }, optionalDestination, 1);
+        Assert.Equal(new int?[] { 10, null, 30 }, optionalDestination.ToArray());
+        var directOptional = Assert.IsType<LogicalRead<int?, int>.DirectReader>(
+            factory.GetDirectReader<int?, int>());
+        using var optionalReader = rowGroup.Column(2);
+        Assert.Equal(3, directOptional((ColumnReader<int>)optionalReader, optionalDestination));
+        Assert.Equal(new int?[] { 10, null, 30 }, optionalDestination.ToArray());
+        Assert.Throws<ArgumentNullException>(() => factory.GetConverter<int, int>(null!, idChunk));
+        Assert.Throws<ArgumentNullException>(() => factory.GetConverter<int, int>(reader.FileMetaData.Schema.Column(0), null!));
+    }
+
+    [Fact]
+    public void WriterSupportsBufferedRowGroupsAndIndexedColumnAccessInOrder()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   output, new Column[] { new Column<int>("id"), new Column<string>("label") }, leaveOpen: true))
+        {
+            using var group = writer.AppendBufferedRowGroup();
+            Assert.True(group.Buffered);
+            Assert.Throws<ArgumentOutOfRangeException>(() => group.Column(2));
+            Assert.Throws<InvalidOperationException>(() => group.Column(1));
+
+            group.Column(0).LogicalWriter<int>().WriteBatch(new[] { 11, 12 });
+            group.Column(1).LogicalWriter<string>().WriteBatch(new[] { "a", "b" });
+            Assert.Equal(2, group.NumRows);
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var values = rowGroup.Column(0).LogicalReader<int>();
+        Assert.Equal(new[] { 11, 12 }, values.ReadAll(2));
+    }
+
+    [Fact]
+    public void WriterAcceptsManagedOutputStreamAdapter()
+    {
+        using var output = new MemoryStream();
+        using (var outputStream = new ParquetSharpRust.IO.OutputStream(output, leaveOpen: true))
+        using (var writer = new ParquetFileWriter(
+                   outputStream, new Column[] { new Column<int>("id") },
+                   Compression.Snappy, keyValueMetadata: null))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 23 });
+            writer.Close();
+        }
+
+        Assert.True(output.CanWrite);
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        Assert.Equal(1, reader.FileMetaData.NumRows);
+    }
+
+    [Fact]
+    public void ReaderAcceptsRandomAccessFileAdapter()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<int>("id") }, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 31, 32 });
+            writer.Close();
+        }
+
+        using var input = new MemoryStream(output.ToArray());
+        using var randomAccessFile = new ParquetSharpRust.IO.RandomAccessFile(input, leaveOpen: true);
+        using var reader = new ParquetFileReader(randomAccessFile);
+        Assert.Equal(input.Length, randomAccessFile.Length);
+        Span<byte> header = stackalloc byte[4];
+        Assert.Equal(4, randomAccessFile.ReadAt(0, header));
+        Assert.Equal("PAR1", TextEncoding.ASCII.GetString(header));
+        using var properties = ReaderProperties.GetDefaultReaderProperties();
+        using var readerWithProperties = new ParquetFileReader(
+            randomAccessFile, properties);
+        Assert.Equal(2, readerWithProperties.FileMetaData.NumRows);
+    }
+
+    [Fact]
+    public void EncryptsAndDecryptsColumnDataWithAesGcmAndAadPrefix()
+    {
+        var key = Enumerable.Range(0, 16).Select(value => (byte)value).ToArray();
+        const string aadPrefix = "parquet-sharp-rust-test";
+        using var encryptionBuilder = new FileEncryptionPropertiesBuilder(key);
+        using var encryption = encryptionBuilder
+            .Algorithm(ParquetCipher.AesGcmV1)
+            .AadPrefix(aadPrefix)
+            .DisableAadPrefixStorage()
+            .Build();
+        using var writerProperties = new WriterPropertiesBuilder().Encryption(encryption).Build();
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[] { new Column<int>("id"), new Column<string?>("label") },
+                   null,
+                   writerProperties,
+                   leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 17, 29, 41 });
+            group.NextColumn().LogicalWriter<string?>().WriteBatch(new string?[] { "alpha", null, "gamma" });
+            using var secondGroup = writer.AppendRowGroup();
+            secondGroup.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 53, 67 });
+            secondGroup.NextColumn().LogicalWriter<string?>().WriteBatch(new string?[] { "delta", "epsilon" });
+            writer.Close();
+        }
+
+        var bytes = output.ToArray();
+        using var readerPropertiesBuilder = new FileDecryptionPropertiesBuilder();
+        using var decryption = readerPropertiesBuilder.FooterKey(key).AadPrefix(aadPrefix).Build();
+        using var readerProperties = new ReaderProperties { FileDecryptionProperties = decryption };
+        using var reader = new ParquetFileReader(new MemoryStream(bytes), readerProperties, leaveOpen: true);
+        Assert.Equal(5, reader.FileMetaData.NumRows);
+        Assert.Equal(2, reader.FileMetaData.NumRowGroups);
+        using var rowGroup = reader.RowGroup(0);
+        using var ids = rowGroup.Column(0).LogicalReader<int>();
+        using var labels = rowGroup.Column(1).LogicalReader<string?>();
+        Assert.Equal(new[] { 17, 29, 41 }, ids.ReadAll(3));
+        Assert.Equal(new string?[] { "alpha", null, "gamma" }, labels.ReadAll(3));
+        using var secondRowGroup = reader.RowGroup(1);
+        using var secondIds = secondRowGroup.Column(0).LogicalReader<int>();
+        Assert.Equal(new[] { 53, 67 }, secondIds.ReadAll(2));
+
+        using var referenceDecryptionBuilder = new ParquetSharp.FileDecryptionPropertiesBuilder();
+        using var referenceDecryption = referenceDecryptionBuilder
+            .FooterKey(key)
+            .AadPrefix(aadPrefix)
+            .Build();
+        using var referenceProperties = ParquetSharp.ReaderProperties.GetDefaultReaderProperties();
+        referenceProperties.FileDecryptionProperties = referenceDecryption;
+        using var referenceAccess = new ParquetSharp.IO.ManagedRandomAccessFile(new MemoryStream(bytes));
+        using var referenceReader = new ParquetSharp.ParquetFileReader(referenceAccess, referenceProperties);
+        Assert.Equal(5, referenceReader.FileMetaData.NumRows);
+        using var referenceGroup = referenceReader.RowGroup(0);
+        using var referenceIds = referenceGroup.Column(0).LogicalReader<int>();
+        Assert.Equal(new[] { 17, 29, 41 }, referenceIds.ReadAll(3));
+
+        using var wrongKeyDecryption = new FileDecryptionPropertiesBuilder()
+            .FooterKey(new byte[16])
+            .AadPrefix(aadPrefix)
+            .Build();
+        using var wrongKeyProperties = new ReaderProperties
+        {
+            FileDecryptionProperties = wrongKeyDecryption
+        };
+        Assert.Throws<ParquetException>(() =>
+            new ParquetFileReader(new MemoryStream(bytes), wrongKeyProperties, leaveOpen: true));
+
+        using var wrongAadDecryption = new FileDecryptionPropertiesBuilder()
+            .FooterKey(key)
+            .AadPrefix("different-file")
+            .Build();
+        using var wrongAadProperties = new ReaderProperties
+        {
+            FileDecryptionProperties = wrongAadDecryption
+        };
+        Assert.Throws<ParquetException>(() =>
+            new ParquetFileReader(new MemoryStream(bytes), wrongAadProperties, leaveOpen: true));
+    }
+
+    [Fact]
+    public void EncryptsColumnPagesWithPlaintextFooter()
+    {
+        var key = Enumerable.Range(1, 32).Select(value => (byte)value).ToArray();
+        using var encryption = new FileEncryptionPropertiesBuilder(key)
+            .SetPlaintextFooter()
+            .Build();
+        using var writerProperties = new WriterPropertiesBuilder().Encryption(encryption).Build();
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[] { new Column<int>("id") },
+                   null,
+                   writerProperties,
+                   leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 7, 11 });
+            writer.Close();
+        }
+
+        var bytes = output.ToArray();
+        using var readerWithoutKey = new ParquetFileReader(new MemoryStream(bytes));
+        Assert.Equal(2, readerWithoutKey.FileMetaData.NumRows);
+        using var decryption = new FileDecryptionPropertiesBuilder().FooterKey(key).Build();
+        using var readerProperties = new ReaderProperties { FileDecryptionProperties = decryption };
+        using var reader = new ParquetFileReader(new MemoryStream(bytes), readerProperties, leaveOpen: true);
+        using var rowGroup = reader.RowGroup(0);
+        using var ids = rowGroup.Column(0).LogicalReader<int>();
+        Assert.Equal(new[] { 7, 11 }, ids.ReadAll(2));
+    }
+
+    [Fact]
+    public void EncryptionPreservesLogicalAndBinaryValues()
+    {
+        var key = Enumerable.Range(0, 16).Select(value => (byte)(value + 9)).ToArray();
+        var guid = Guid.Parse("db20c1a1-56f7-4f62-96ed-c7ec0d1158b3");
+        var timestamp = new DateTime(2025, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+        var bytes = new byte[] { 0, 1, 127, 255 };
+        const decimal amount = 1234.56m;
+        using var encryption = new FileEncryptionPropertiesBuilder(key).Build();
+        using var properties = new WriterPropertiesBuilder().Encryption(encryption).Build();
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[]
+                   {
+                       new Column<decimal>("amount", LogicalType.Decimal(18, 2)),
+                       new Column<Guid>("guid"),
+                       new Column<byte[]>("payload"),
+                       new Column<DateTime>("timestamp")
+                   },
+                   null,
+                   properties,
+                   leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<decimal>().WriteBatch(new[] { amount });
+            group.NextColumn().LogicalWriter<Guid>().WriteBatch(new[] { guid });
+            group.NextColumn().LogicalWriter<byte[]>().WriteBatch(new[] { bytes });
+            group.NextColumn().LogicalWriter<DateTime>().WriteBatch(new[] { timestamp });
+            writer.Close();
+        }
+
+        using var decryption = new FileDecryptionPropertiesBuilder().FooterKey(key).Build();
+        using var readerProperties = new ReaderProperties { FileDecryptionProperties = decryption };
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()), readerProperties);
+        using var rowGroup = reader.RowGroup(0);
+        using var amounts = rowGroup.Column(0).LogicalReader<decimal>();
+        using var guids = rowGroup.Column(1).LogicalReader<Guid>();
+        using var payloads = rowGroup.Column(2).LogicalReader<byte[]>();
+        using var timestamps = rowGroup.Column(3).LogicalReader<DateTime>();
+        Assert.Equal(new[] { amount }, amounts.ReadAll(1));
+        Assert.Equal(new[] { guid }, guids.ReadAll(1));
+        Assert.Equal(new[] { bytes }, payloads.ReadAll(1));
+        Assert.Equal(new[] { timestamp }, timestamps.ReadAll(1));
+    }
+
+    [Fact]
+    public void EncryptionBuildersValidateKeysAndRejectUnsupportedCipher()
+    {
+        Assert.Throws<ArgumentException>(() => new FileEncryptionPropertiesBuilder(new byte[24]));
+        using var builder = new FileEncryptionPropertiesBuilder(new byte[16]);
+        Assert.Throws<NotSupportedException>(() => builder.Algorithm(ParquetCipher.AesGcmCtrV1));
+        using var decryptionBuilder = new FileDecryptionPropertiesBuilder();
+        Assert.Throws<InvalidOperationException>(() => decryptionBuilder.Build());
+    }
+
+    [Fact]
+    public void ByteArrayAndReaderCacheConvertUtf8Values()
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<string>("label") }, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "alpha" });
+            writer.Close();
+        }
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var chunk = rowGroup.MetaData.GetColumnChunkMetaData(0);
+        var cache = new ByteArrayReaderCache<ByteArray, string>(chunk);
+
+        var utf8 = TextEncoding.UTF8.GetBytes("alpha");
+        var pointer = Marshal.AllocHGlobal(utf8.Length);
+        try
+        {
+            Marshal.Copy(utf8, 0, pointer, utf8.Length);
+            var physical = new ByteArray(pointer, utf8.Length);
+            Assert.Equal(utf8, LogicalRead.ToByteArray(physical));
+            Assert.Equal("alpha", LogicalRead.ToString(physical));
+            cache.Add(physical, "alpha");
+            Assert.True(cache.IsUsable);
+            Assert.True(LogicalRead.IsCacheValid(cache, physical, "alpha"));
+
+            var destination = new string[1];
+            LogicalRead.ConvertString(new[] { physical }, new short[] { 1 }, destination, 1, cache);
+            Assert.Equal("alpha", destination[0]);
+            cache.Clear();
+            Assert.False(cache.TryGetValue(physical, out _));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pointer);
+        }
+    }
+
+    private static TValue[] ReadPhysical<TValue>(ColumnReader reader)
+    {
+        var typed = (ColumnReader<TValue>)reader;
+        var values = new TValue[3];
+        var rows = typed.ReadBatch(3, values, out var valuesRead);
+        Assert.Equal(3, rows);
+        Assert.Equal(3, valuesRead);
+        return values;
+    }
+
+    private sealed class ColumnReaderTypeVisitor : IColumnReaderVisitor<Type>
+    {
+        public Type OnColumnReader<TValue>(ColumnReader<TValue> columnReader) => columnReader.ElementType;
+    }
+
+    private sealed class Int32LogicalReaderVisitor : ILogicalColumnReaderVisitor<LogicalColumnReader<int>>
+    {
+        public LogicalColumnReader<int> OnLogicalColumnReader<TValue>(LogicalColumnReader<TValue> columnReader) =>
+            columnReader as LogicalColumnReader<int>
+            ?? throw new InvalidCastException($"Expected an Int32 logical reader, got {typeof(TValue)}.");
+    }
+
+    private sealed class NullableInt32LogicalReaderVisitor : ILogicalColumnReaderVisitor<LogicalColumnReader<int?>>
+    {
+        public LogicalColumnReader<int?> OnLogicalColumnReader<TValue>(LogicalColumnReader<TValue> columnReader) =>
+            columnReader as LogicalColumnReader<int?>
+            ?? throw new InvalidCastException($"Expected a nullable Int32 logical reader, got {typeof(TValue)}.");
+    }
+
+    [Fact]
+    public void ReaderPropertiesValidateSettingsAndTrackTemporaryBuffers()
+    {
+        using var properties = ReaderProperties.GetDefaultReaderProperties();
+        using var referenceProperties = ParquetSharp.ReaderProperties.GetDefaultReaderProperties();
+        Assert.Equal(16384, properties.BufferSize);
+        Assert.Equal(referenceProperties.BufferSize, properties.BufferSize);
+        Assert.Equal(referenceProperties.FooterReadSize, properties.FooterReadSize);
+        Assert.Equal(referenceProperties.IsBufferedStreamEnabled, properties.IsBufferedStreamEnabled);
+        Assert.Equal(referenceProperties.PageChecksumVerification, properties.PageChecksumVerification);
+        Assert.Equal(referenceProperties.ThriftContainerSizeLimit, properties.ThriftContainerSizeLimit);
+        Assert.Equal(referenceProperties.ThriftStringSizeLimit, properties.ThriftStringSizeLimit);
+        Assert.False(properties.IsBufferedStreamEnabled);
+        Assert.False(properties.PageChecksumVerification);
+        Assert.Throws<ArgumentOutOfRangeException>(() => properties.BufferSize = 0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => properties.SetFooterReadSize(0));
+        Assert.Throws<NotSupportedException>(() => MemoryPool.JemallocMemoryPool());
+        Assert.Throws<NotSupportedException>(() => MemoryPool.MimallocMemoryPool());
+
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<int>("id") }, leaveOpen: true))
+            writer.Close();
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()), properties, leaveOpen: true);
+        Assert.Equal(0, properties.MemoryPool.BytesAllocated);
+        Assert.True(properties.MemoryPool.MaxMemory >= properties.MemoryPool.BytesAllocated);
+
+        properties.SetThriftStringSizeLimit(1024);
+        Assert.Throws<NotSupportedException>(() =>
+            new ParquetFileReader(new MemoryStream(output.ToArray()), properties, leaveOpen: true));
+    }
+
+    private sealed class DisposedStream : MemoryStream
+    {
+        public DisposedStream() => Dispose();
+    }
+}

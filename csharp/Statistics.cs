@@ -1,0 +1,67 @@
+using System;
+using System.Buffers.Binary;
+using System.Text.Json;
+
+namespace ParquetSharpRust;
+
+public class Statistics : IDisposable
+{
+    internal Statistics(JsonElement metadata)
+    {
+        _metadata = metadata.Clone();
+    }
+
+    public long DistinctCount => _metadata.GetProperty("distinctCount").ValueKind == JsonValueKind.Null
+        ? -1 : _metadata.GetProperty("distinctCount").GetInt64();
+    public bool HasMinMax => _metadata.GetProperty("min").ValueKind != JsonValueKind.Null &&
+        _metadata.GetProperty("max").ValueKind != JsonValueKind.Null;
+    public virtual object MaxUntyped => Decode("max");
+    public virtual object MinUntyped => Decode("min");
+    public long NullCount => _metadata.GetProperty("nullCount").ValueKind == JsonValueKind.Null
+        ? -1 : _metadata.GetProperty("nullCount").GetInt64();
+    public long NumValues => _metadata.GetProperty("numValues").GetInt64();
+    public PhysicalType PhysicalType => _metadata.GetProperty("physicalType").GetString() switch
+    {
+        "BOOLEAN" => PhysicalType.Boolean,
+        "INT32" => PhysicalType.Int32,
+        "INT64" => PhysicalType.Int64,
+        "FLOAT" => PhysicalType.Float,
+        "DOUBLE" => PhysicalType.Double,
+        "BYTE_ARRAY" => PhysicalType.ByteArray,
+        "FIXED_LEN_BYTE_ARRAY" => PhysicalType.FixedLenByteArray,
+        _ => throw new ParquetException("Reader returned an unsupported statistics type.")
+    };
+
+    public void Dispose() { }
+
+    internal object Decode(string propertyName)
+    {
+        var value = _metadata.GetProperty(propertyName);
+        if (value.ValueKind == JsonValueKind.Null) throw new InvalidOperationException("Statistics do not contain min/max values.");
+        var bytes = new byte[value.GetArrayLength()];
+        var index = 0;
+        foreach (var element in value.EnumerateArray()) bytes[index++] = element.GetByte();
+        return PhysicalType switch
+        {
+            PhysicalType.Boolean when bytes.Length >= 1 => bytes[0] != 0,
+            PhysicalType.Int32 when bytes.Length >= 4 => BinaryPrimitives.ReadInt32LittleEndian(bytes),
+            PhysicalType.Int64 when bytes.Length >= 8 => BinaryPrimitives.ReadInt64LittleEndian(bytes),
+            PhysicalType.Float when bytes.Length >= 4 => BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(bytes)),
+            PhysicalType.Double when bytes.Length >= 8 => BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(bytes)),
+            PhysicalType.ByteArray => bytes,
+            PhysicalType.FixedLenByteArray => bytes,
+            _ => throw new ParquetException("Statistics min/max bytes do not match their physical type.")
+        };
+    }
+
+    private readonly JsonElement _metadata;
+}
+
+public sealed class Statistics<TValue> : Statistics
+{
+    internal Statistics(JsonElement metadata) : base(metadata) { }
+    public TValue Max => (TValue)MaxUntyped;
+    public override object MaxUntyped => base.MaxUntyped;
+    public TValue Min => (TValue)MinUntyped;
+    public override object MinUntyped => base.MinUntyped;
+}

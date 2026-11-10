@@ -1,0 +1,773 @@
+use arrow_array::{
+    Array, BinaryArray, Decimal32Array, Decimal64Array, Decimal128Array, FixedSizeBinaryArray,
+    LargeBinaryArray, LargeStringArray, StringArray,
+};
+use bytes::Bytes;
+use parquet::arrow::ProjectionMask;
+use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
+use parquet::basic::{ConvertedType, LogicalType, Repetition};
+use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
+use parquet::data_type::{
+    ByteArray, ByteArrayType, DataType, DoubleType, FixedLenByteArray, FixedLenByteArrayType,
+    FloatType, Int32Type, Int64Type,
+};
+use parquet::encryption::decrypt::FileDecryptionProperties;
+use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
+use parquet::file::reader::{FileReader, SerializedFileReader};
+use parquet::schema::types::Type;
+use std::sync::Arc;
+
+use crate::error::{Error, Result};
+
+fn string(value: &str, output: &mut String) {
+    output.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            character if character.is_control() => {
+                output.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => output.push(character),
+        }
+    }
+    output.push('"');
+}
+
+fn optional_bytes(value: Option<&[u8]>, output: &mut String) {
+    match value {
+        Some(value) => {
+            output.push('[');
+            for (index, byte) in value.iter().enumerate() {
+                if index != 0 {
+                    output.push(',');
+                }
+                output.push_str(&byte.to_string());
+            }
+            output.push(']');
+        }
+        None => output.push_str("null"),
+    }
+}
+
+fn schema_element_count(node: &Type) -> usize {
+    1 + if node.is_primitive() {
+        0
+    } else {
+        node.get_fields()
+            .iter()
+            .map(|field| schema_element_count(field))
+            .sum()
+    }
+}
+
+fn schema_tree_json(node: &Type, column_index: &mut usize, output: &mut String) {
+    output.push_str("{\"name\":");
+    string(node.name(), output);
+    let info = node.get_basic_info();
+    output.push_str(",\"repetition\":");
+    output.push_str(if !info.has_repetition() {
+        "0"
+    } else {
+        match info.repetition() {
+            Repetition::REQUIRED => "0",
+            Repetition::OPTIONAL => "1",
+            Repetition::REPEATED => "2",
+        }
+    });
+    output.push_str(",\"fieldId\":");
+    output.push_str(&if info.has_id() { info.id() } else { -1 }.to_string());
+    if node.is_primitive() {
+        output.push_str(",\"columnIndex\":");
+        output.push_str(&column_index.to_string());
+        *column_index += 1;
+    } else {
+        output.push_str(",\"logicalType\":");
+        let logical = match info.logical_type_ref() {
+            Some(LogicalType::List) => "list",
+            Some(LogicalType::Map) => "map",
+            Some(_) => "unsupported",
+            None => match info.converted_type() {
+                ConvertedType::NONE => "none",
+                ConvertedType::LIST => "list",
+                ConvertedType::MAP | ConvertedType::MAP_KEY_VALUE => "map",
+                _ => "unsupported",
+            },
+        };
+        string(logical, output);
+        output.push_str(",\"children\":[");
+        for (index, child) in node.get_fields().iter().enumerate() {
+            if index != 0 {
+                output.push(',');
+            }
+            schema_tree_json(child, column_index, output);
+        }
+        output.push(']');
+    }
+    output.push('}');
+}
+
+pub(crate) fn metadata_json(
+    data: &[u8],
+    decryption: Option<Arc<FileDecryptionProperties>>,
+) -> Result<Vec<u8>> {
+    let bytes = Bytes::copy_from_slice(data);
+    let metadata = ParquetMetaDataReader::new()
+        .with_decryption_properties(decryption)
+        .parse_and_finish(&bytes)?;
+    metadata_snapshot_json(&metadata)
+}
+
+pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u8>> {
+    let file = metadata.file_metadata();
+    let schema = file.schema_descr();
+    let mut output = String::new();
+
+    output.push_str("{\"version\":");
+    output.push_str(&file.version().to_string());
+    output.push_str(",\"numRows\":");
+    output.push_str(&file.num_rows().to_string());
+    output.push_str(",\"numColumns\":");
+    output.push_str(&schema.num_columns().to_string());
+    output.push_str(",\"numSchemaElements\":");
+    output.push_str(&schema_element_count(file.schema()).to_string());
+    output.push_str(",\"schemaName\":");
+    string(file.schema().name(), &mut output);
+    output.push_str(",\"schemaTree\":");
+    schema_tree_json(file.schema(), &mut 0, &mut output);
+    output.push_str(",\"numRowGroups\":");
+    output.push_str(&metadata.num_row_groups().to_string());
+    output.push_str(",\"createdBy\":");
+    match file.created_by() {
+        Some(created_by) => string(created_by, &mut output),
+        None => output.push_str("null"),
+    }
+
+    output.push_str(",\"keyValueMetadata\":{");
+    if let Some(values) = file.key_value_metadata() {
+        for (index, value) in values.iter().enumerate() {
+            if index != 0 {
+                output.push(',');
+            }
+            string(&value.key, &mut output);
+            output.push(':');
+            match &value.value {
+                Some(value) => string(value, &mut output),
+                None => output.push_str("null"),
+            }
+        }
+    }
+    output.push_str("},\"schema\":[");
+    for index in 0..schema.num_columns() {
+        if index != 0 {
+            output.push(',');
+        }
+        let column = schema.column(index);
+        output.push_str("{\"name\":");
+        string(column.name(), &mut output);
+        output.push_str(",\"path\":[");
+        for (path_index, part) in column.path().parts().iter().enumerate() {
+            if path_index != 0 {
+                output.push(',');
+            }
+            string(part, &mut output);
+        }
+        output.push(']');
+        output.push_str(",\"physicalType\":");
+        string(&format!("{:?}", column.physical_type()), &mut output);
+        output.push_str(",\"typeLength\":");
+        output.push_str(&column.type_length().to_string());
+        output.push_str(",\"precision\":");
+        output.push_str(&column.type_precision().to_string());
+        output.push_str(",\"scale\":");
+        output.push_str(&column.type_scale().to_string());
+        output.push_str(",\"logicalType\":");
+        let mut bit_width = 0;
+        let mut is_signed = false;
+        let mut unit = String::new();
+        let mut adjusted = false;
+        let logical = match column.logical_type_ref() {
+            Some(LogicalType::Integer(value)) => {
+                bit_width = value.bit_width;
+                is_signed = value.is_signed;
+                "integer"
+            }
+            Some(LogicalType::Decimal(_)) => "decimal",
+            Some(LogicalType::String) => "string",
+            Some(LogicalType::Date) => "date",
+            Some(LogicalType::Time(value)) => {
+                unit = format!("{:?}", value.unit);
+                adjusted = value.is_adjusted_to_u_t_c;
+                "time"
+            }
+            Some(LogicalType::Timestamp(value)) => {
+                unit = format!("{:?}", value.unit);
+                adjusted = value.is_adjusted_to_u_t_c;
+                "timestamp"
+            }
+            Some(LogicalType::Enum) => "enum",
+            Some(LogicalType::Json) => "json",
+            Some(LogicalType::Bson) => "bson",
+            Some(LogicalType::Uuid) => "uuid",
+            None => "none",
+            Some(_) => "unsupported",
+        };
+        string(logical, &mut output);
+        output.push_str(",\"bitWidth\":");
+        output.push_str(&bit_width.to_string());
+        output.push_str(",\"isSigned\":");
+        output.push_str(if is_signed { "true" } else { "false" });
+        output.push_str(",\"unit\":");
+        string(&unit, &mut output);
+        output.push_str(",\"adjusted\":");
+        output.push_str(if adjusted { "true" } else { "false" });
+        output.push_str(",\"maxDefinitionLevel\":");
+        output.push_str(&column.max_def_level().to_string());
+        output.push_str(",\"maxRepetitionLevel\":");
+        output.push_str(&column.max_rep_level().to_string());
+        output.push('}');
+    }
+    output.push_str("],\"rowGroups\":[");
+    for (group_index, group) in metadata.row_groups().iter().enumerate() {
+        if group_index != 0 {
+            output.push(',');
+        }
+        output.push_str("{\"numRows\":");
+        output.push_str(&group.num_rows().to_string());
+        output.push_str(",\"totalByteSize\":");
+        output.push_str(&group.total_byte_size().to_string());
+        output.push_str(",\"sortingColumns\":[");
+        if let Some(columns) = group.sorting_columns() {
+            for (index, column) in columns.iter().enumerate() {
+                if index != 0 {
+                    output.push(',');
+                }
+                output.push_str("{\"columnIndex\":");
+                output.push_str(&column.column_idx.to_string());
+                output.push_str(",\"descending\":");
+                output.push_str(if column.descending { "true" } else { "false" });
+                output.push_str(",\"nullsFirst\":");
+                output.push_str(if column.nulls_first { "true" } else { "false" });
+                output.push('}');
+            }
+        }
+        output.push_str("],\"columns\":[");
+        for (column_index, chunk) in group.columns().iter().enumerate() {
+            if column_index != 0 {
+                output.push(',');
+            }
+            output.push_str("{\"physicalType\":");
+            string(
+                &format!("{:?}", chunk.column_descr().physical_type()),
+                &mut output,
+            );
+            output.push_str(",\"compression\":");
+            string(&format!("{:?}", chunk.compression()), &mut output);
+            output.push_str(",\"fileOffset\":");
+            output.push_str(&chunk.file_offset().to_string());
+            output.push_str(",\"numValues\":");
+            output.push_str(&chunk.num_values().to_string());
+            output.push_str(",\"totalCompressedSize\":");
+            output.push_str(&chunk.compressed_size().to_string());
+            output.push_str(",\"totalUncompressedSize\":");
+            output.push_str(&chunk.uncompressed_size().to_string());
+            output.push_str(",\"encodings\":[");
+            for (encoding_index, encoding) in chunk.encodings().enumerate() {
+                if encoding_index != 0 {
+                    output.push(',');
+                }
+                string(&format!("{:?}", encoding), &mut output);
+            }
+            output.push_str("],\"statistics\":");
+            if let Some(statistics) = chunk.statistics() {
+                output.push_str("{\"physicalType\":");
+                string(&format!("{:?}", statistics.physical_type()), &mut output);
+                output.push_str(",\"nullCount\":");
+                match statistics.null_count_opt() {
+                    Some(count) => output.push_str(&count.to_string()),
+                    None => output.push_str("null"),
+                }
+                output.push_str(",\"distinctCount\":");
+                match statistics.distinct_count_opt() {
+                    Some(count) => output.push_str(&count.to_string()),
+                    None => output.push_str("null"),
+                }
+                output.push_str(",\"numValues\":");
+                output.push_str(&chunk.num_values().to_string());
+                output.push_str(",\"min\":");
+                optional_bytes(statistics.min_bytes_opt(), &mut output);
+                output.push_str(",\"max\":");
+                optional_bytes(statistics.max_bytes_opt(), &mut output);
+                output.push('}');
+            } else {
+                output.push_str("null");
+            }
+            output.push('}');
+        }
+        output.push_str("]}");
+    }
+    output.push_str("]}");
+    Ok(output.into_bytes())
+}
+
+pub(crate) fn validate_input(data: &[u8]) -> Result<()> {
+    if data.is_empty() {
+        return Err(Error::Argument("Parquet input must not be empty".into()));
+    }
+    Ok(())
+}
+
+fn append_byte_values(values: &[u8], output: &mut String) {
+    output.push('[');
+    for (index, value) in values.iter().enumerate() {
+        if index != 0 {
+            output.push(',');
+        }
+        output.push_str(&value.to_string());
+    }
+    output.push(']');
+}
+
+fn append_levels(levels: &[i16], output: &mut String) {
+    output.push('[');
+    for (index, level) in levels.iter().enumerate() {
+        if index != 0 {
+            output.push(',');
+        }
+        output.push_str(&level.to_string());
+    }
+    output.push(']');
+}
+
+fn append_column<T, F>(
+    mut reader: ColumnReaderImpl<T>,
+    row_count: usize,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+    serialize_value: F,
+) -> Result<Vec<u8>>
+where
+    T: DataType,
+    T::T: Default + Clone,
+    F: Fn(&T::T, &mut String),
+{
+    let mut definition_levels = Vec::with_capacity(row_count);
+    let mut values = Vec::with_capacity(row_count);
+    let mut repetition_levels = Vec::with_capacity(row_count);
+    let (records_read, values_read, levels_read) = reader.read_records(
+        row_count,
+        (max_definition_level > 0).then_some(&mut definition_levels),
+        (max_repetition_level > 0).then_some(&mut repetition_levels),
+        &mut values,
+    )?;
+    if records_read != row_count || max_repetition_level == 0 && levels_read != row_count {
+        return Err(Error::Argument(
+            "Column decoding did not return the expected flat row count".into(),
+        ));
+    }
+
+    let mut output = String::new();
+    output.push_str("{\"recordCount\":");
+    output.push_str(&levels_read.to_string());
+    output.push_str(",\"values\":[");
+    for (index, value) in values.iter().take(values_read).enumerate() {
+        if index != 0 {
+            output.push(',');
+        }
+        serialize_value(value, &mut output);
+    }
+    output.push_str("],\"definitionLevels\":");
+    if max_definition_level > 0 {
+        append_levels(&definition_levels[..levels_read], &mut output);
+    } else {
+        output.push_str("null");
+    }
+    output.push_str(",\"repetitionLevels\":");
+    if max_repetition_level > 0 {
+        append_levels(&repetition_levels[..levels_read], &mut output);
+    } else {
+        output.push_str("null");
+    }
+    output.push('}');
+    Ok(output.into_bytes())
+}
+
+fn encode_column(
+    reader: ColumnReader,
+    row_count: usize,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+) -> Result<Vec<u8>> {
+    match reader {
+        ColumnReader::BoolColumnReader(reader) => append_column::<parquet::data_type::BoolType, _>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            |value, output| output.push_str(if *value { "true" } else { "false" }),
+        ),
+        ColumnReader::Int32ColumnReader(reader) => append_column::<Int32Type, _>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            |value, output| output.push_str(&value.to_string()),
+        ),
+        ColumnReader::Int64ColumnReader(reader) => append_column::<Int64Type, _>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            |value, output| output.push_str(&value.to_string()),
+        ),
+        ColumnReader::FloatColumnReader(reader) => append_column::<FloatType, _>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            |value, output| {
+                if value.is_finite() {
+                    output.push_str(&value.to_string());
+                } else if value.is_nan() {
+                    string("NaN", output);
+                } else if value.is_sign_positive() {
+                    string("Infinity", output);
+                } else {
+                    string("-Infinity", output);
+                }
+            },
+        ),
+        ColumnReader::DoubleColumnReader(reader) => append_column::<DoubleType, _>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            |value, output| {
+                if value.is_finite() {
+                    output.push_str(&value.to_string());
+                } else if value.is_nan() {
+                    string("NaN", output);
+                } else if value.is_sign_positive() {
+                    string("Infinity", output);
+                } else {
+                    string("-Infinity", output);
+                }
+            },
+        ),
+        ColumnReader::ByteArrayColumnReader(reader) => append_column::<ByteArrayType, _>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            |value: &ByteArray, output| append_byte_values(value.data(), output),
+        ),
+        ColumnReader::FixedLenByteArrayColumnReader(reader) => {
+            append_column::<FixedLenByteArrayType, _>(
+                reader,
+                row_count,
+                max_definition_level,
+                max_repetition_level,
+                |value: &FixedLenByteArray, output| append_byte_values(value.data(), output),
+            )
+        }
+        ColumnReader::Int96ColumnReader(_) => Err(Error::Argument(
+            "INT96 column reading is not supported".into(),
+        )),
+    }
+}
+
+pub(crate) fn column_json(
+    data: &[u8],
+    row_group_index: usize,
+    column_index: usize,
+    decryption: Option<Arc<FileDecryptionProperties>>,
+) -> Result<Vec<u8>> {
+    if let Some(decryption) = decryption {
+        return encrypted_column_json(data, row_group_index, column_index, decryption);
+    }
+    let reader = SerializedFileReader::new(Bytes::copy_from_slice(data))?;
+    let row_group = reader.get_row_group(row_group_index)?;
+    let row_count = usize::try_from(row_group.metadata().num_rows())
+        .map_err(|_| Error::Argument("Row group is too large for this process".into()))?;
+    let schema = row_group.metadata().schema_descr();
+    crate::schema::validate_value_column(schema, column_index)?;
+    let column = schema.column(column_index);
+    let reader = row_group.get_column_reader(column_index)?;
+    let max_definition_level = column.max_def_level();
+    encode_column(
+        reader,
+        row_count,
+        max_definition_level,
+        column.max_rep_level(),
+    )
+}
+
+fn encrypted_column_json(
+    data: &[u8],
+    row_group_index: usize,
+    column_index: usize,
+    decryption: Arc<FileDecryptionProperties>,
+) -> Result<Vec<u8>> {
+    let bytes = Bytes::copy_from_slice(data);
+    let options =
+        ArrowReaderOptions::new().with_file_decryption_properties(Arc::clone(&decryption));
+    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(bytes, options)?;
+    if row_group_index >= builder.metadata().num_row_groups() {
+        return Err(Error::Argument("row group index is out of range".into()));
+    }
+    let schema = builder.parquet_schema();
+    if column_index >= schema.num_columns() {
+        return Err(Error::Argument("column index is out of range".into()));
+    }
+    crate::schema::validate_value_column(schema, column_index)?;
+    let column = schema.column(column_index);
+    let max_definition_level = column.max_def_level();
+    if column.max_rep_level() > 0 {
+        return Err(Error::Argument(
+            "encrypted repeated columns are not supported".into(),
+        ));
+    }
+    let mut optional_groups = Vec::new();
+    let mut node = schema.root_schema();
+    for name in column.path().parts() {
+        node = node
+            .get_fields()
+            .iter()
+            .find(|field| field.name() == name)
+            .ok_or_else(|| Error::Argument("column path is not present in schema".into()))?;
+        if node.is_group() {
+            optional_groups.push(node.get_basic_info().repetition() == Repetition::OPTIONAL);
+        }
+    }
+    let projection = ProjectionMask::leaves(schema, [column_index]);
+    let reader = builder
+        .with_row_groups(vec![row_group_index])
+        .with_projection(projection)
+        .build()?;
+
+    let mut output = String::from("{\"recordCount\":");
+    let mut row_count = 0usize;
+    let mut first_value = true;
+    let mut definition_levels = Vec::new();
+    output.push_str("0,\"values\":[");
+    for batch in reader {
+        let batch = batch.map_err(|error| Error::Parquet(error.into()))?;
+        row_count = row_count
+            .checked_add(batch.num_rows())
+            .ok_or_else(|| Error::Argument("Row group is too large for this process".into()))?;
+        let mut array = batch.column(0).as_ref();
+        let mut groups = Vec::new();
+        while let Some(group) = array.as_any().downcast_ref::<arrow_array::StructArray>() {
+            if group.num_columns() != 1 {
+                return Err(Error::Argument(
+                    "projected nested group must contain one leaf".into(),
+                ));
+            }
+            groups.push(group);
+            array = group.column(0).as_ref();
+        }
+        for row in 0..array.len() {
+            let mut level = 0;
+            let mut group_null = false;
+            for (group, optional) in groups.iter().zip(&optional_groups) {
+                if *optional {
+                    if group.is_null(row) {
+                        group_null = true;
+                        break;
+                    }
+                    level += 1;
+                }
+            }
+            let is_null = group_null || array.is_null(row);
+            if max_definition_level > 0 {
+                definition_levels.push(if group_null {
+                    level
+                } else if is_null {
+                    max_definition_level - 1
+                } else {
+                    max_definition_level
+                });
+            }
+            if !is_null {
+                if !first_value {
+                    output.push(',');
+                }
+                first_value = false;
+                append_arrow_value(
+                    array,
+                    row,
+                    column.physical_type(),
+                    column.type_length(),
+                    &mut output,
+                )?;
+            }
+        }
+    }
+    output.replace_range(
+        "{\"recordCount\":0".len() - 1.."{\"recordCount\":0".len(),
+        &row_count.to_string(),
+    );
+    output.push_str("],\"definitionLevels\":");
+    if max_definition_level > 0 {
+        append_levels(&definition_levels, &mut output);
+    } else {
+        output.push_str("null");
+    }
+    output.push('}');
+    Ok(output.into_bytes())
+}
+
+fn append_arrow_value(
+    array: &dyn Array,
+    index: usize,
+    physical_type: parquet::basic::Type,
+    type_length: i32,
+    output: &mut String,
+) -> Result<()> {
+    let decimal = if let Some(values) = array.as_any().downcast_ref::<Decimal128Array>() {
+        Some(values.value(index))
+    } else if let Some(values) = array.as_any().downcast_ref::<Decimal64Array>() {
+        Some(i128::from(values.value(index)))
+    } else {
+        array
+            .as_any()
+            .downcast_ref::<Decimal32Array>()
+            .map(|values| i128::from(values.value(index)))
+    };
+    if let Some(value) = decimal {
+        match physical_type {
+            parquet::basic::Type::INT32 => {
+                let value = i32::try_from(value)
+                    .map_err(|_| Error::Argument("Decimal exceeds physical INT32 range".into()))?;
+                output.push_str(&value.to_string());
+            }
+            parquet::basic::Type::INT64 => {
+                let value = i64::try_from(value)
+                    .map_err(|_| Error::Argument("Decimal exceeds physical INT64 range".into()))?;
+                output.push_str(&value.to_string());
+            }
+            parquet::basic::Type::FIXED_LEN_BYTE_ARRAY if (1..=16).contains(&type_length) => {
+                let bytes = value.to_be_bytes();
+                append_byte_values(&bytes[16 - type_length as usize..], output);
+            }
+            parquet::basic::Type::BYTE_ARRAY => append_byte_values(&value.to_be_bytes(), output),
+            _ => {
+                return Err(Error::Argument(
+                    "Unsupported decimal physical representation".into(),
+                ));
+            }
+        }
+        return Ok(());
+    }
+    let data = array.to_data();
+    let buffers = data.buffers();
+    let offset = data.offset() + index;
+    match physical_type {
+        parquet::basic::Type::BOOLEAN => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow boolean values are missing".into()))?
+                .as_slice();
+            let value = values[offset / 8] & (1 << (offset % 8)) != 0;
+            output.push_str(if value { "true" } else { "false" });
+        }
+        parquet::basic::Type::INT32 => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow INT32 values are missing".into()))?
+                .as_slice();
+            let value = i32::from_ne_bytes(read_element(values, offset)?);
+            output.push_str(&value.to_string());
+        }
+        parquet::basic::Type::INT64 => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow INT64 values are missing".into()))?
+                .as_slice();
+            let value = i64::from_ne_bytes(read_element(values, offset)?);
+            output.push_str(&value.to_string());
+        }
+        parquet::basic::Type::FLOAT => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow FLOAT values are missing".into()))?
+                .as_slice();
+            let value = f32::from_ne_bytes(read_element(values, offset)?);
+            append_float(value as f64, output);
+        }
+        parquet::basic::Type::DOUBLE => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow DOUBLE values are missing".into()))?
+                .as_slice();
+            let value = f64::from_ne_bytes(read_element(values, offset)?);
+            append_float(value, output);
+        }
+        parquet::basic::Type::BYTE_ARRAY => {
+            if let Some(values) = array.as_any().downcast_ref::<StringArray>() {
+                append_byte_values(values.value(index).as_bytes(), output);
+            } else if let Some(values) = array.as_any().downcast_ref::<LargeStringArray>() {
+                append_byte_values(values.value(index).as_bytes(), output);
+            } else if let Some(values) = array.as_any().downcast_ref::<BinaryArray>() {
+                append_byte_values(values.value(index), output);
+            } else if let Some(values) = array.as_any().downcast_ref::<LargeBinaryArray>() {
+                append_byte_values(values.value(index), output);
+            } else {
+                return Err(Error::Argument(
+                    "Unsupported Arrow representation for Parquet BYTE_ARRAY".into(),
+                ));
+            }
+        }
+        parquet::basic::Type::FIXED_LEN_BYTE_ARRAY => {
+            let values = array
+                .as_any()
+                .downcast_ref::<FixedSizeBinaryArray>()
+                .ok_or_else(|| {
+                    Error::Argument(
+                        "Unsupported Arrow representation for Parquet FIXED_LEN_BYTE_ARRAY".into(),
+                    )
+                })?;
+            let value = values.value(index);
+            if type_length >= 0 && value.len() != type_length as usize {
+                return Err(Error::Argument(
+                    "Arrow fixed-size binary length does not match the Parquet schema".into(),
+                ));
+            }
+            append_byte_values(value, output);
+        }
+        parquet::basic::Type::INT96 => {
+            return Err(Error::Argument(
+                "INT96 column reading is not supported".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_element<const N: usize>(bytes: &[u8], index: usize) -> Result<[u8; N]> {
+    let start = index
+        .checked_mul(N)
+        .ok_or_else(|| Error::Argument("Arrow value offset overflow".into()))?;
+    let end = start
+        .checked_add(N)
+        .ok_or_else(|| Error::Argument("Arrow value offset overflow".into()))?;
+    bytes
+        .get(start..end)
+        .and_then(|value| value.try_into().ok())
+        .ok_or_else(|| Error::Argument("Arrow primitive values are truncated".into()))
+}
+
+fn append_float(value: f64, output: &mut String) {
+    if value.is_finite() {
+        output.push_str(&value.to_string());
+    } else if value.is_nan() {
+        string("NaN", output);
+    } else if value.is_sign_positive() {
+        string("Infinity", output);
+    } else {
+        string("-Infinity", output);
+    }
+}

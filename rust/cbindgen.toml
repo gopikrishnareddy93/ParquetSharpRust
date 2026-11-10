@@ -1,0 +1,7 @@
+language = "C"
+include_guard = "PARQUET_SHARP_RUST_FFI_H"
+cpp_compat = true
+usize_is_size_t = true
+
+[export]
+include = ["PsrColumn", "WriteCallback", "PsrType", "PsrOptions"]

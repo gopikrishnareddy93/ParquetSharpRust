@@ -1,0 +1,216 @@
+name: Build and package
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the validated package to nuget.org
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            rid: win-x64
+            target: x86_64-pc-windows-msvc
+            library: parquet_sharp_rust_ffi.dll
+          - runner: ubuntu-22.04
+            rid: linux-x64
+            target: x86_64-unknown-linux-gnu
+            library: libparquet_sharp_rust_ffi.so
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.402
+            8.0.x
+      - name: Check host architecture and install pinned Rust
+        shell: pwsh
+        env:
+          EXPECTED_HOST: ${{ matrix.target }}
+        run: |
+          rustup set default-host $env:EXPECTED_HOST
+          if ($LASTEXITCODE -ne 0) { throw "Rust host selection failed." }
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE -ne 0) { throw "Rust installation failed." }
+          $hostLine = rustc --version --verbose | Select-String "^host: "
+          if ("$hostLine".Trim() -ne "host: $env:EXPECTED_HOST") { throw "Runner architecture mismatch: $hostLine" }
+      - name: Verify native code and build
+        shell: pwsh
+        env:
+          NATIVE_TARGET: ${{ matrix.target }}
+        run: |
+          cargo fmt --manifest-path rust/Cargo.toml --check
+          if ($LASTEXITCODE -ne 0) { throw "Formatting failed." }
+          cargo clippy --locked --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "Clippy failed." }
+          cargo test --locked --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Native tests failed." }
+          cargo build --locked --release --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Native build failed." }
+          if ($env:NATIVE_TARGET -eq "x86_64-pc-windows-msvc") {
+            ./verify_native_dependencies.ps1 -LibraryPath rust/target/x86_64-pc-windows-msvc/release/parquet_sharp_rust_ffi.dll
+          }
+      - name: Verify Linux native dependencies
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: bash ./verify_linux_dependencies.sh rust/target/x86_64-unknown-linux-gnu/release/libparquet_sharp_rust_ffi.so
+      - name: Verify generated ABI on Windows x64
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: ./build_windows.ps1 verify
+      - name: Verify generated ABI on Linux x64
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: bash ./build_unix.sh verify
+      - name: Build all framework assets and run independent-reader tests
+        shell: pwsh
+        run: |
+          dotnet restore ParquetSharpRust.sln --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw "Locked restore failed." }
+          dotnet build ParquetSharpRust.sln -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { throw "Managed build failed." }
+          dotnet test csharp.test/ParquetSharpRust.Test.csproj -c Release --no-build --logger trx
+          if ($LASTEXITCODE -ne 0) { throw "Managed tests failed." }
+          foreach ($framework in @("net8.0", "net10.0")) {
+            dotnet run --project csharp.smoketest/ParquetSharpRust.SmokeTest.csproj -c Release -f $framework --no-build
+            if ($LASTEXITCODE -ne 0) { throw "Smoke test failed for $framework." }
+          }
+      - name: Validate benchmark workloads and output readback
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          dotnet run --project csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f net10.0 --no-build -- --filter '*' --job Dry --artifacts artifacts/benchmarks/smoke
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark validation failed." }
+      - name: Stage native binary and symbols
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+          LIBRARY: ${{ matrix.library }}
+          NATIVE_TARGET: ${{ matrix.target }}
+        run: |
+          $destination = "artifacts/native/$env:RID/native"
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          Copy-Item "rust/target/$env:NATIVE_TARGET/release/$env:LIBRARY" $destination
+          if (Test-Path "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb") {
+            Copy-Item "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb" $destination
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.rid }}
+          path: artifacts/native
+
+  package:
+    needs: native
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.402
+            8.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: artifacts/native
+          merge-multiple: true
+      - name: Assemble Windows and Linux x64 package
+        shell: pwsh
+        run: ./build_package.ps1
+      - name: Consume package outside checkout
+        shell: pwsh
+        run: ./test_package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/packages
+
+  package-consumption:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.402
+            8.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts/packages
+      - name: Consume packaged native assets without Rust or project references
+        shell: pwsh
+        run: ./test_package.ps1
+
+  publish:
+    name: Publish to nuget.org
+    needs: [package, package-consumption]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-22.04
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: nuget-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.402
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: artifacts/packages
+      - name: Check publishing configuration and package
+        id: package
+        shell: pwsh
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_USER)) {
+            throw "Set the NUGET_USER repository variable to your nuget.org profile name, and configure its Trusted Publishing policy for this repository, build.yml, and the nuget environment."
+          }
+          $packages = @(Get-ChildItem artifacts/packages -Filter *.nupkg -File)
+          if ($packages.Count -ne 1) { throw "Expected exactly one validated NuGet package; found $($packages.Count)." }
+          $packagePath = $packages[0].FullName
+          if (-not (Test-Path ([IO.Path]::ChangeExtension($packagePath, ".snupkg")) -PathType Leaf)) {
+            throw "The validated package is missing its companion managed symbol package."
+          }
+          "path=$packagePath" | Add-Content $env:GITHUB_OUTPUT
+      - name: Authenticate with NuGet Trusted Publishing
+        uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Publish package and managed symbols
+        shell: pwsh
+        env:
+          PACKAGE_PATH: ${{ steps.package.outputs.path }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          NUGET_SYMBOL_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) { throw "NuGet Trusted Publishing did not return a publishing credential." }
+          dotnet nuget push $env:PACKAGE_PATH --source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE -ne 0) { throw "NuGet publication failed." }

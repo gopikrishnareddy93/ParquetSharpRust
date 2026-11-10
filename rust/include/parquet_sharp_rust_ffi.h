@@ -1,0 +1,301 @@
+#ifndef PARQUET_SHARP_RUST_FFI_H
+#define PARQUET_SHARP_RUST_FFI_H
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct PsrType {
+  uint32_t physical;
+  uint32_t logical;
+  int32_t length;
+  int32_t precision;
+  int32_t scale;
+  int32_t bit_width;
+  uint8_t signed_;
+  uint32_t unit;
+  uint8_t adjusted;
+} PsrType;
+
+typedef struct PsrColumn {
+  const uint8_t *name;
+  size_t name_length;
+  uint8_t nullable;
+  int32_t field_id;
+  struct PsrType data_type;
+  /**
+   * Optional recursive schema JSON, supplied only on the first column.
+   */
+  const uint8_t *schema_json;
+  size_t schema_json_length;
+} PsrColumn;
+
+typedef struct PsrOptions {
+  uint32_t compression;
+  int32_t compression_level;
+  /**
+   * 0 disables dictionaries, 1 enables them, 2 enables them only for byte-array columns.
+   */
+  uint8_t dictionary;
+  uint8_t statistics;
+  uint64_t page_size;
+  uint64_t dictionary_size;
+  uint64_t batch_size;
+  uint64_t row_group_length;
+  uint32_t writer_version;
+} PsrOptions;
+
+typedef int32_t (*WriteCallback)(void *context, const uint8_t *data, size_t length);
+
+typedef struct PsrColumnOptions {
+  const uint8_t *path;
+  size_t path_length;
+  /**
+   * u32::MAX inherits the global codec.
+   */
+  uint32_t compression;
+  /**
+   * i32::MIN inherits the global level.
+   */
+  int32_t compression_level;
+  /**
+   * 0 inherits, 1 disables, 2 enables.
+   */
+  uint8_t dictionary;
+  /**
+   * 0 inherits, 1 disables, 2 enables.
+   */
+  uint8_t statistics;
+  /**
+   * 0 inherits, 1 disables, 2 enables.
+   */
+  uint8_t write_page_index;
+} PsrColumnOptions;
+
+typedef struct PsrColumnEncoding {
+  const uint8_t *path;
+  size_t path_length;
+  uint32_t encoding;
+} PsrColumnEncoding;
+
+typedef struct PsrSortingColumn {
+  int32_t column_index;
+  uint8_t descending;
+  uint8_t nulls_first;
+} PsrSortingColumn;
+
+typedef struct PsrColumnKey {
+  const uint8_t *path;
+  size_t path_length;
+  const uint8_t *key;
+  size_t key_length;
+  const uint8_t *metadata;
+  size_t metadata_length;
+} PsrColumnKey;
+
+typedef struct PsrEncryptionOptions {
+  const uint8_t *footer_key;
+  size_t footer_key_length;
+  const uint8_t *aad_prefix;
+  size_t aad_prefix_length;
+  uint8_t plaintext_footer;
+  uint8_t store_aad_prefix;
+  const uint8_t *footer_key_metadata;
+  size_t footer_key_metadata_length;
+  const struct PsrColumnKey *columns;
+  size_t column_count;
+} PsrEncryptionOptions;
+
+/**
+ * Invoked only during the synchronous reader call. Copy a 16/32-byte key into
+ * the provided buffer and return zero, or return nonzero on failure.
+ */
+typedef int32_t (*KeyRetrievalCallback)(void *context,
+                                        const uint8_t *metadata,
+                                        size_t metadata_length,
+                                        uint8_t *key,
+                                        size_t key_capacity,
+                                        size_t *key_length);
+
+typedef struct PsrDecryptionOptions {
+  const uint8_t *footer_key;
+  size_t footer_key_length;
+  const uint8_t *aad_prefix;
+  size_t aad_prefix_length;
+  const struct PsrColumnKey *columns;
+  size_t column_count;
+  KeyRetrievalCallback key_retriever;
+  void *key_retriever_context;
+  uint8_t check_footer_integrity;
+} PsrDecryptionOptions;
+
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
+uint32_t psr_abi_version(void);
+
+int32_t psr_writer_create(const struct PsrColumn *columns,
+                          size_t count,
+                          const struct PsrOptions *options,
+                          const uint8_t *created_by,
+                          size_t created_by_length,
+                          void *context,
+                          WriteCallback callback,
+                          void **handle,
+                          char **error);
+
+int32_t psr_writer_create_with_column_options(const struct PsrColumn *columns,
+                                              size_t count,
+                                              const struct PsrOptions *options,
+                                              const uint8_t *created_by,
+                                              size_t created_by_length,
+                                              const struct PsrColumnOptions *column_options,
+                                              size_t column_options_count,
+                                              void *context,
+                                              WriteCallback callback,
+                                              void **handle,
+                                              char **error);
+
+int32_t psr_writer_create_with_encoding_options(const struct PsrColumn *columns,
+                                                size_t count,
+                                                const struct PsrOptions *options,
+                                                const uint8_t *created_by,
+                                                size_t created_by_length,
+                                                const struct PsrColumnOptions *column_options,
+                                                size_t column_options_count,
+                                                uint32_t default_encoding,
+                                                const struct PsrColumnEncoding *column_encodings,
+                                                size_t column_encoding_count,
+                                                void *context,
+                                                WriteCallback callback,
+                                                void **handle,
+                                                char **error);
+
+int32_t psr_writer_create_with_advanced_options(const struct PsrColumn *columns,
+                                                size_t count,
+                                                const struct PsrOptions *options,
+                                                const uint8_t *created_by,
+                                                size_t created_by_length,
+                                                const struct PsrColumnOptions *column_options,
+                                                size_t column_options_count,
+                                                uint32_t default_encoding,
+                                                const struct PsrColumnEncoding *column_encodings,
+                                                size_t column_encoding_count,
+                                                uint8_t write_page_index,
+                                                const struct PsrSortingColumn *sorting_columns,
+                                                size_t sorting_column_count,
+                                                void *context,
+                                                WriteCallback callback,
+                                                void **handle,
+                                                char **error);
+
+int32_t psr_writer_create_with_encryption_options(const struct PsrColumn *columns,
+                                                  size_t count,
+                                                  const struct PsrOptions *options,
+                                                  const uint8_t *created_by,
+                                                  size_t created_by_length,
+                                                  const struct PsrColumnOptions *column_options,
+                                                  size_t column_options_count,
+                                                  uint32_t default_encoding,
+                                                  const struct PsrColumnEncoding *column_encodings,
+                                                  size_t column_encoding_count,
+                                                  uint8_t write_page_index,
+                                                  const struct PsrSortingColumn *sorting_columns,
+                                                  size_t sorting_column_count,
+                                                  const struct PsrEncryptionOptions *encryption_options,
+                                                  void *context,
+                                                  WriteCallback callback,
+                                                  void **handle,
+                                                  char **error);
+
+int32_t psr_writer_append_row_group(void *handle, uint64_t *generation, char **error);
+
+int32_t psr_writer_next_column(void *handle, uint64_t generation, uint32_t *index, char **error);
+
+int32_t psr_writer_close_column(void *handle,
+                                uint64_t generation,
+                                uint32_t index,
+                                uint64_t *bytes_written,
+                                char **error);
+
+int32_t psr_writer_close_row_group(void *handle, uint64_t generation, char **error);
+
+int32_t psr_writer_write_batch(void *handle,
+                               uint64_t generation,
+                               uint32_t index,
+                               const uint8_t *bytes,
+                               size_t byte_count,
+                               size_t count,
+                               const int16_t *levels,
+                               size_t level_count,
+                               char **error);
+
+int32_t psr_writer_write_batch_levels(void *handle,
+                                      uint64_t generation,
+                                      uint32_t index,
+                                      const uint8_t *bytes,
+                                      size_t byte_count,
+                                      size_t count,
+                                      const int16_t *definitions,
+                                      const int16_t *repetitions,
+                                      size_t level_count,
+                                      char **error);
+
+int32_t psr_writer_metadata(void *handle,
+                            const uint8_t *key,
+                            size_t key_length,
+                            const uint8_t *value,
+                            size_t value_length,
+                            char **error);
+
+int32_t psr_writer_close(void *handle, char **error);
+
+int32_t psr_writer_close_with_metadata(void *handle,
+                                       uint8_t **result,
+                                       size_t *result_length,
+                                       char **error);
+
+void psr_writer_free(void *handle);
+
+void psr_error_free(char *error);
+
+int32_t psr_reader_metadata_json(const uint8_t *data,
+                                 size_t data_length,
+                                 uint8_t **result,
+                                 size_t *result_length,
+                                 char **error);
+
+int32_t psr_reader_metadata_json_with_decryption(const uint8_t *data,
+                                                 size_t data_length,
+                                                 const struct PsrDecryptionOptions *decryption_options,
+                                                 uint8_t **result,
+                                                 size_t *result_length,
+                                                 char **error);
+
+int32_t psr_reader_column_json(const uint8_t *data,
+                               size_t data_length,
+                               uint32_t row_group_index,
+                               uint32_t column_index,
+                               uint8_t **result,
+                               size_t *result_length,
+                               char **error);
+
+int32_t psr_reader_column_json_with_decryption(const uint8_t *data,
+                                               size_t data_length,
+                                               uint32_t row_group_index,
+                                               uint32_t column_index,
+                                               const struct PsrDecryptionOptions *decryption_options,
+                                               uint8_t **result,
+                                               size_t *result_length,
+                                               char **error);
+
+void psr_reader_buffer_free(uint8_t *data, size_t data_length);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
+
+#endif  /* PARQUET_SHARP_RUST_FFI_H */

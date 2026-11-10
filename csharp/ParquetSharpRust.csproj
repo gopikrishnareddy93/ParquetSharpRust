@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <LangVersion>11.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>1591</NoWarn>
+    <AssemblyName>ParquetSharpRust</AssemblyName>
+    <RootNamespace>ParquetSharpRust</RootNamespace>
+    <PackageId>PackageTest.a74c9e2b</PackageId>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionSuffix>test.1</VersionSuffix>
+    <Description>Test package for Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64. Not intended for production use.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <DebugType>portable</DebugType>
+    <EmbedAllSources>true</EmbedAllSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Apache.Arrow" Version="18.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\LICENSE.txt" Pack="true" PackagePath="\" />
+    <None Include="..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" />
+    <None Include="..\artifacts\native\win-x64\native\*.dll" Pack="true" PackagePath="runtimes\win-x64\native" />
+    <None Include="..\artifacts\native\linux-x64\native\*" Pack="true" PackagePath="runtimes\linux-x64\native" />
+    <None Include="..\artifacts\notices\**\*" Pack="true" PackagePath="licenses" />
+  </ItemGroup>
+  <PropertyGroup>
+    <DevelopmentNativeDirectory>..\rust\target\release</DevelopmentNativeDirectory>
+    <DevelopmentNativeDirectory Condition="'$(OS)' == 'Windows_NT'">..\rust\target\x86_64-pc-windows-msvc\release</DevelopmentNativeDirectory>
+    <DevelopmentNativeDirectory Condition="$([MSBuild]::IsOSPlatform('Linux'))">..\rust\target\x86_64-unknown-linux-gnu\release</DevelopmentNativeDirectory>
+    <NativeLibraryName Condition="'$(OS)' == 'Windows_NT'">parquet_sharp_rust_ffi.dll</NativeLibraryName>
+    <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libparquet_sharp_rust_ffi.so</NativeLibraryName>
+    <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libparquet_sharp_rust_ffi.dylib</NativeLibraryName>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NativeLibraryName)' != '' And '$(UseDevelopmentNative)' != 'false' And Exists('$(DevelopmentNativeDirectory)\$(NativeLibraryName)')">
+    <None Include="$(DevelopmentNativeDirectory)\$(NativeLibraryName)" Link="$(NativeLibraryName)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" Pack="false" />
+  </ItemGroup>
+</Project>

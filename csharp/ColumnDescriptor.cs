@@ -1,0 +1,371 @@
+using System;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Numerics;
+using System.Text.Json;
+using ParquetSharpRust.Schema;
+
+namespace ParquetSharpRust;
+
+public sealed class ColumnDescriptor
+{
+    internal ColumnDescriptor(PrimitiveNode node)
+        : this(CreateColumn(node), node.LogicalType is DecimalLogicalType
+            && node.PhysicalType is PhysicalType.Int32 or PhysicalType.Int64)
+    {
+        Nullable = node.Repetition == Repetition.Optional;
+        SchemaNode = node;
+        if (PhysicalType != node.PhysicalType || !LogicalType.Equals(node.LogicalType))
+            throw new NotSupportedException($"Unsupported physical/logical combination for schema leaf '{node.Name}'.");
+    }
+
+    private static Column CreateColumn(PrimitiveNode node)
+    {
+        if (node.Repetition == Repetition.Repeated)
+            throw new NotSupportedException("Repeated primitive leaves are not supported for writing.");
+        var type = node.LogicalType switch
+        {
+            IntLogicalType integer => (integer.BitWidth, integer.IsSigned) switch
+            {
+                (8, true) => typeof(sbyte), (8, false) => typeof(byte),
+                (16, true) => typeof(short), (16, false) => typeof(ushort),
+                (32, true) => typeof(int), (32, false) => typeof(uint),
+                (64, true) => typeof(long), (64, false) => typeof(ulong),
+                _ => throw new NotSupportedException("Unsupported integer bit width.")
+            },
+            StringLogicalType => typeof(string),
+            DecimalLogicalType => typeof(decimal),
+            UuidLogicalType => typeof(Guid),
+            TimestampLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(DateTimeNanos),
+            TimestampLogicalType => typeof(DateTime),
+            TimeLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(TimeSpanNanos),
+            TimeLogicalType => typeof(TimeSpan),
+            DateLogicalType => typeof(DateOnly),
+            NoneLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType => node.PhysicalType switch
+            {
+                PhysicalType.Boolean => typeof(bool),
+                PhysicalType.Int32 => typeof(int),
+                PhysicalType.Int64 => typeof(long),
+                PhysicalType.Float => typeof(float),
+                PhysicalType.Double => typeof(double),
+                PhysicalType.ByteArray => typeof(byte[]),
+                _ => throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}.")
+            },
+            _ => throw new NotSupportedException($"Unsupported leaf annotation {node.LogicalType.Type}.")
+        };
+        if (node.Repetition == Repetition.Optional && type.IsValueType)
+            type = typeof(Nullable<>).MakeGenericType(type);
+        return new Column(type, node.Name, node.LogicalType,
+            node.TypeLength, node.FieldId);
+    }
+
+    internal ColumnDescriptor(Column column, bool storeDecimalAsInteger = false)
+    {
+        Name = column.Name;
+        FieldId = column.FieldId;
+        _path = new[] { column.Name };
+        Type = System.Nullable.GetUnderlyingType(column.LogicalSystemType) ?? column.LogicalSystemType;
+        Nullable = System.Nullable.GetUnderlyingType(column.LogicalSystemType) != null || !Type.IsValueType;
+        Length = column.Length;
+        var logical = column.LogicalTypeOverride;
+        if (Type == typeof(bool)) Physical = 0;
+        else if (Type == typeof(sbyte) || Type == typeof(byte) || Type == typeof(short) || Type == typeof(ushort) || Type == typeof(int) || Type == typeof(uint))
+        {
+            Physical = 1; Logical = 1;
+            BitWidth = Type == typeof(sbyte) || Type == typeof(byte) ? 8 : Type == typeof(short) || Type == typeof(ushort) ? 16 : 32;
+            Signed = Type == typeof(sbyte) || Type == typeof(short) || Type == typeof(int);
+        }
+        else if (Type == typeof(long) || Type == typeof(ulong)) { Physical = 2; Logical = 1; BitWidth = 64; Signed = Type == typeof(long); }
+        else if (Type == typeof(float)) Physical = 3;
+        else if (Type == typeof(double)) Physical = 4;
+        else if (Type == typeof(string)) { Physical = 5; Logical = 2; }
+        else if (Type == typeof(byte[])) Physical = 5;
+        else if (Type == typeof(Guid)) { Physical = 6; Logical = 4; Length = column.Length == -1 ? 16 : column.Length; }
+        else if (Type == typeof(decimal))
+        {
+            if (!(logical is DecimalLogicalType number)) throw new ArgumentException("Decimal columns require a DecimalLogicalType override.");
+            Physical = 6; Logical = 3; Precision = number.Precision; Scale = number.Scale;
+            if (Length == -1)
+            {
+                Length = Precision == 29 ? 16 : 1;
+                while ((BigInteger.One << (Length * 8 - 1)) - 1 < BigInteger.Pow(10, Precision) - 1) ++Length;
+            }
+            if (Length < 1 || Length > 16 || (BigInteger.One << (Length * 8 - 1)) - 1 < BigInteger.Pow(10, Precision) - 1)
+                throw new ArgumentException("Decimal length cannot represent the requested precision.");
+            if (storeDecimalAsInteger && Precision <= 18)
+            {
+                Physical = Precision <= 9 ? 1u : 2u;
+                Length = -1;
+            }
+        }
+        else if (Type == typeof(DateTime)) { Physical = 2; Logical = 5; Unit = TimeUnit.Micros; Adjusted = true; }
+        else if (Type == typeof(DateTimeNanos)) { Physical = 2; Logical = 5; Unit = TimeUnit.Nanos; Adjusted = true; }
+        else if (Type == typeof(TimeSpan)) { Physical = 2; Logical = 6; Unit = TimeUnit.Micros; Adjusted = true; }
+        else if (Type == typeof(TimeSpanNanos)) { Physical = 2; Logical = 6; Unit = TimeUnit.Nanos; Adjusted = true; }
+        else if (Type == typeof(DateOnly)) { Physical = 1; Logical = 7; }
+        else if (Type == typeof(TimeOnly)) { Physical = 2; Logical = 6; Unit = TimeUnit.Micros; Adjusted = true; }
+        else throw new NotSupportedException($"Unsupported logical type {Type}.");
+
+        if (column.Length != -1 && Type != typeof(decimal) && Type != typeof(Guid))
+            throw new ArgumentException("Length can only be set for decimal or Guid.");
+        if (Type == typeof(Guid) && Length != 16) throw new ArgumentException("Guid requires length 16.");
+        if (logical is NoneLogicalType)
+        {
+            if (Logical >= 3)
+                throw new NotSupportedException("Removing the logical annotation for this type is not supported.");
+            Logical = 0;
+        }
+        else if (logical is TimestampLogicalType timestamp && (Type == typeof(DateTime) || Type == typeof(DateTimeNanos)))
+        { Unit = timestamp.TimeUnit; Adjusted = timestamp.IsAdjustedToUtc; }
+        else if (logical is TimeLogicalType time && Logical == 6)
+        { Unit = time.TimeUnit; Adjusted = time.IsAdjustedToUtc; Physical = Unit == TimeUnit.Millis ? 1u : 2u; }
+        else if (logical is IntLogicalType integer && Logical == 1)
+        {
+            if (integer.BitWidth != BitWidth || integer.IsSigned != Signed) throw new NotSupportedException("Integer overrides must match the managed integer type.");
+        }
+        else if (logical is EnumLogicalType && Type == typeof(byte[])) Logical = 8;
+        else if (logical is JsonLogicalType && Type == typeof(byte[])) Logical = 9;
+        else if (logical is BsonLogicalType && Type == typeof(byte[])) Logical = 10;
+        else if (logical != null && !(
+            logical is DecimalLogicalType && Type == typeof(decimal) ||
+            logical is StringLogicalType && Type == typeof(string) ||
+            logical is UuidLogicalType && Type == typeof(Guid) ||
+            logical is DateLogicalType && Logical == 7))
+            throw new NotSupportedException($"Logical override {logical.GetType().Name} is not supported for {Type}.");
+
+        ValidateTemporalType(Type);
+    }
+
+    internal ColumnDescriptor(JsonElement column)
+    {
+        Name = column.GetProperty("name").GetString() ?? throw new ParquetException("Schema column has no name.");
+        FieldId = column.TryGetProperty("fieldId", out var fieldId) ? fieldId.GetInt32() : -1;
+        var path = column.GetProperty("path");
+        _path = new string[path.GetArrayLength()];
+        var pathIndex = 0;
+        foreach (var part in path.EnumerateArray())
+            _path[pathIndex++] = part.GetString() ?? string.Empty;
+        Type = typeof(object);
+        Nullable = column.GetProperty("maxDefinitionLevel").GetInt16() > 0;
+        Physical = column.GetProperty("physicalType").GetString() switch
+        {
+            "BOOLEAN" => 0,
+            "INT32" => 1,
+            "INT64" => 2,
+            "FLOAT" => 3,
+            "DOUBLE" => 4,
+            "BYTE_ARRAY" => 5,
+            "FIXED_LEN_BYTE_ARRAY" => 6,
+            _ => throw new ParquetException("Reader returned an unsupported physical type.")
+        };
+        Length = column.GetProperty("typeLength").GetInt32();
+        Precision = column.GetProperty("precision").GetInt32();
+        Scale = column.GetProperty("scale").GetInt32();
+        Logical = column.GetProperty("logicalType").GetString() switch
+        {
+            "integer" => 1,
+            "string" => 2,
+            "decimal" => 3,
+            "uuid" => 4,
+            "timestamp" => 5,
+            "time" => 6,
+            "date" => 7,
+            "enum" => 8,
+            "json" => 9,
+            "bson" => 10,
+            "unsupported" => uint.MaxValue,
+            _ => 0
+        };
+        BitWidth = column.GetProperty("bitWidth").GetInt32();
+        Signed = column.GetProperty("isSigned").GetBoolean();
+        var unit = column.GetProperty("unit").GetString();
+        Unit = unit?.Contains("MILLI", StringComparison.OrdinalIgnoreCase) == true ? TimeUnit.Millis
+            : unit?.Contains("MICRO", StringComparison.OrdinalIgnoreCase) == true ? TimeUnit.Micros
+            : unit?.Contains("NANO", StringComparison.OrdinalIgnoreCase) == true ? TimeUnit.Nanos
+            : TimeUnit.Unknown;
+        Adjusted = column.GetProperty("adjusted").GetBoolean();
+        _maxDefinitionLevel = column.GetProperty("maxDefinitionLevel").GetInt16();
+        _maxRepetitionLevel = column.GetProperty("maxRepetitionLevel").GetInt16();
+    }
+
+    public string Name { get; }
+    internal int FieldId { get; }
+    public ColumnPath Path => SchemaNode?.Parent != null ? SchemaNode.Path : new ColumnPath(_path);
+    public short MaxDefinitionLevel => _maxDefinitionLevel ?? GetDefinitionLevel();
+    public short MaxRepetitionLevel => _maxRepetitionLevel ?? GetRepetitionLevel();
+    public int TypeLength => Length;
+    public int TypePrecision => Logical == 3 ? Precision : -1;
+    public int TypeScale => Logical == 3 ? Scale : -1;
+    public SortOrder SortOrder => Logical == 3 ? SortOrder.Signed
+        : Physical == 5 || Physical == 6 || Logical == 1 && !Signed ? SortOrder.Unsigned : SortOrder.Signed;
+    public ColumnOrder ColumnOrder => ParquetSharpRust.ColumnOrder.TypeDefinedOrder;
+    public Schema.Node SchemaNode { get; internal set; } = null!;
+    public ValueTuple<Type, Type, Type> GetSystemTypes(LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride) =>
+        GetSystemTypes(typeFactory, columnLogicalTypeOverride, false);
+
+    public ValueTuple<Type, Type, Type> GetSystemTypes(
+        LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride, bool useNesting)
+    {
+        if (typeFactory == null) throw new ArgumentNullException(nameof(typeFactory));
+        EnsureSupportedNesting();
+        var (logicalType, physicalType) = typeFactory.GetSystemTypes(this, columnLogicalTypeOverride);
+        var elementType = System.Nullable.GetUnderlyingType(logicalType) ?? logicalType;
+        for (Schema.Node? node = SchemaNode; node?.Parent != null; node = node.Parent)
+        {
+            if (node.Repetition == Repetition.Repeated)
+            {
+                elementType = elementType.MakeArrayType();
+                node = node.Parent;
+                continue;
+            }
+            if (node is GroupNode && useNesting)
+                elementType = typeof(Nested<>).MakeGenericType(elementType);
+            if (node.Repetition == Repetition.Optional && elementType.IsValueType
+                && System.Nullable.GetUnderlyingType(elementType) == null)
+                elementType = typeof(Nullable<>).MakeGenericType(elementType);
+        }
+        return (physicalType, logicalType, elementType);
+    }
+
+    internal void EnsureSupportedNesting()
+    {
+        if (SchemaNode?.Repetition == Repetition.Repeated)
+            throw new NotSupportedException("Legacy repeated primitive leaves are not supported.");
+        for (var parent = SchemaNode?.Parent; parent?.Parent != null; parent = parent.Parent)
+        {
+            if (parent.LogicalType is ListLogicalType or MapLogicalType)
+            {
+                if (parent is not GroupNode group || parent.Repetition == Repetition.Repeated || group.FieldCount != 1
+                    || group.Field(0) is not GroupNode repeated || repeated.Repetition != Repetition.Repeated)
+                    throw new NotSupportedException("Only canonical three-level LIST and MAP schemas are supported.");
+                if (parent.LogicalType is ListLogicalType && repeated.FieldCount != 1
+                    || parent.LogicalType is MapLogicalType && (repeated.FieldCount != 2
+                        || repeated.Field(0).Name != "key" || repeated.Field(0).Repetition != Repetition.Required
+                        || repeated.Field(1).Name != "value"))
+                    throw new NotSupportedException("Invalid canonical LIST or MAP children.");
+            }
+            else if (parent.LogicalType is not NoneLogicalType
+                || parent.Repetition == Repetition.Repeated
+                    && parent.Parent?.LogicalType is not (ListLogicalType or MapLogicalType))
+                throw new NotSupportedException("Repeated groups must be children of canonical LIST or MAP groups.");
+        }
+    }
+
+    internal bool HasOptionalGroups
+    {
+        get
+        {
+            for (var parent = SchemaNode?.Parent; parent?.Parent != null; parent = parent.Parent)
+                if (parent.Repetition == Repetition.Optional && parent.LogicalType is NoneLogicalType)
+                    return true;
+            return false;
+        }
+    }
+
+    private short GetDefinitionLevel()
+    {
+        if (SchemaNode == null) return Nullable ? (short)1 : (short)0;
+        short level = 0;
+        for (Schema.Node? node = SchemaNode; node?.Parent != null; node = node.Parent)
+            if (node.Repetition != Repetition.Required) level = checked((short)(level + 1));
+        return level;
+    }
+
+    private short GetRepetitionLevel()
+    {
+        short level = 0;
+        for (Schema.Node? node = SchemaNode; node?.Parent != null; node = node.Parent)
+            if (node.Repetition == Repetition.Repeated) level = checked((short)(level + 1));
+        return level;
+    }
+
+    internal void ValidateTemporalType(Type type)
+    {
+        while (true)
+        {
+            type = System.Nullable.GetUnderlyingType(type) ?? type;
+            if (type.IsArray)
+                type = type.GetElementType()!;
+            else if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Nested<>))
+                type = type.GetGenericArguments()[0];
+            else
+                break;
+        }
+        var nanos = Logical is 5 or 6 && Unit == TimeUnit.Nanos;
+        if ((nanos && type != typeof(long) &&
+             type != (Logical == 5 ? typeof(DateTimeNanos) : typeof(TimeSpanNanos))) ||
+            (type == typeof(DateTimeNanos) && !(Logical == 5 && Unit == TimeUnit.Nanos)) ||
+            (type == typeof(TimeSpanNanos) && !(Logical == 6 && Unit == TimeUnit.Nanos)))
+            throw new NotSupportedException($"Logical type {type} cannot represent {LogicalType} without reinterpretation or precision loss.");
+    }
+
+    public TReturn Apply<TReturn>(LogicalTypeFactory typeFactory, IColumnDescriptorVisitor<TReturn> visitor) =>
+        Apply(typeFactory, null, false, visitor);
+
+    public TReturn Apply<TReturn>(
+        LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride, IColumnDescriptorVisitor<TReturn> visitor) =>
+        Apply(typeFactory, columnLogicalTypeOverride, false, visitor);
+
+    public TReturn Apply<TReturn>(
+        LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride, bool useNesting,
+        IColumnDescriptorVisitor<TReturn> visitor)
+    {
+        if (visitor == null) throw new ArgumentNullException(nameof(visitor));
+        var (physicalType, logicalType, elementType) =
+            GetSystemTypes(typeFactory, columnLogicalTypeOverride, useNesting);
+        var method = typeof(IColumnDescriptorVisitor<TReturn>)
+            .GetMethod(nameof(IColumnDescriptorVisitor<TReturn>.OnColumnDescriptor))!
+            .MakeGenericMethod(physicalType, logicalType, elementType);
+        try
+        {
+            return (TReturn)method.Invoke(visitor, null)!;
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException != null)
+        {
+            ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+            throw;
+        }
+    }
+
+    public PhysicalType PhysicalType => Physical switch
+    {
+        0 => PhysicalType.Boolean,
+        1 => PhysicalType.Int32,
+        2 => PhysicalType.Int64,
+        3 => PhysicalType.Float,
+        4 => PhysicalType.Double,
+        5 => PhysicalType.ByteArray,
+        6 => PhysicalType.FixedLenByteArray,
+        _ => throw new InvalidOperationException("Unsupported physical type.")
+    };
+    public LogicalType LogicalType => Logical switch
+    {
+        0 => LogicalType.None(),
+        1 => LogicalType.Int(BitWidth, Signed),
+        2 => LogicalType.String(),
+        3 => LogicalType.Decimal(Precision, Scale),
+        4 => LogicalType.Uuid(),
+        5 => LogicalType.Timestamp(Adjusted, Unit),
+        6 => LogicalType.Time(Adjusted, Unit),
+        7 => LogicalType.Date(),
+        8 => LogicalType.Enum(),
+        9 => LogicalType.Json(),
+        10 => LogicalType.Bson(),
+        _ => throw new InvalidOperationException("Unsupported logical type.")
+    };
+
+    internal Type Type { get; }
+    internal bool Nullable { get; }
+    internal uint Physical { get; }
+    internal uint Logical { get; }
+    internal int Length { get; }
+    internal int Precision { get; }
+    internal int Scale { get; }
+    internal int BitWidth { get; }
+    internal bool Signed { get; }
+    internal TimeUnit Unit { get; }
+    internal bool Adjusted { get; }
+    private readonly string[] _path = Array.Empty<string>();
+    private short? _maxDefinitionLevel;
+    private short? _maxRepetitionLevel;
+}

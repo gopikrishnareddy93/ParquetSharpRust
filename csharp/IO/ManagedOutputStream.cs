@@ -1,0 +1,70 @@
+using System;
+using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+
+namespace ParquetSharpRust.IO;
+
+internal sealed class NativeManagedOutputStream : IDisposable
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int WriteCallback(IntPtr context, IntPtr data, UIntPtr length);
+
+    internal NativeManagedOutputStream(Stream stream, bool leaveOpen)
+    {
+        _stream = stream;
+        _leaveOpen = leaveOpen;
+        Callback = Write;
+    }
+
+    internal readonly WriteCallback Callback;
+
+    internal void ThrowIfFailed()
+    {
+        _failure?.Throw();
+    }
+
+    private unsafe int Write(IntPtr context, IntPtr data, UIntPtr length)
+    {
+        if (_failure != null)
+        {
+            return -1;
+        }
+        try
+        {
+            var remaining = length.ToUInt64();
+            var pointer = (byte*)data;
+            while (remaining > 0)
+            {
+                var count = (int)Math.Min(remaining, 65536UL);
+                _stream.Write(new ReadOnlySpan<byte>(pointer, count));
+                remaining -= (uint)count;
+                pointer += count;
+            }
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            _failure = ExceptionDispatchInfo.Capture(exception);
+            return -1;
+        }
+    }
+
+    internal void Flush()
+    {
+        ThrowIfFailed();
+        _stream.Flush();
+    }
+
+    public void Dispose()
+    {
+        if (!_leaveOpen)
+        {
+            _stream.Dispose();
+        }
+    }
+
+    private readonly Stream _stream;
+    private readonly bool _leaveOpen;
+    private ExceptionDispatchInfo? _failure;
+}

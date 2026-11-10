@@ -1,0 +1,569 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using TextEncoding = System.Text.Encoding;
+using ParquetSharpRust.IO;
+using ParquetSharpRust.Interop;
+using ParquetSharpRust.Interop.Generated;
+using ParquetSharpRust.Schema;
+
+namespace ParquetSharpRust;
+
+public sealed unsafe class ParquetFileWriter : IDisposable
+{
+    public ParquetFileWriter(
+        OutputStream outputStream, Column[] columns, Compression compression,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns, null, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
+        OutputStream outputStream, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
+        Compression compression, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns, logicalTypeFactory, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
+        OutputStream outputStream, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns, logicalTypeFactory, writerProperties, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
+        OutputStream outputStream, Column[] columns, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns, null, writerProperties, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
+        string path, Column[] columns, Compression compression = Compression.Snappy,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata) { }
+
+    public ParquetFileWriter(string path, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
+        Compression compression = Compression.Snappy, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns, compression, keyValueMetadata)
+    {
+        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
+    }
+
+    public ParquetFileWriter(string path, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns, writerProperties, keyValueMetadata)
+    {
+        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
+    }
+
+    public ParquetFileWriter(
+        string path, Column[] columns, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns, (SchemaDescriptor?)null, writerProperties, keyValueMetadata) { }
+
+    public ParquetFileWriter(string path, GroupNode schema, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, new SchemaDescriptor(schema), writerProperties, keyValueMetadata) { }
+
+    private ParquetFileWriter(string path, SchemaDescriptor schema, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata)
+        : this(path, schema.CreateColumns(), schema, writerProperties, keyValueMetadata) { }
+
+    private ParquetFileWriter(string path, Column[] columns, SchemaDescriptor? schema,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
+        _columns = Validate(columns, writerProperties.Codec, out var names, schema != null);
+        _schema = schema ?? new SchemaDescriptor(_columns, writerProperties.StoreDecimalAsInteger);
+        ValidateValueSchema(_schema, writerProperties);
+        _writerProperties = writerProperties;
+        _columnRows = new long[_columns.Length];
+        NativeAbi.Verify();
+        var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        _output = new NativeManagedOutputStream(stream, false);
+        _metadata = keyValueMetadata;
+        try
+        {
+            _handle = WriterHandle.Create(_columns, names, writerProperties, _output, _schema);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    public ParquetFileWriter(
+        Stream stream, Column[] columns, LogicalTypeFactory? logicalTypeFactory = null, Compression compression = Compression.Snappy,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
+        : this(stream, columns, logicalTypeFactory, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata, leaveOpen) { }
+
+    public ParquetFileWriter(Stream stream, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
+        : this(stream, columns, null, logicalTypeFactory, writerProperties, keyValueMetadata, leaveOpen) { }
+
+    public ParquetFileWriter(Stream stream, GroupNode schema, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
+        : this(stream, new SchemaDescriptor(schema), writerProperties, keyValueMetadata, leaveOpen) { }
+
+    public ParquetFileWriter(OutputStream outputStream, GroupNode schema, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), schema, writerProperties, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    private ParquetFileWriter(Stream stream, SchemaDescriptor schema, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata, bool leaveOpen)
+        : this(stream, schema.CreateColumns(), schema, null, writerProperties, keyValueMetadata, leaveOpen) { }
+
+    private ParquetFileWriter(Stream stream, Column[] columns, SchemaDescriptor? schema,
+        LogicalTypeFactory? logicalTypeFactory, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata, bool leaveOpen)
+    {
+        if (stream == null) throw new ArgumentNullException(nameof(stream));
+        if (!stream.CanWrite) throw new ArgumentException("The output stream must be writable.", nameof(stream));
+        if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
+        _columns = Validate(columns, writerProperties.Codec, out var names, schema != null);
+        _schema = schema ?? new SchemaDescriptor(_columns, writerProperties.StoreDecimalAsInteger);
+        ValidateValueSchema(_schema, writerProperties);
+        _writerProperties = writerProperties;
+        _columnRows = new long[_columns.Length];
+        NativeAbi.Verify();
+        _output = new NativeManagedOutputStream(stream, leaveOpen);
+        _metadata = keyValueMetadata;
+        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
+        // A failed constructor leaves caller-owned streams open.
+        _handle = WriterHandle.Create(_columns, names, writerProperties, _output, _schema);
+    }
+
+    public SchemaDescriptor Schema
+    {
+        get
+        {
+            Enter(allowClosed: true);
+            try { return _schema; }
+            finally { Exit(); }
+        }
+    }
+
+    private static void ValidateValueSchema(SchemaDescriptor schema, WriterProperties properties)
+    {
+        if (properties.FileEncryptionProperties == null) return;
+        for (var index = 0; index < schema.NumColumns; ++index)
+            if (schema.Column(index).MaxRepetitionLevel != 0)
+                throw new NotSupportedException("Encrypted repeated columns are not supported.");
+    }
+
+    public ColumnDescriptor ColumnDescriptor(int i) => Schema.Column(i);
+
+    public FileMetaData? FileMetaData
+    {
+        get
+        {
+            Enter(allowClosed: true);
+            try { return _fileMetadata.HasValue ? new FileMetaData(_fileMetadata.Value, 0) : null; }
+            finally { Exit(); }
+        }
+    }
+
+    public WriterProperties WriterProperties
+    {
+        get
+        {
+            Enter(allowClosed: true);
+            try { return _writerProperties; }
+            finally { Exit(); }
+        }
+    }
+
+    public IReadOnlyDictionary<string, string> KeyValueMetadata => _metadata ?? EmptyMetadata;
+    public LogicalTypeFactory LogicalTypeFactory { get; set; } = ParquetSharpRust.LogicalTypeFactory.Default;
+    public LogicalWriteConverterFactory LogicalWriteConverterFactory { get; set; } =
+        ParquetSharpRust.LogicalWriteConverterFactory.Default;
+
+    public RowGroupWriter AppendRowGroup()
+        => AppendRowGroup(buffered: false);
+
+    public RowGroupWriter AppendBufferedRowGroup()
+        => AppendRowGroup(buffered: true);
+
+    private RowGroupWriter AppendRowGroup(bool buffered)
+    {
+        Enter();
+        try
+        {
+            ulong generation = 0;
+            sbyte* error = null;
+            var status = Methods.psr_writer_append_row_group(Pointer, &generation, &error);
+            Check(status, error, "Append row group");
+            _generation = generation;
+            _columnIndex = -1;
+            Array.Clear(_columnRows, 0, _columnRows.Length);
+            _rowGroupOpen = true;
+            return new RowGroupWriter(this, generation, buffered, _columns.Length);
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal ColumnWriter NextColumn(ulong generation)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
+            if (_columnIndex + 1 >= _columns.Length)
+            {
+                throw new InvalidOperationException("All columns have already been requested.");
+            }
+            uint index = 0;
+            sbyte* error = null;
+            var status = Methods.psr_writer_next_column(Pointer, generation, &index, &error);
+            Check(status, error, "Next column");
+            _columnIndex = checked((int)index);
+            return new ColumnWriter(this, generation, _columnIndex, _columns[_columnIndex],
+                _schema.Column(_columnIndex), LogicalTypeFactory, LogicalWriteConverterFactory);
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal long CloseColumn(ulong generation, int index)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            ulong bytesWritten = 0;
+            sbyte* error = null;
+            var status = Methods.psr_writer_close_column(Pointer, generation, (uint)index, &bytesWritten, &error);
+            Check(status, error, "Close column");
+            try
+            {
+                return checked((long)bytesWritten);
+            }
+            catch
+            {
+                _faulted = true;
+                throw;
+            }
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal void CloseRowGroup(ulong generation)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            if (!_rowGroupOpen) return;
+            sbyte* error = null;
+            var status = Methods.psr_writer_close_row_group(Pointer, generation, &error);
+            Check(status, error, "Close row group");
+            _rowGroupOpen = false;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal int GetCurrentColumn(ulong generation)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            return _columnIndex;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal int GetNumColumns(ulong generation)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            return _columns.Length;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal long GetNumRows(ulong generation)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            if (_columnIndex < 0) return 0;
+            var rows = _columnRows[_columnIndex];
+            for (var index = 0; index < _columnIndex; ++index)
+            {
+                if (_columnRows[index] != rows)
+                {
+                    throw new InvalidOperationException("Column row counts do not match.");
+                }
+            }
+            return rows;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal bool IsBuffered(ulong generation)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            return false;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal void BeginWrite(ulong generation, int index)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
+            if (index != _columnIndex)
+            {
+                throw new InvalidOperationException("The column writer is stale.");
+            }
+        }
+        catch
+        {
+            Exit();
+            throw;
+        }
+    }
+
+    internal void EndWrite() => Exit();
+
+    internal void Fault() { _faulted = true; }
+
+    internal void WriteBatch(ulong generation, int index, ReadOnlySpan<byte> values, int physicalCount,
+        ReadOnlySpan<short> levels, ReadOnlySpan<short> repetitions = default)
+    {
+        fixed (byte* valuePointer = values)
+        fixed (short* levelPointer = levels)
+        fixed (short* repetitionPointer = repetitions)
+        {
+            sbyte* error = null;
+            var status = repetitions.IsEmpty ? Methods.psr_writer_write_batch(
+                Pointer, generation, (uint)index, valuePointer, (nuint)values.Length, (nuint)physicalCount,
+                levelPointer, (nuint)levels.Length, &error)
+                : Methods.psr_writer_write_batch_levels(
+                    Pointer, generation, (uint)index, valuePointer, (nuint)values.Length, (nuint)physicalCount,
+                    levelPointer, repetitionPointer, (nuint)levels.Length, &error);
+            Check(status, error, "Write batch");
+            var rows = levels.IsEmpty ? physicalCount : levels.Length;
+            if (!repetitions.IsEmpty)
+            {
+                rows = 0;
+                foreach (var level in repetitions) if (level == 0) ++rows;
+            }
+            _columnRows[index] = checked(_columnRows[index] + rows);
+        }
+    }
+
+    public void Close()
+    {
+        Enter(allowClosed: true);
+        try
+        {
+            if (_closed) return;
+            CloseCore();
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    private void CloseCore()
+    {
+        try
+        {
+            if (_metadata != null)
+            {
+                foreach (var entry in _metadata)
+                {
+                    var key = Utf8.GetBytes(entry.Key);
+                    var value = Utf8.GetBytes(entry.Value);
+                    fixed (byte* keyPointer = key)
+                    fixed (byte* valuePointer = value)
+                    {
+                        sbyte* metadataError = null;
+                        var metadataStatus = Methods.psr_writer_metadata(
+                            Pointer, keyPointer, (nuint)key.Length, valuePointer, (nuint)value.Length, &metadataError);
+                        Check(metadataStatus, metadataError, "Set file metadata");
+                    }
+                }
+            }
+            byte* result = null;
+            nuint resultLength = 0;
+            sbyte* error = null;
+            var status = Methods.psr_writer_close_with_metadata(Pointer, &result, &resultLength, &error);
+            try
+            {
+                Check(status, error, "Close file");
+                using var document = JsonDocument.Parse(new ReadOnlySpan<byte>(result, checked((int)resultLength)).ToArray());
+                _output.Flush();
+                _fileMetadata = document.RootElement.Clone();
+                _closed = true;
+                _rowGroupOpen = false;
+            }
+            finally
+            {
+                Methods.psr_reader_buffer_free(result, resultLength);
+            }
+        }
+        catch
+        {
+            _faulted = true;
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        {
+            throw new InvalidOperationException("Concurrent or reentrant writer operations are not supported.");
+        }
+        try
+        {
+            if (_disposed) return;
+            try
+            {
+                if (!_closed && !_faulted) CloseCore();
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceError("ParquetSharpRust disposal could not complete the file: {0}", exception);
+            }
+            finally
+            {
+                _disposed = true;
+                _handle.Dispose();
+                try
+                {
+                    _output.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    Trace.TraceError("ParquetSharpRust output cleanup failed: {0}", exception);
+                }
+            }
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    private void Enter(bool allowClosed = false)
+    {
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        {
+            throw new InvalidOperationException("Concurrent or reentrant writer operations are not supported.");
+        }
+        if (_disposed || _faulted || (_closed && !allowClosed))
+        {
+            Exit();
+            if (_disposed) throw new ObjectDisposedException(nameof(ParquetFileWriter));
+            throw new InvalidOperationException("The writer is closed or faulted.");
+        }
+    }
+
+    private void Exit()
+    {
+        GC.KeepAlive(_handle);
+        Volatile.Write(ref _busy, 0);
+    }
+
+    private void CheckGeneration(ulong generation)
+    {
+        if (generation != _generation)
+        {
+            throw new InvalidOperationException("The row group writer is stale.");
+        }
+    }
+
+    private void Check(int status, sbyte* error, string operation)
+    {
+        if (status != 0) _faulted = true;
+        NativeException.Check(status, error, _output, operation);
+    }
+
+    private static Column[] Validate(Column[] columns, Compression compression, out byte[][] names, bool nested = false)
+    {
+        if (columns == null) throw new ArgumentNullException(nameof(columns));
+        if (columns.Length == 0) throw new ArgumentException("At least one column is required.", nameof(columns));
+        if (compression != Compression.Uncompressed && compression != Compression.Snappy
+            && compression != Compression.Gzip && compression != Compression.Zstd)
+        {
+            throw new NotSupportedException($"Compression {compression} is not supported.");
+        }
+        var copy = (Column[])columns.Clone();
+        var uniqueNames = new HashSet<string>(StringComparer.Ordinal);
+        names = new byte[copy.Length][];
+        for (var index = 0; index < copy.Length; ++index)
+        {
+            var column = copy[index] ?? throw new ArgumentException("Columns must not contain null.", nameof(columns));
+            if (!nested && !uniqueNames.Add(column.Name))
+            {
+                throw new ArgumentException($"Duplicate column name '{column.Name}'.", nameof(columns));
+            }
+            names[index] = Utf8.GetBytes(column.Name);
+        }
+        return copy;
+    }
+
+    private static Stream GetOutputStream(OutputStream outputStream) =>
+        (outputStream ?? throw new ArgumentNullException(nameof(outputStream))).Stream;
+
+    private static bool GetLeaveOpen(OutputStream outputStream) =>
+        (outputStream ?? throw new ArgumentNullException(nameof(outputStream))).LeaveOpen;
+
+    private void* Pointer => (void*)_handle.DangerousGetHandle();
+    private static readonly TextEncoding Utf8 = new UTF8Encoding(false, true);
+    private static readonly IReadOnlyDictionary<string, string> EmptyMetadata =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(new Dictionary<string, string>());
+    private readonly Column[] _columns;
+    private readonly SchemaDescriptor _schema;
+    private readonly WriterProperties _writerProperties;
+    private readonly NativeManagedOutputStream _output;
+    private readonly WriterHandle _handle;
+    private readonly IReadOnlyDictionary<string, string>? _metadata;
+    private readonly long[] _columnRows;
+    private ulong _generation;
+    private int _columnIndex = -1;
+    private int _busy;
+    private bool _rowGroupOpen;
+    private bool _closed;
+    private bool _faulted;
+    private bool _disposed;
+    private JsonElement? _fileMetadata;
+}
