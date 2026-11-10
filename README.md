@@ -8,7 +8,7 @@
 
 ParquetSharpRust connects C# to the Rust [`parquet` crate](https://crates.io/crates/parquet) through a native FFI (Foreign Function Interface) layer. It offers [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs backed by Rust rather than Apache Parquet C++.
 
-The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [API reference](docs/api) and [planned support](#planned-support). ParquetSharpRust is independently developed. It is not an official ParquetSharp backend, and migrating may require code changes.
+The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [API reference](docs/api) and [planned support](#planned-support). ParquetSharpRust is independently developed. It is not an official ParquetSharp backend. Migration requires reviewing the documented API differences.
 
 Supported platforms:
 
@@ -21,9 +21,9 @@ Managed assets target **.NET 8, .NET 10, and .NET 11**. Support for additional p
 
 ## Why a new Parquet library?
 
-ParquetSharp and Parquet.Net already serve .NET users. This project explores another backend while keeping a familiar API where practical, rather than asking everyone to replace their existing library.
+ParquetSharp and Parquet.Net already serve .NET users. This project brings the Rust Parquet backend to .NET while keeping a familiar ParquetSharp-style API.
 
-Rust's growing use in data infrastructure, including projects such as [Apache DataFusion](https://datafusion.apache.org/) and [Polars](https://docs.pola.rs/), makes its ecosystem worth exploring. The goal here is to make some of that work accessible from .NET.
+Rust's growing use in data infrastructure, including projects such as [Apache DataFusion](https://datafusion.apache.org/) and [Polars](https://docs.pola.rs/), makes it a strong long-term foundation for this library. ParquetSharpRust makes the Rust Parquet engine accessible from .NET.
 
 The Rust Parquet crate has useful building blocks: [typed column writers](https://docs.rs/parquet/60.0.0/parquet/column/writer/index.html), [row selection and filtering](https://docs.rs/parquet/60.0.0/parquet/arrow/arrow_reader/index.html), and a [push decoder](https://docs.rs/parquet/60.0.0/parquet/arrow/push_decoder/index.html) that accepts caller-supplied data. These offer ways to control encoding, decoding, and I/O without building a complete query engine.
 
@@ -33,48 +33,38 @@ Features also reach different implementations at different times. Some examples 
 - **ALP floating-point encoding:** the [Rust 60.0.0 release](https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/) identifies the Rust Parquet implementation as the first to support it.
 - **Variant and reader controls:** [Rust 57.0.0](https://arrow.apache.org/blog/2025/10/30/arrow-rs-57.0.0/) added normal and shredded Variant read/write support; 60.0.0 added public page-index decoders and APIs for supplying external or cached indexes.
 
-These are upstream capabilities, not a list of features currently exposed by ParquetSharpRust. They suggest possible directions for the wrapper; they do not establish that Rust always gets features first.
+These upstream capabilities underpin the roadmap for expanding ParquetSharpRust's .NET APIs. The [API reference](docs/api) tracks current implementation coverage.
 
-Rust's ownership model and automatic cleanup are also appealing for managing native lifetimes. They are not a guarantee against memory leaks: [safe Rust can still leak resources](https://doc.rust-lang.org/std/mem/fn.forget.html), and this library's unsafe interop boundary still needs care. We have not established a memory-leak advantage over ParquetSharp. Dispose readers and writers, and call `Close()` when write failures need to be observed.
+Rust's ownership model and automatic cleanup manage native resource lifetimes. ParquetSharpRust exposes native resources through disposable .NET objects. Dispose readers and writers, and call `Close()` to observe write and flush failures.
 
 Corrections to the documentation, comparisons, and implementation are welcome, along with fixes and reproducible reports of discrepancies.
 
 ## Quickstart
 
-For NuGet installation and usage, see the [package README](README.NuGet.md).
+The examples below use the NuGet package and do not require a source checkout or Rust toolchain.
 
 The following examples write and then read a Parquet file with three columns representing a timeseries of object-value pairs. They use the low-level API for native .NET types. A bounded [Arrow integration API](docs/api/Arrow/README.md) is also available.
 
 ### 1. Initialize a new project
 
-From the repository root, create a console application:
+Create a console application in any working directory:
 
-```powershell
+```shell
 dotnet new console -n ParquetExample
-Set-Location ParquetExample
+cd ParquetExample
 ```
 
 The project contains a `Program.cs` file for the examples below.
 
-### 2. Reference ParquetSharpRust
+### 2. Install ParquetSharpRust
 
-This checkout uses a local project reference. Build the native library before running the examples:
+Install the package from nuget.org:
 
-```powershell
-dotnet add reference ..\csharp\ParquetSharpRust.csproj
-cargo build --release --target x86_64-pc-windows-msvc --manifest-path ..\rust\Cargo.toml
+```shell
+dotnet add package PackageTest.a74c9e2b
 ```
 
-For a locally built NuGet package, see [Building](#building).
-
-On Linux, use the GNU target instead:
-
-```sh
-dotnet new console -n ParquetExample
-cd ParquetExample
-dotnet add reference ../csharp/ParquetSharpRust.csproj
-cargo build --release --target x86_64-unknown-linux-gnu --manifest-path ../rust/Cargo.toml
-```
+The package bundles the native libraries for supported platforms. Its package ID is `PackageTest.a74c9e2b`, while the assembly and namespace are `ParquetSharpRust`. See the [package README](README.NuGet.md) for platform requirements and [Building](#building) for source builds.
 
 ### 3. Write a Parquet File
 
@@ -188,7 +178,7 @@ Timestamp: 2025-01-25 10:16:25 AM, ObjectId: 2, Value: 4.56
 
 See the [API reference](docs/api) and [major differences from ParquetSharp](#major-differences-from-parquetsharp). Type-specific pages cover [Arrow](docs/api/Arrow/README.md), [encryption](docs/api/Encryption), [I/O](docs/api/IO), [row-oriented APIs](docs/api/RowOriented), and [schemas](docs/api/Schema).
 
-API tables compare against ParquetSharp **25.0.1**. ✓ marks implemented APIs. ✗ marks absent or unimplemented APIs, including placeholders that throw `NotImplementedException`. These marks do not certify full behavioral parity.
+API tables compare against ParquetSharp **25.0.1**. ✓ marks implemented APIs. ✗ marks absent or unimplemented APIs, including placeholders that throw `NotImplementedException`. See [Major Differences from ParquetSharp](#major-differences-from-parquetsharp) for behavioral details.
 
 ## Performance
 
@@ -210,7 +200,7 @@ Run the benchmark project from the repository root:
 dotnet run --configuration Release --framework net10.0 --project csharp.benchmark\ParquetSharpRust.Benchmark.csproj -- --filter '*Write.*'
 ```
 
-Benchmark your own workloads. Encoding, compression, and temporary-file staging affect results. These measurements do not establish a general performance advantage.
+Benchmark your own workloads. Encoding, compression, and temporary-file staging affect results. The table above shows measured performance for the documented workloads and configuration.
 
 <a name="known-limitations"></a>
 
@@ -301,6 +291,22 @@ pwsh -NoProfile -File ./test_package.ps1
 Packages are written under `artifacts\packages`. They include Windows x64 and Linux x64 native assets, .NET 8/10/11 assemblies, and third-party notices. Managed portable symbols are supplied in the companion `.snupkg`; native Windows PDBs remain in the native build/staging output and CI native artifacts because nuget.org's symbol server does not accept them. The package check reads the default package ID and version from the project; use `-PackagePath <nupkg>` to check a different package and its companion `.snupkg`. The [CI workflow](.github/workflows/build.yml) builds, tests, and checks package consumers on both platforms. Publishing to nuget.org is a separate, manual opt-in after those checks pass.
 
 The package bundles the native library and compression codecs; no separate native installation is needed on supported platforms. Consumer applications can use self-contained publishing to bundle .NET.
+
+### Publishing and GitHub Releases
+
+Run **Build and package** from the repository's **Actions** tab using **Run workflow**. Select `main` and enable `publish_release`. This option defaults to disabled. The `release` job runs only for a manual invocation on `main`, after the native, managed, packaging, and Windows/Linux package-consumption checks pass.
+
+The workflow follows the Parquet.Net release pattern: publish the validated package and managed symbols to nuget.org first, then use `softprops/action-gh-release@v2` to create a GitHub Release for stable versions. Prerelease versions publish to NuGet only. Duplicate NuGet versions are skipped so a failed GitHub Release step can be retried.
+
+The package version is read from its `.nuspec` and carried in `version.txt` alongside the validated package artifacts. The first heading in [release notes](docs/release-notes.md) must match that version. Its section is exported as `release-notes.md` and used as the GitHub Release body, following Parquet.Net's curated-note flow.
+
+GitHub tags and release titles use the package version directly, starting with `0.1.0`; new tags target the exact commit tested by the workflow run. The release includes the `.nupkg` and companion `.snupkg`. Previously uploaded release assets are kept intact.
+
+GitHub automatically supplies source ZIP and tar.gz downloads. The `.nupkg` contains the Windows x64 and Linux x64 native libraries; the `.snupkg` contains managed portable symbols. Native Windows PDBs remain in the native CI artifacts.
+
+Configure the GitHub `release` environment with required reviewers to require approval before publishing. Set the `NUGET_USER` repository variable to your nuget.org profile name and configure NuGet Trusted Publishing for the `PackageTest.a74c9e2b` package, this repository, `build.yml`, and the `release` environment. Update any existing Trusted Publishing policy that still names the previous `nuget` environment.
+
+The release job uses NuGet Trusted Publishing and the workflow's `GITHUB_TOKEN`, with `id-token: write` and `contents: write` limited to that job. No stored NuGet API key or personal access token is required. Published package versions are immutable: increment `VersionPrefix` in `csharp\ParquetSharpRust.csproj` and add a matching entry at the top of the release notes for each stable release.
 
 ## License
 

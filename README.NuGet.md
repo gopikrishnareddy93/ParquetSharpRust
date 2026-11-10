@@ -2,7 +2,7 @@
 
 ParquetSharpRust is a .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files, backed by the Rust [`parquet` crate](https://crates.io/crates/parquet).
 
-ParquetSharpRust is an independently developed library with [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs. It is not an official ParquetSharp backend, and migrating may require code changes.
+ParquetSharpRust is an independently developed library with [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs. It is not an official ParquetSharp backend. Migration requires reviewing the documented API differences.
 
 ## Features
 
@@ -20,7 +20,7 @@ Coverage varies by API. See the [API reference](https://github.com/gopikrishnare
 Run this command in your .NET project directory:
 
 ```shell
-dotnet add package PackageTest.a74c9e2b --prerelease
+dotnet add package PackageTest.a74c9e2b
 ```
 
 The package ID is `PackageTest.a74c9e2b`, but C# code uses `using ParquetSharpRust;`.
@@ -141,7 +141,7 @@ Timestamp: 2025-01-25 10:16:25 AM, ObjectId: 2, Value: 4.56
 
 ## Documentation
 
-The [API reference](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/main/docs/api) covers the public API and compares implemented members against ParquetSharp 25.0.1. Implemented members do not imply full behavioral parity.
+The [API reference](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/main/docs/api) documents public API availability and compares implemented members against ParquetSharp 25.0.1.
 
 See [planned support](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md#planned-support) for future platform and API additions, and [major differences from ParquetSharp](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md#major-differences-from-parquetsharp) for current writer defaults, buffering behavior, and API differences.
 

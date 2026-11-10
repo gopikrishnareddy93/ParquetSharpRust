@@ -5,10 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      publish:
-        description: Publish the validated package to nuget.org
+      publish_release:
+        description: Publish to NuGet and create a GitHub Release for stable versions
         type: boolean
-        required: true
+        required: false
         default: false
 
 permissions:
@@ -137,6 +137,38 @@ jobs:
       - name: Consume package outside checkout
         shell: pwsh
         run: ./test_package.ps1
+      - name: Save validated package version and release notes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $packages = @(Get-ChildItem artifacts/packages -Filter *.nupkg -File)
+          if ($packages.Count -ne 1) { throw "Expected exactly one validated NuGet package; found $($packages.Count)." }
+          $archive = [IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
+          try {
+            $manifests = @($archive.Entries | Where-Object { $_.FullName -notmatch '[/\\]' -and $_.FullName -like "*.nuspec" })
+            if ($manifests.Count -ne 1) { throw "Package must contain exactly one root nuspec." }
+            $reader = [IO.StreamReader]::new($manifests[0].Open())
+            try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+          }
+          finally { $archive.Dispose() }
+          $version = [string]$manifest.package.metadata.version
+          if ($version -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') {
+            throw "The validated package has a missing or invalid version: $version."
+          }
+          $version | Set-Content artifacts/packages/version.txt -Encoding utf8
+          $notes = ([string](Get-Content docs/release-notes.md -Raw)).Replace("`r`n", "`n")
+          $headings = [regex]::Matches($notes, '(?m)^# (?<version>[^\r\n]+)$')
+          if ($headings.Count -eq 0 -or $headings[0].Index -ne 0) {
+            throw "Release notes must start with a '# $version' heading."
+          }
+          if ($headings[0].Groups["version"].Value.Trim() -cne $version) {
+            throw "The first release-notes version must match the validated package version $version."
+          }
+          $start = $headings[0].Length
+          $end = if ($headings.Count -gt 1) { $headings[1].Index } else { $notes.Length }
+          $body = $notes.Substring($start, $end - $start).Trim()
+          if ([string]::IsNullOrWhiteSpace($body)) { throw "Release notes for $version are empty." }
+          $body | Set-Content artifacts/packages/release-notes.md -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
           name: packages
@@ -165,17 +197,20 @@ jobs:
         shell: pwsh
         run: ./test_package.ps1
 
-  publish:
-    name: Publish to nuget.org
+  release:
+    name: Release library
     needs: [package, package-consumption]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: |
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish_release == true
     runs-on: ubuntu-22.04
-    environment: nuget
+    environment: release
     permissions:
-      contents: read
+      contents: write
       id-token: write
     concurrency:
-      group: nuget-publish
+      group: release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -188,6 +223,17 @@ jobs:
         with:
           name: packages
           path: artifacts/packages
+      - name: Restore validated package version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content artifacts/packages/version.txt -Raw).Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "The validated package version is missing." }
+          "VERSION=$version" | Add-Content $env:GITHUB_ENV
+          "IS_PRERELEASE=$($version.Split('+')[0].Contains('-').ToString().ToLowerInvariant())" | Add-Content $env:GITHUB_ENV
+      - name: Show release notes
+        shell: pwsh
+        run: Get-Content artifacts/packages/release-notes.md -Raw
       - name: Check publishing configuration and package
         id: package
         shell: pwsh
@@ -195,7 +241,7 @@ jobs:
           NUGET_USER: ${{ vars.NUGET_USER }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:NUGET_USER)) {
-            throw "Set the NUGET_USER repository variable to your nuget.org profile name, and configure its Trusted Publishing policy for this repository, build.yml, and the nuget environment."
+            throw "Set the NUGET_USER repository variable to your nuget.org profile name, and configure its Trusted Publishing policy for this repository, build.yml, and the release environment."
           }
           $packages = @(Get-ChildItem artifacts/packages -Filter *.nupkg -File)
           if ($packages.Count -ne 1) { throw "Expected exactly one validated NuGet package; found $($packages.Count)." }
@@ -217,5 +263,18 @@ jobs:
           NUGET_SYMBOL_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) { throw "NuGet Trusted Publishing did not return a publishing credential." }
-          dotnet nuget push $env:PACKAGE_PATH --source https://api.nuget.org/v3/index.json
+          dotnet nuget push $env:PACKAGE_PATH --source https://api.nuget.org/v3/index.json --skip-duplicate
           if ($LASTEXITCODE -ne 0) { throw "NuGet publication failed." }
+      - name: Create GitHub Release
+        if: env.IS_PRERELEASE == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          body_path: artifacts/packages/release-notes.md
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          files: |
+            artifacts/packages/*.nupkg
+            artifacts/packages/*.snupkg
