@@ -238,7 +238,7 @@ try {
             & (Join-Path $Root "verify_native_dependencies.ps1") -LibraryPath (Join-Path $Root "rust\target\x86_64-pc-windows-msvc\release\parquet_sharp_rust_ffi.dll")
             Invoke-Checked $script:Dotnet @("test", "csharp.test\ParquetSharpRust.Test.csproj", "--configuration", "Release")
             Invoke-Checked $script:Dotnet @("build", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release")
-            foreach ($framework in @("net8.0", "net10.0")) {
+            foreach ($framework in @("net8.0", "net10.0", "net11.0")) {
                 Invoke-Checked $script:Dotnet @("run", "--project", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release", "--framework", $framework, "--no-build")
             }
         }

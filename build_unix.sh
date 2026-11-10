@@ -125,7 +125,7 @@ case "$action" in
             bash ./verify_linux_dependencies.sh "$native_directory/libparquet_sharp_rust_ffi.so"
         fi
         dotnet test csharp.test/ParquetSharpRust.Test.csproj --configuration Release
-        for framework in net8.0 net10.0; do
+        for framework in net8.0 net10.0 net11.0; do
             dotnet run --project csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework "$framework"
         done
         ;;
