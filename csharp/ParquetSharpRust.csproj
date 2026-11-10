@@ -12,9 +12,9 @@
     <RootNamespace>ParquetSharpRust</RootNamespace>
     <PackageId>PackageTest.a74c9e2b</PackageId>
     <VersionPrefix>0.1.0</VersionPrefix>
-    <VersionSuffix>test.2</VersionSuffix>
-    <Description>Test package for Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64. Not intended for production use.</Description>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <VersionSuffix>test.3</VersionSuffix>
+    <Description>Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
+    <PackageReadmeFile>README.NuGet.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -25,7 +25,7 @@
     <PackageReference Include="Apache.Arrow" Version="18.0.0" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\README.NuGet.md" Pack="true" PackagePath="\" />
     <None Include="..\LICENSE.txt" Pack="true" PackagePath="\" />
     <None Include="..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" />
     <None Include="..\artifacts\native\win-x64\native\*.dll" Pack="true" PackagePath="runtimes\win-x64\native" />
