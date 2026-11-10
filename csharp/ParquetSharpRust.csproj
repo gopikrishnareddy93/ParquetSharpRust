@@ -12,7 +12,7 @@
     <RootNamespace>ParquetSharpRust</RootNamespace>
     <PackageId>PackageTest.a74c9e2b</PackageId>
     <VersionPrefix>0.1.0</VersionPrefix>
-    <VersionSuffix>test.1</VersionSuffix>
+    <VersionSuffix>test.2</VersionSuffix>
     <Description>Test package for Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64. Not intended for production use.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
