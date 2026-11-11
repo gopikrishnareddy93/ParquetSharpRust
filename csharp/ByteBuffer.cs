@@ -71,7 +71,8 @@ public sealed class ByteBuffer : IDisposable
         var required = checked(_length + length);
         if (required > _bytes.Length)
         {
-            var replacement = ArrayPool<byte>.Shared.Rent(Math.Max(required, (int)Math.Min((long)_bytes.Length * 2, int.MaxValue)));
+            var replacement = ArrayPool<byte>.Shared.Rent(
+                Math.Max(required, Math.Max(_blockSize, (int)Math.Min((long)_bytes.Length * 2, int.MaxValue))));
             _bytes.AsSpan(0, _length).CopyTo(replacement);
             Return();
             _bytes = replacement;

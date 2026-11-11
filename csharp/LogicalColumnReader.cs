@@ -19,7 +19,7 @@ public class LogicalColumnReader : LogicalColumnStream<ColumnReader>
         ThrowIfDisposed();
         if (visitor == null) throw new ArgumentNullException(nameof(visitor));
         var elementType = ColumnDescriptor.GetSystemTypes(
-            LogicalTypeFactory.Default, null, _useNesting).Item3;
+            Source.LogicalTypeFactory ?? LogicalTypeFactory.Default, null, _useNesting).Item3;
         var readerType = typeof(LogicalColumnReader<>).MakeGenericType(elementType);
         var reader = (LogicalColumnReader)Activator.CreateInstance(
             readerType,

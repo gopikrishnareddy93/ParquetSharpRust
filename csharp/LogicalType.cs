@@ -89,6 +89,29 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
     public static LogicalType Null() => new NullLogicalType();
     public static LogicalType Variant(sbyte specificationVersion = VariantLogicalType.DefaultSpecificationVersion) =>
         new VariantLogicalType(specificationVersion);
+
+    internal LogicalType Clone() => this switch
+    {
+        DecimalLogicalType number => Decimal(number.Precision, number.Scale),
+        IntLogicalType integer => Int(integer.BitWidth, integer.IsSigned),
+        TimestampLogicalType timestamp => Timestamp(
+            timestamp.IsAdjustedToUtc, timestamp.TimeUnit, timestamp.ForceSetConvertedType),
+        TimeLogicalType time => Time(time.IsAdjustedToUtc, time.TimeUnit),
+        DateLogicalType => Date(),
+        StringLogicalType => String(),
+        UuidLogicalType => Uuid(),
+        EnumLogicalType => Enum(),
+        JsonLogicalType => Json(),
+        BsonLogicalType => Bson(),
+        Float16LogicalType => Float16(),
+        IntervalLogicalType => Interval(),
+        ListLogicalType => List(),
+        MapLogicalType => Map(),
+        NullLogicalType => Null(),
+        VariantLogicalType variant => Variant(variant.SpecificationVersion),
+        _ => None()
+    };
+
     public void Dispose() { }
 }
 

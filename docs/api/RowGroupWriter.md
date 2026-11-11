@@ -1,6 +1,6 @@
 # RowGroupWriter
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -15,6 +15,8 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowGroupWriter` | `ParquetSharp.ColumnWriter Column(int i)` | ✓ | ✓ |
 | `RowGroupWriter` | `void Dispose()` | ✓ | ✓ |
 | `RowGroupWriter` | `ParquetSharp.ColumnWriter NextColumn()` | ✓ | ✓ |
+| `RowGroupWriter` | `void WriteVariant(ParquetSharp.VariantValue[] values)` | ✗ | ✓ |
+| `RowGroupWriter` | `void WriteVariant(ParquetSharp.VariantValue?[] values)` | ✗ | ✓ |
 | `RowGroupWriter` | `void WriteVariant(ReadOnlySpan<ParquetSharp.VariantValue> values)` | ✗ | ✓ |
 | `RowGroupWriter` | `void WriteVariant(ReadOnlySpan<ParquetSharp.VariantValue?> values)` | ✗ | ✓ |
 | `RowGroupWriter` | `property bool Buffered { get; }` | ✓ | ✓ |
@@ -22,7 +24,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowGroupWriter` | `property int NumColumns { get; }` | ✓ | ✓ |
 | `RowGroupWriter` | `property long NumRows { get; }` | ✓ | ✓ |
 | `RowGroupWriter` | `property ParquetSharp.ParquetFileWriter ParquetFileWriter { get; }` | ✗ | ✓ |
-| `RowGroupWriter` | `property long TotalBytesWritten { get; }` | ✓ | ✗ |
-| `RowGroupWriter` | `property long TotalCompressedBytes { get; }` | ✓ | ✗ |
+| `RowGroupWriter` | `property long TotalBytesWritten { get; }` | ✓ | ✓ |
+| `RowGroupWriter` | `property long TotalCompressedBytes { get; }` | ✓ | ✓ |
 
-The reference counters are not simply final row-group sizes: `TotalBytesWritten` changes from current-column emitted page sizes to all columns after group close; `TotalCompressedBytes` counts buffered dictionary data pages using the C++ page-header object size and becomes zero after group close. The pinned backend does not expose equivalent live metrics, especially for encrypted output.
+`TotalBytesWritten` and `TotalCompressedBytes` report the cumulative uncompressed and compressed bytes written across the row group's columns.
+
+`ParquetFileWriter.AppendBufferedRowGroup()` sets `Buffered` to `true` and allows `Column(int i)` to open and write columns in any order (`0 .. NumColumns - 1`), including interleaved batch writes across columns; `NextColumn()` is rejected on buffered row groups. On sequential row groups (`AppendRowGroup()`), `NextColumn()` (or `Column(int i)` in strict schema order) advances through columns one at a time.

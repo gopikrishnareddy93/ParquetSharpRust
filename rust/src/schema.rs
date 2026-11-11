@@ -77,42 +77,21 @@ impl SchemaNode {
         }
         match (&self.children, self.column_index) {
             (Some(children), None) => {
-                let logical = match self.logical_type.as_deref().unwrap_or("none") {
-                    "none" => {
-                        if self.specification_version.is_some() {
-                            return Err(Error::Argument(
-                                "specificationVersion is only valid for variant groups".into(),
-                            ));
-                        }
-                        None
-                    }
-                    "list" => {
-                        if self.specification_version.is_some() {
-                            return Err(Error::Argument(
-                                "specificationVersion is only valid for variant groups".into(),
-                            ));
-                        }
-                        Some(LogicalType::List)
-                    }
-                    "map" => {
-                        if self.specification_version.is_some() {
-                            return Err(Error::Argument(
-                                "specificationVersion is only valid for variant groups".into(),
-                            ));
-                        }
-                        Some(LogicalType::Map)
-                    }
-                    "variant" => {
-                        let version = self.specification_version.unwrap_or(1);
-                        if version <= 0 {
-                            return Err(Error::Argument(
-                                "Variant specification version must be positive".into(),
-                            ));
-                        }
-                        Some(LogicalType::Variant(VariantType {
-                            specification_version: Some(version),
-                        }))
-                    }
+                let logical_type = self.logical_type.as_deref().unwrap_or("none");
+                if logical_type != "variant" && self.specification_version.is_some() {
+                    return Err(Error::Argument(
+                        "specificationVersion is only valid for variant groups".into(),
+                    ));
+                }
+                let logical = match logical_type {
+                    "none" => None,
+                    "list" => Some(LogicalType::List),
+                    "map" => Some(LogicalType::Map),
+                    "variant" => Some(LogicalType::Variant(VariantType {
+                        specification_version: Some(validate_variant_spec_version(
+                            self.specification_version.unwrap_or(1),
+                        )?),
+                    })),
                     _ => return Err(Error::Argument("unsupported group annotation".into())),
                 };
                 if root && logical.is_some() {
@@ -257,6 +236,15 @@ pub(crate) fn validate_value_column(schema: &SchemaDescriptor, index: usize) -> 
     Ok(())
 }
 
+fn validate_variant_spec_version(specification_version: i8) -> Result<i8> {
+    if specification_version <= 0 {
+        return Err(Error::Argument(
+            "Variant specification version must be positive".into(),
+        ));
+    }
+    Ok(specification_version)
+}
+
 pub(crate) fn validate_variant_group_node(node: &Type) -> Result<()> {
     if !node.is_group() {
         return Err(Error::Argument(
@@ -267,10 +255,8 @@ pub(crate) fn validate_variant_group_node(node: &Type) -> Result<()> {
     match info.logical_type_ref() {
         Some(LogicalType::Variant(VariantType {
             specification_version: Some(version),
-        })) if *version <= 0 => {
-            return Err(Error::Argument(
-                "Variant specification version must be positive".into(),
-            ));
+        })) => {
+            validate_variant_spec_version(*version)?;
         }
         Some(LogicalType::Variant(_)) => {}
         _ => {
@@ -577,8 +563,14 @@ impl PsrType {
             4 => PhysicalType::DOUBLE,
             5 => PhysicalType::BYTE_ARRAY,
             6 => PhysicalType::FIXED_LEN_BYTE_ARRAY,
+            7 => PhysicalType::INT96,
             _ => return Err(Error::Argument("unsupported physical type".into())),
         };
+        if physical == PhysicalType::INT96 && self.logical != 0 {
+            return Err(Error::Argument(
+                "INT96 columns cannot have a logical type".into(),
+            ));
+        }
         let unit = match self.unit {
             0 => TimeUnit::MILLIS,
             1 => TimeUnit::MICROS,

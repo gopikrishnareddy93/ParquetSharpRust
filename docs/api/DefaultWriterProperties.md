@@ -1,6 +1,6 @@
 # DefaultWriterProperties
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -20,7 +20,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `DefaultWriterProperties` | `property bool? EnableStatistics { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property ParquetSharp.Encoding? Encoding { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property long? MaxRowGroupLength { get; set; }` | ✓ | ✓ |
-| `DefaultWriterProperties` | `property bool? PageChecksumEnabled { get; set; }` | ✓ | ✓ |
+| `DefaultWriterProperties` | `property bool? PageChecksumEnabled { get; set; }` | ✓ | ✗ |
 | `DefaultWriterProperties` | `property ParquetSharp.ParquetVersion? Version { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property long? WriteBatchSize { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property bool? WritePageIndex { get; set; }` | ✓ | ✓ |
+
+Non-null values initialize new `WriterPropertiesBuilder()` instances (`WriterProperties.GetDefaultWriterProperties()` returns the baseline defaults without applying `DefaultWriterProperties`). Setting `PageChecksumEnabled = true` causes `new WriterPropertiesBuilder()` to throw `NotSupportedException` because the Rust writer does not emit page checksums.

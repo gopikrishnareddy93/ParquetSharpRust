@@ -18,13 +18,13 @@ public static class LogicalRead
     public static void ConvertDateOnly(ReadOnlySpan<int> source, Span<DateOnly> destination) =>
         ConvertRequired(source, destination, ToDateOnly);
 
-    public static void ConvertDateTimeMicros(ReadOnlySpan<long> source, ReadOnlySpan<short> defLevels, Span<DateTime?> destination, short definedLevel, DateTimeKind kind) =>
+    public static void ConvertDateTimeMicros(ReadOnlySpan<long> source, ReadOnlySpan<short> defLevels, Span<DateTime?> destination, short definedLevel, DateTimeKind kind = DateTimeKind.Unspecified) =>
         ConvertNullable(source, defLevels, destination, definedLevel, value => ToDateTimeMicros(value, kind));
-    public static void ConvertDateTimeMicros(ReadOnlySpan<long> source, Span<DateTime> destination, DateTimeKind kind) =>
+    public static void ConvertDateTimeMicros(ReadOnlySpan<long> source, Span<DateTime> destination, DateTimeKind kind = DateTimeKind.Unspecified) =>
         ConvertRequired(source, destination, value => ToDateTimeMicros(value, kind));
-    public static void ConvertDateTimeMillis(ReadOnlySpan<long> source, ReadOnlySpan<short> defLevels, Span<DateTime?> destination, short definedLevel, DateTimeKind kind) =>
+    public static void ConvertDateTimeMillis(ReadOnlySpan<long> source, ReadOnlySpan<short> defLevels, Span<DateTime?> destination, short definedLevel, DateTimeKind kind = DateTimeKind.Unspecified) =>
         ConvertNullable(source, defLevels, destination, definedLevel, value => ToDateTimeMillis(value, kind));
-    public static void ConvertDateTimeMillis(ReadOnlySpan<long> source, Span<DateTime> destination, DateTimeKind kind) =>
+    public static void ConvertDateTimeMillis(ReadOnlySpan<long> source, Span<DateTime> destination, DateTimeKind kind = DateTimeKind.Unspecified) =>
         ConvertRequired(source, destination, value => ToDateTimeMillis(value, kind));
 
     public static void ConvertDecimal128(ReadOnlySpan<FixedLenByteArray> source, ReadOnlySpan<short> defLevels, Span<decimal?> destination, decimal multiplier, short definedLevel) =>
@@ -101,14 +101,14 @@ public static class LogicalRead
     public static Delegate GetDirectReader<TTLogical, TTPhysical>() =>
         (Func<TTPhysical, TTLogical>)ConvertValue<TTLogical, TTPhysical>;
     public static Delegate GetNativeConverter<TTLogical, TTPhysical>() =>
-        (Func<TTPhysical, TTLogical>)ConvertValue<TTLogical, TTPhysical>;
+        GetDirectReader<TTLogical, TTPhysical>();
     public static Delegate GetNullableNativeConverter<TTLogical, TTPhysical>() where TTLogical : struct =>
         (Func<TTPhysical, TTLogical?>)ConvertNullableValue<TTLogical, TTPhysical>;
     public static bool IsCacheValid(ByteArrayReaderCache<ByteArray, string> byteArrayCache, ByteArray byteArray, string str) =>
         byteArrayCache.TryGetValue(byteArray, out var value) && string.Equals(value, str, StringComparison.Ordinal);
-    public static long ReadDirect<TPhys>(ColumnReader<TPhys> reader, Span<TPhys> destination)
+    public static long ReadDirect<TPhys>(ColumnReader<TPhys> r, Span<TPhys> d)
     {
-        reader.ReadBatch(destination.Length, destination, out var valuesRead);
+        r.ReadBatch(d.Length, d, out var valuesRead);
         return valuesRead;
     }
 
@@ -182,7 +182,7 @@ public static class LogicalRead
         Func<TSource, TDestination> converter)
         where TDestination : struct
     {
-        if (destination.Length < defLevels.Length) throw new ArgumentException("Destination is shorter than definition levels.");
+        CheckDestinationLength(destination.Length, defLevels.Length, "Destination is shorter than definition levels.");
         var sourceIndex = 0;
         for (var index = 0; index < defLevels.Length; ++index)
             destination[index] = defLevels[index] == definedLevel ? converter(source[sourceIndex++]) : null;
@@ -195,7 +195,7 @@ public static class LogicalRead
         short definedLevel,
         Func<TSource, TDestination> converter)
     {
-        if (destination.Length < defLevels.Length) throw new ArgumentException("Destination is shorter than definition levels.");
+        CheckDestinationLength(destination.Length, defLevels.Length, "Destination is shorter than definition levels.");
         var sourceIndex = 0;
         for (var index = 0; index < defLevels.Length; ++index)
         {
@@ -213,12 +213,14 @@ public static class LogicalRead
         Span<TDestination> destination,
         Func<TSource, TDestination> converter)
     {
-        if (destination.Length < source.Length) throw new ArgumentException("Destination is shorter than the source.");
+        CheckDestinationLength(destination.Length, source.Length, "Destination is shorter than the source.");
         for (var index = 0; index < source.Length; ++index) destination[index] = converter(source[index]);
     }
 
-    private static void ConvertRequired<TValue>(ReadOnlySpan<TValue> source, Span<TValue> destination) =>
-        source.CopyTo(destination);
+    private static void CheckDestinationLength(int destinationLength, int requiredLength, string message)
+    {
+        if (destinationLength < requiredLength) throw new ArgumentException(message);
+    }
 
     private static readonly int EpochDayNumber = new DateOnly(1970, 1, 1).DayNumber;
 }

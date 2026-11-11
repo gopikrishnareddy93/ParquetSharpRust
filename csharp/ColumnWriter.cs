@@ -5,6 +5,31 @@ namespace ParquetSharpRust;
 
 public class ColumnWriter : IDisposable
 {
+    internal static ColumnWriter Create(
+        ParquetFileWriter fileWriter,
+        ulong generation,
+        int columnIndex,
+        Column column,
+        ColumnDescriptor descriptor,
+        LogicalTypeFactory logicalTypeFactory,
+        LogicalWriteConverterFactory logicalWriteConverterFactory)
+    {
+        var baseWriter = new ColumnWriter(
+            fileWriter, generation, columnIndex, column, descriptor,
+            logicalTypeFactory, logicalWriteConverterFactory);
+        return descriptor.PhysicalType switch
+        {
+            PhysicalType.Boolean => new ColumnWriter<bool>(baseWriter),
+            PhysicalType.Int32 => new ColumnWriter<int>(baseWriter),
+            PhysicalType.Int64 => new ColumnWriter<long>(baseWriter),
+            PhysicalType.Int96 => new ColumnWriter<Int96>(baseWriter),
+            PhysicalType.Float => new ColumnWriter<float>(baseWriter),
+            PhysicalType.Double => new ColumnWriter<double>(baseWriter),
+            PhysicalType.ByteArray or PhysicalType.FixedLenByteArray => new ColumnWriter<byte[]>(baseWriter),
+            _ => baseWriter
+        };
+    }
+
     internal ColumnWriter(ParquetFileWriter fileWriter, ulong generation, int columnIndex, Column column, ColumnDescriptor descriptor,
         LogicalTypeFactory logicalTypeFactory, LogicalWriteConverterFactory logicalWriteConverterFactory)
     {
@@ -52,6 +77,7 @@ public class ColumnWriter : IDisposable
             PhysicalType.Boolean => visitor.OnColumnWriter(new ColumnWriter<bool>(this)),
             PhysicalType.Int32 => visitor.OnColumnWriter(new ColumnWriter<int>(this)),
             PhysicalType.Int64 => visitor.OnColumnWriter(new ColumnWriter<long>(this)),
+            PhysicalType.Int96 => visitor.OnColumnWriter(new ColumnWriter<Int96>(this)),
             PhysicalType.Float => visitor.OnColumnWriter(new ColumnWriter<float>(this)),
             PhysicalType.Double => visitor.OnColumnWriter(new ColumnWriter<double>(this)),
             PhysicalType.ByteArray or PhysicalType.FixedLenByteArray =>
@@ -62,42 +88,13 @@ public class ColumnWriter : IDisposable
 
     public LogicalColumnWriter LogicalWriter(int bufferLength = 4096)
     {
-        if (Descriptor.SchemaNode.Parent?.Parent != null)
-        {
-            ValidateWriter(bufferLength);
-            var elementType = Descriptor.GetSystemTypes(LogicalTypeFactory, null, Descriptor.HasOptionalGroups).Item3;
-            return (LogicalColumnWriter)Activator.CreateInstance(
-                typeof(LogicalColumnWriter<>).MakeGenericType(elementType),
-                BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { this, bufferLength }, null)!;
-        }
-        var type = Descriptor.Type;
-        if (type == typeof(bool)) return Value<bool>();
-        if (type == typeof(sbyte)) return Value<sbyte>();
-        if (type == typeof(byte)) return Value<byte>();
-        if (type == typeof(short)) return Value<short>();
-        if (type == typeof(ushort)) return Value<ushort>();
-        if (type == typeof(int)) return Value<int>();
-        if (type == typeof(uint)) return Value<uint>();
-        if (type == typeof(long)) return Value<long>();
-        if (type == typeof(ulong)) return Value<ulong>();
-        if (type == typeof(float)) return Value<float>();
-        if (type == typeof(double)) return Value<double>();
-        if (type == typeof(Half)) return Value<Half>();
-        if (type == typeof(Guid)) return Value<Guid>();
-        if (type == typeof(decimal)) return Value<decimal>();
-        if (type == typeof(DateTime)) return Value<DateTime>();
-        if (type == typeof(DateTimeNanos)) return Value<DateTimeNanos>();
-        if (type == typeof(TimeSpan)) return Value<TimeSpan>();
-        if (type == typeof(TimeSpanNanos)) return Value<TimeSpanNanos>();
-        if (type == typeof(DateOnly)) return Value<DateOnly>();
-        if (type == typeof(TimeOnly)) return Value<TimeOnly>();
-        if (type == typeof(string)) return LogicalWriter<string>(bufferLength);
-        if (type == typeof(byte[])) return LogicalWriter<byte[]>(bufferLength);
-        throw new NotSupportedException($"Unsupported logical type {type}.");
-
-        LogicalColumnWriter Value<T>() where T : struct => Descriptor.Nullable
-            ? LogicalWriter<T?>(bufferLength)
-            : LogicalWriter<T>(bufferLength);
+        ValidateWriter(bufferLength);
+        var elementType = Descriptor.HasOptionalGroups || Descriptor.MaxRepetitionLevel > 0
+            ? Descriptor.GetSystemTypes(LogicalTypeFactory, null, useNesting: true).Item3
+            : _logicalType;
+        return (LogicalColumnWriter)Activator.CreateInstance(
+            typeof(LogicalColumnWriter<>).MakeGenericType(elementType),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { this, bufferLength }, null)!;
     }
 
     public LogicalColumnWriter<TElement> LogicalWriter<TElement>(int bufferLength = 4096)
@@ -131,6 +128,11 @@ public class ColumnWriter : IDisposable
 
     private void ValidateWriter(int bufferLength)
     {
+        if (_delegateSource != null)
+        {
+            _delegateSource.ValidateWriter(bufferLength);
+            return;
+        }
         if (_disposed) throw new ObjectDisposedException(nameof(ColumnWriter));
         if (_closed) throw new InvalidOperationException("The column writer is closed.");
         if (bufferLength <= 0) throw new ArgumentOutOfRangeException(nameof(bufferLength));

@@ -1,8 +1,8 @@
 # Arrow.ArrowWriterPropertiesBuilder
 
-[Scope and compatibility](../../compatibility-contract.md)
+[Scope and compatibility](../../../README.md#major-differences-from-parquetsharp)
 
-Behavior and supported values: [flat-column Arrow bridge](README.md).
+Behavior and supported values: [Arrow bridge](README.md).
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -24,3 +24,5 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.ArrowWriterPropertiesBuilder` | `ParquetSharp.Arrow.ArrowWriterPropertiesBuilder EngineVersion(ParquetSharp.Arrow.ArrowWriterProperties.WriterEngineVersion version)` | ✓ | ✓ |
 | `Arrow.ArrowWriterPropertiesBuilder` | `ParquetSharp.Arrow.ArrowWriterPropertiesBuilder StoreSchema()` | ✓ | ✓ |
 | `Arrow.ArrowWriterPropertiesBuilder` | `ParquetSharp.Arrow.ArrowWriterPropertiesBuilder UseThreads(bool useThreads)` | ✓ | ✓ |
+
+All builder methods (`StoreSchema()`, `CoerceTimestamps(TimeUnit)` for `Second`, `Millisecond`, `Microsecond`, and `Nanosecond`, `AllowTruncatedTimestamps()`/`DisallowTruncatedTimestamps()`, `EnableCompliantNestedTypes()`/`DisableCompliantNestedTypes()`, `EngineVersion(V1 | V2)`, and `UseThreads(bool)`) are supported.

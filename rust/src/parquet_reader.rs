@@ -310,7 +310,12 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
                     None => output.push_str("null"),
                 }
                 output.push_str(",\"numValues\":");
-                output.push_str(&chunk.num_values().to_string());
+                output.push_str(
+                    &chunk
+                        .num_values()
+                        .saturating_sub(statistics.null_count_opt().unwrap_or(0) as i64)
+                        .to_string(),
+                );
                 output.push_str(",\"min\":");
                 optional_bytes(statistics.min_bytes_opt(), &mut output);
                 output.push_str(",\"max\":");
@@ -318,6 +323,36 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
                 output.push('}');
             } else {
                 output.push_str("null");
+            }
+            output.push_str(",\"cryptoMetadata\":");
+            match chunk.crypto_metadata() {
+                Some(
+                    parquet::file::column_crypto_metadata::ColumnCryptoMetaData::ENCRYPTION_WITH_FOOTER_KEY,
+                ) => output.push_str(
+                    "{\"encryptedWithFooterKey\":true,\"path\":[],\"keyMetadata\":\"\"}",
+                ),
+                Some(
+                    parquet::file::column_crypto_metadata::ColumnCryptoMetaData::ENCRYPTION_WITH_COLUMN_KEY(
+                        column_key,
+                    ),
+                ) => {
+                    output.push_str("{\"encryptedWithFooterKey\":false,\"path\":[");
+                    for (path_index, part) in column_key.path_in_schema.iter().enumerate() {
+                        if path_index != 0 {
+                            output.push(',');
+                        }
+                        string(part, &mut output);
+                    }
+                    output.push_str("],\"keyMetadata\":");
+                    string(
+                        &String::from_utf8_lossy(
+                            column_key.key_metadata.as_deref().unwrap_or(&[]),
+                        ),
+                        &mut output,
+                    );
+                    output.push('}');
+                }
+                None => output.push_str("null"),
             }
             output.push('}');
         }
@@ -487,9 +522,24 @@ fn encode_column(
                 |value: &FixedLenByteArray, output| append_byte_values(value.data(), output),
             )
         }
-        ColumnReader::Int96ColumnReader(_) => Err(Error::Argument(
-            "INT96 column reading is not supported".into(),
-        )),
+        ColumnReader::Int96ColumnReader(reader) => {
+            append_column::<parquet::data_type::Int96Type, _>(
+                reader,
+                row_count,
+                max_definition_level,
+                max_repetition_level,
+                |value: &parquet::data_type::Int96, output| {
+                    let data = value.data();
+                    output.push('[');
+                    output.push_str(&(data[0] as i32).to_string());
+                    output.push(',');
+                    output.push_str(&(data[1] as i32).to_string());
+                    output.push(',');
+                    output.push_str(&(data[2] as i32).to_string());
+                    output.push(']');
+                },
+            )
+        }
     }
 }
 
@@ -761,9 +811,23 @@ fn append_arrow_value(
             append_byte_values(value, output);
         }
         parquet::basic::Type::INT96 => {
-            return Err(Error::Argument(
-                "INT96 column reading is not supported".into(),
-            ));
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow INT96 values are missing".into()))?
+                .as_slice();
+            let nanos = i64::from_ne_bytes(read_element(values, offset)?);
+            let days = nanos.div_euclid(86_400_000_000_000);
+            let time_nanos = nanos.rem_euclid(86_400_000_000_000) as u64;
+            let a = (time_nanos & 0xFFFF_FFFF) as u32 as i32;
+            let b = (time_nanos >> 32) as u32 as i32;
+            let c = (days + 2_440_588) as i32;
+            output.push('[');
+            output.push_str(&a.to_string());
+            output.push(',');
+            output.push_str(&b.to_string());
+            output.push(',');
+            output.push_str(&c.to_string());
+            output.push(']');
         }
     }
     Ok(())

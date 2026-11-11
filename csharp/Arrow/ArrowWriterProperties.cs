@@ -5,14 +5,17 @@ namespace ParquetSharpRust.Arrow;
 
 public sealed class ArrowWriterProperties : IDisposable
 {
-    internal ArrowWriterProperties(bool coerce = false, ArrowTimeUnit unit = ArrowTimeUnit.Millisecond,
-        bool truncate = false, bool compliant = true, bool storeSchema = false)
+    internal ArrowWriterProperties(bool coerce = false, ArrowTimeUnit unit = ArrowTimeUnit.Second,
+        bool truncate = false, bool compliant = true, bool storeSchema = false,
+        bool useThreads = false, WriterEngineVersion engineVersion = WriterEngineVersion.V2)
     {
         CoerceTimestampsEnabled = coerce;
         CoerceTimestampsUnit = unit;
         TruncatedTimestampsAllowed = truncate;
         CompliantNestedTypes = compliant;
         StoreSchema = storeSchema;
+        UseThreads = useThreads;
+        EngineVersion = engineVersion;
     }
 
     public enum WriterEngineVersion { V1 = 0, V2 = 1 }
@@ -22,8 +25,8 @@ public sealed class ArrowWriterProperties : IDisposable
     public bool TruncatedTimestampsAllowed { get; }
     public bool CompliantNestedTypes { get; }
     public bool StoreSchema { get; }
-    public bool UseThreads => false;
-    public WriterEngineVersion EngineVersion => WriterEngineVersion.V2;
+    public bool UseThreads { get; }
+    public WriterEngineVersion EngineVersion { get; }
     public void Dispose() { }
 }
 
@@ -32,8 +35,8 @@ public sealed class ArrowWriterPropertiesBuilder : IDisposable
     public ArrowWriterPropertiesBuilder CoerceTimestamps(ArrowTimeUnit unit)
     {
         Check();
-        if (unit != ArrowTimeUnit.Millisecond && unit != ArrowTimeUnit.Microsecond)
-            throw new NotSupportedException("The Rust-backed Arrow bridge supports millisecond or microsecond timestamp output.");
+        if (!Enum.IsDefined(typeof(ArrowTimeUnit), unit))
+            throw new ArgumentOutOfRangeException(nameof(unit));
         _coerce = true;
         _unit = unit;
         return this;
@@ -47,20 +50,21 @@ public sealed class ArrowWriterPropertiesBuilder : IDisposable
     public ArrowWriterPropertiesBuilder UseThreads(bool useThreads)
     {
         Check();
-        if (useThreads) throw new NotSupportedException("Parallel Arrow column conversion is not supported.");
+        _useThreads = useThreads;
         return this;
     }
     public ArrowWriterPropertiesBuilder EngineVersion(ArrowWriterProperties.WriterEngineVersion version)
     {
         Check();
-        if (version != ArrowWriterProperties.WriterEngineVersion.V2)
-            throw new NotSupportedException("Only the V2 flat-column Arrow bridge is supported.");
+        if (!Enum.IsDefined(typeof(ArrowWriterProperties.WriterEngineVersion), version))
+            throw new ArgumentOutOfRangeException(nameof(version));
+        _engineVersion = version;
         return this;
     }
     public ArrowWriterProperties Build()
     {
         Check();
-        return new ArrowWriterProperties(_coerce, _unit, _truncate, _compliant, _storeSchema);
+        return new ArrowWriterProperties(_coerce, _unit, _truncate, _compliant, _storeSchema, _useThreads, _engineVersion);
     }
     public void Dispose() => _disposed = true;
     private void Check()
@@ -68,9 +72,11 @@ public sealed class ArrowWriterPropertiesBuilder : IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(ArrowWriterPropertiesBuilder));
     }
     private bool _coerce;
-    private ArrowTimeUnit _unit = ArrowTimeUnit.Millisecond;
+    private ArrowTimeUnit _unit = ArrowTimeUnit.Second;
     private bool _truncate;
     private bool _compliant = true;
     private bool _storeSchema;
+    private bool _useThreads;
+    private ArrowWriterProperties.WriterEngineVersion _engineVersion = ArrowWriterProperties.WriterEngineVersion.V2;
     private bool _disposed;
 }

@@ -39,22 +39,23 @@ impl Write for StagingStorage {
 
 struct StagedPageWriter(Arc<Mutex<Storage>>);
 
+impl StagedPageWriter {
+    fn lock_storage(&self) -> Result<std::sync::MutexGuard<'_, Storage>> {
+        self.0
+            .lock()
+            .map_err(|_| ParquetError::General("page storage lock poisoned".into()))
+    }
+}
+
 impl PageWriter for StagedPageWriter {
     fn write_page(&mut self, page: CompressedPage) -> Result<PageWriteSpec> {
-        let mut storage = self
-            .0
-            .lock()
-            .map_err(|_| ParquetError::General("page storage lock poisoned".into()))?;
+        let mut storage = self.lock_storage()?;
         let mut page_writer = SerializedPageWriter::new(&mut storage.file);
         page_writer.write_page(page)
     }
 
     fn close(&mut self) -> Result<()> {
-        self.0
-            .lock()
-            .map_err(|_| ParquetError::General("page storage lock poisoned".into()))?
-            .file
-            .flush()?;
+        self.lock_storage()?.file.flush()?;
         Ok(())
     }
 }
@@ -116,6 +117,19 @@ impl ColumnWriter {
         self.write_encoded(&bytes, values.len(), levels, None)
     }
 
+    fn check_row_count(&self, rows: u64) -> Result<()> {
+        if self
+            .rows
+            .checked_add(rows)
+            .is_none_or(|rows| rows > self.max_rows)
+        {
+            return Err(ParquetError::General(
+                "maximum row group length exceeded".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn write_encoded(
         &mut self,
         bytes: &[u8],
@@ -127,15 +141,7 @@ impl ColumnWriter {
             || levels.map_or(count, <[i16]>::len),
             |levels| levels.iter().filter(|&&level| level == 0).count(),
         ) as u64;
-        if self
-            .rows
-            .checked_add(rows)
-            .is_none_or(|rows| rows > self.max_rows)
-        {
-            return Err(ParquetError::General(
-                "maximum row group length exceeded".into(),
-            ));
-        }
+        self.check_row_count(rows)?;
         let invalid = || ParquetError::General("invalid physical batch encoding".into());
         macro_rules! numeric {
             ($writer:expr, $ty:ty, $size:expr) => {{
@@ -166,6 +172,24 @@ impl ColumnWriter {
             }
             PhysicalWriter::Int32ColumnWriter(writer) => numeric!(writer, i32, 4),
             PhysicalWriter::Int64ColumnWriter(writer) => numeric!(writer, i64, 8),
+            PhysicalWriter::Int96ColumnWriter(writer) => {
+                if bytes.len() != count.checked_mul(12).ok_or_else(invalid)? {
+                    return Err(invalid());
+                }
+                let values: Vec<parquet::data_type::Int96> = bytes
+                    .as_chunks::<12>()
+                    .0
+                    .iter()
+                    .map(|b| {
+                        parquet::data_type::Int96::from(vec![
+                            u32::from_le_bytes(b[0..4].try_into().unwrap()),
+                            u32::from_le_bytes(b[4..8].try_into().unwrap()),
+                            u32::from_le_bytes(b[8..12].try_into().unwrap()),
+                        ])
+                    })
+                    .collect();
+                writer.write_batch(&values, levels, repetitions)?
+            }
             PhysicalWriter::FloatColumnWriter(writer) => numeric!(writer, f32, 4),
             PhysicalWriter::DoubleColumnWriter(writer) => numeric!(writer, f64, 8),
             PhysicalWriter::ByteArrayColumnWriter(writer) => {
@@ -183,7 +207,6 @@ impl ColumnWriter {
                 let values: Vec<FixedLenByteArray> = binary.into_iter().map(Into::into).collect();
                 writer.write_batch(&values, levels, repetitions)?
             }
-            _ => return Err(ParquetError::General("unsupported physical writer".into())),
         };
         if written != count {
             return Err(invalid());
@@ -199,15 +222,7 @@ impl ColumnWriter {
         has_def_levels: bool,
         has_rep_levels: bool,
     ) -> Result<()> {
-        if self
-            .rows
-            .checked_add(num_rows)
-            .is_none_or(|rows| rows > self.max_rows)
-        {
-            return Err(ParquetError::General(
-                "maximum row group length exceeded".into(),
-            ));
-        }
+        self.check_row_count(num_rows)?;
         if num_rows == 0 {
             return Ok(());
         }
@@ -243,6 +258,10 @@ impl ColumnWriter {
                 parquet::column::reader::ColumnReader::Int64ColumnReader(mut r),
             ) => copy_records!(w, r, i64),
             (
+                PhysicalWriter::Int96ColumnWriter(w),
+                parquet::column::reader::ColumnReader::Int96ColumnReader(mut r),
+            ) => copy_records!(w, r, parquet::data_type::Int96),
+            (
                 PhysicalWriter::FloatColumnWriter(w),
                 parquet::column::reader::ColumnReader::FloatColumnReader(mut r),
             ) => copy_records!(w, r, f32),
@@ -266,6 +285,44 @@ impl ColumnWriter {
         }
         self.rows += num_rows;
         Ok(())
+    }
+
+    pub(crate) fn total_bytes_written(&self) -> u64 {
+        match &self.writer {
+            PhysicalWriter::BoolColumnWriter(writer) => writer.get_total_bytes_written(),
+            PhysicalWriter::Int32ColumnWriter(writer) => writer.get_total_bytes_written(),
+            PhysicalWriter::Int64ColumnWriter(writer) => writer.get_total_bytes_written(),
+            PhysicalWriter::Int96ColumnWriter(writer) => writer.get_total_bytes_written(),
+            PhysicalWriter::FloatColumnWriter(writer) => writer.get_total_bytes_written(),
+            PhysicalWriter::DoubleColumnWriter(writer) => writer.get_total_bytes_written(),
+            PhysicalWriter::ByteArrayColumnWriter(writer) => writer.get_total_bytes_written(),
+            PhysicalWriter::FixedLenByteArrayColumnWriter(writer) => {
+                writer.get_total_bytes_written()
+            }
+        }
+    }
+
+    fn total_rows_flushed(&self) -> u64 {
+        match &self.writer {
+            PhysicalWriter::BoolColumnWriter(writer) => writer.get_total_rows_written(),
+            PhysicalWriter::Int32ColumnWriter(writer) => writer.get_total_rows_written(),
+            PhysicalWriter::Int64ColumnWriter(writer) => writer.get_total_rows_written(),
+            PhysicalWriter::Int96ColumnWriter(writer) => writer.get_total_rows_written(),
+            PhysicalWriter::FloatColumnWriter(writer) => writer.get_total_rows_written(),
+            PhysicalWriter::DoubleColumnWriter(writer) => writer.get_total_rows_written(),
+            PhysicalWriter::ByteArrayColumnWriter(writer) => writer.get_total_rows_written(),
+            PhysicalWriter::FixedLenByteArrayColumnWriter(writer) => {
+                writer.get_total_rows_written()
+            }
+        }
+    }
+
+    pub(crate) fn total_compressed_bytes(&self) -> u64 {
+        if self.total_bytes_written() == 0 {
+            self.total_rows_flushed()
+        } else {
+            0
+        }
     }
 
     pub(crate) fn close(self) -> Result<EncodedColumn> {

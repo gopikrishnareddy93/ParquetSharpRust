@@ -4,13 +4,13 @@
 
 ## Introduction
 
-**ParquetSharpRust** is an independent .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files.
+**ParquetSharpRust** brings the official Apache Arrow Rust [`parquet`](https://crates.io/crates/parquet) and [`parquet-variant`](https://crates.io/crates/parquet-variant) crates to .NET behind the familiar, ergonomic C# API design pioneered by [ParquetSharp](https://github.com/G-Research/ParquetSharp).
 
-ParquetSharpRust connects C# to the Rust [`parquet` crate](https://crates.io/crates/parquet) through a native FFI (Foreign Function Interface) layer. It offers [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs backed by Rust rather than Apache Parquet C++.
+Under the hood, ParquetSharpRust bridges C# to a thin Rust C ABI / FFI layer, letting .NET applications tap directly into the Rust Parquet engine without pulling a C++ build toolchain into the core library. Out of the box, it supports typed physical and logical column reads and writes, buffered and sequential row groups, schema, file, row-group, column-chunk, and typed statistics inspection, global and per-column page-index writing, explicit nested `LIST`/`MAP` schemas, unshredded and shredded Parquet `Variant` columns, `Float16` (`Half`), flat row-object and tuple mapping, a full `Apache.Arrow` record-batch/table bridge (including nested `List`, `LargeList`, `FixedSizeList`, `Struct`, `Map`, `Dictionary`, `LargeString`/`LargeBinary`, `StringView`/`BinaryView`, `FixedSizeBinary`, nanosecond timestamps/times, and `INT96` timestamp coercion), and Parquet modular encryption (AES-GCM V1 with explicit keys or caller-supplied KMS clients).
 
-The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, non-shredded and shredded Variant columns, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [API reference](docs/api) and [planned support](#planned-support). ParquetSharpRust is independently developed. It is not an official ParquetSharp backend. Migration requires reviewing the documented API differences.
+At the same time, ParquetSharpRust tries to stay grounded about what it is today: an independently developed library that stands on the shoulders of ParquetSharp's API design and the Rust Arrow/Parquet community, not an official ParquetSharp backend or a universal drop-in replacement. Coverage varies across the API surface (see the [API reference](docs/api) and [planned support](#planned-support)), and migrating existing ParquetSharp code requires reviewing the [documented architectural and behavioral differences](#major-differences-from-parquetsharp).
 
-Supported platforms:
+Supported platforms in the current pre-release NuGet package (`win-x64` and glibc `linux-x64`):
 
 | Chip | Linux | Windows | macOS |
 |:---|:---:|:---:|:---:|
@@ -21,29 +21,26 @@ Managed assets target **.NET 8, .NET 10, and .NET 11**. Support for additional p
 
 ## Why a new Parquet library?
 
-ParquetSharp and Parquet.Net already serve .NET users. This project brings the Rust Parquet backend to .NET while keeping a familiar ParquetSharp-style API.
+.NET developers are already well served by two battle-tested libraries: [ParquetSharp](https://github.com/G-Research/ParquetSharp) (backed by Apache Arrow C++) and [Parquet.Net](https://github.com/aloneguid/parquet-dotnet) (pure managed C#). ParquetSharp in particular showed how clean a .NET Parquet API can be when physical and logical column readers and writers are modeled explicitly. Rather than inventing yet another C# API from scratch, ParquetSharpRust keeps that familiar ParquetSharp-style feel while exploring a different native engine underneath: Rust.
 
-Rust's growing use in data infrastructure, including projects such as [Apache DataFusion](https://datafusion.apache.org/) and [Polars](https://docs.pola.rs/), makes it a strong long-term foundation for this library. ParquetSharpRust makes the Rust Parquet engine accessible from .NET.
+Across the broader data ecosystem, projects such as [Apache DataFusion](https://datafusion.apache.org/) and [Polars](https://docs.pola.rs/) have made the Apache Arrow Rust (`arrow-rs`) [`parquet` crate](https://crates.io/crates/parquet) one of the most active columnar storage implementations in open source. Pairing .NET with that crate is exciting for a few practical reasons:
 
-The Rust Parquet crate has useful building blocks: [typed column writers](https://docs.rs/parquet/60.0.0/parquet/column/writer/index.html), [row selection and filtering](https://docs.rs/parquet/60.0.0/parquet/arrow/arrow_reader/index.html), and a [push decoder](https://docs.rs/parquet/60.0.0/parquet/arrow/push_decoder/index.html) that accepts caller-supplied data. These offer ways to control encoding, decoding, and I/O without building a complete query engine.
+- **Composable engine building blocks:** the Rust `parquet` crate exposes first-class [typed column writers](https://docs.rs/parquet/60.0.0/parquet/column/writer/index.html), [row selection and predicate filtering](https://docs.rs/parquet/60.0.0/parquet/arrow/arrow_reader/index.html), and a [push decoder](https://docs.rs/parquet/60.0.0/parquet/arrow/push_decoder/index.html) driven by caller-supplied buffers—making it possible to control encoding, decoding, and I/O finely without embedding an entire query engine.
+- **Early access to modern Parquet specification work:** new format capabilities frequently land in the Rust implementation early:
+  - **FLOAT16:** the [Parquet implementation-status table](https://parquet.apache.org/docs/file-format/implementationstatus/#logical-types) records support in Rust 49.0.0 (November 2023), ahead of Arrow C++ 15.0.0 (January 2024).
+  - **ALP floating-point encoding:** the [Rust 60.0.0 release](https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/) identifies the Rust Parquet implementation as the first to support it.
+  - **Variant and page-index controls:** [Rust 57.0.0](https://arrow.apache.org/blog/2025/10/30/arrow-rs-57.0.0/) added unshredded and shredded `Variant` read/write support, and 60.0.0 added public page-index decoders and APIs for supplying external or cached indexes.
+- **Predictable native resource management:** Rust's ownership model manages native memory lifetimes cleanly, and ParquetSharpRust wraps those handles in standard disposable .NET objects. Dispose readers and writers when finished, and call `Close()` on writers to surface any flush or footer-finalization errors deterministically.
 
-Features also reach different implementations at different times. Some examples that make the Rust backend interesting:
+These upstream capabilities power ParquetSharpRust today and shape its roadmap as coverage grows. The [API reference](docs/api) tracks exactly what is implemented and what is still ahead.
 
-- **FLOAT16:** the [Parquet implementation-status table](https://parquet.apache.org/docs/file-format/implementationstatus/#logical-types) records support in Rust 49.0.0 (November 2023), ahead of Arrow C++ 15.0.0 (January 2024).
-- **ALP floating-point encoding:** the [Rust 60.0.0 release](https://arrow.apache.org/blog/2026/09/29/arrow-rs-60.0.0/) identifies the Rust Parquet implementation as the first to support it.
-- **Variant and reader controls:** [Rust 57.0.0](https://arrow.apache.org/blog/2025/10/30/arrow-rs-57.0.0/) added normal and shredded Variant read/write support; 60.0.0 added public page-index decoders and APIs for supplying external or cached indexes.
-
-These upstream capabilities underpin the roadmap for expanding ParquetSharpRust's .NET APIs. The [API reference](docs/api) tracks current implementation coverage.
-
-Rust's ownership model and automatic cleanup manage native resource lifetimes. ParquetSharpRust exposes native resources through disposable .NET objects. Dispose readers and writers, and call `Close()` to observe write and flush failures.
-
-Corrections to the documentation, comparisons, and implementation are welcome, along with fixes and reproducible reports of discrepancies.
+We want the documentation, benchmarks, and comparisons in this repository to be fair and verifiable. Corrections, critical feedback, and reproducible bug reports are always welcome.
 
 ## Quickstart
 
 The examples below use the NuGet package and do not require a source checkout or Rust toolchain.
 
-The following examples write and then read a Parquet file with three columns representing a timeseries of object-value pairs. They use the low-level API for native .NET types. A bounded [Arrow integration API](docs/api/Arrow/README.md) is also available.
+The following examples write and then read a Parquet file with three columns representing a timeseries of object-value pairs. They use the low-level API for native .NET types. An [Arrow integration API](docs/api/Arrow/README.md) is also available.
 
 ### 1. Initialize a new project
 
@@ -178,11 +175,11 @@ Timestamp: 2025-01-25 10:16:25 AM, ObjectId: 2, Value: 4.56
 
 See the [API reference](docs/api) and [major differences from ParquetSharp](#major-differences-from-parquetsharp). Type-specific pages cover [Arrow](docs/api/Arrow/README.md), [encryption](docs/api/Encryption), [I/O](docs/api/IO), [row-oriented APIs](docs/api/RowOriented), and [schemas](docs/api/Schema).
 
-API tables compare against ParquetSharp **25.0.1**. ✓ marks implemented APIs. ✗ marks absent or unimplemented APIs, including placeholders that throw `NotImplementedException`. See [Major Differences from ParquetSharp](#major-differences-from-parquetsharp) for behavioral details.
+API tables compare against ParquetSharp **25.0.1**. ✓ marks APIs implemented end-to-end. ✗ marks absent or unimplemented APIs, including signature-only placeholders that throw `NotImplementedException` or `NotSupportedException` and managed-only no-ops. See [Major Differences from ParquetSharp](#major-differences-from-parquetsharp) for behavioral details.
 
 ## Performance
 
-The [benchmark report](docs/benchmarks.md) compares timeseries, decimal, and nullable string/binary writing against ParquetSharp and Parquet.Net. It includes settings, measurements, and historical-default caveats.
+The [benchmark report](docs/benchmarks.md) compares timeseries, decimal, and nullable string/binary writing against ParquetSharp and Parquet.Net, including full methodology, managed allocation figures, and configuration caveats.
 
 Recorded results for **100,000 rows, Snappy, Windows x64 under Hyper-V, and .NET 10.0.13**. The full adaptive BenchmarkDotNet run used ParquetSharp 25.0.1, Parquet.Net 6.1.0, and Rust parquet 60.0.0. Lower values are better.
 
@@ -192,7 +189,11 @@ Recorded results for **100,000 rows, Snappy, Windows x64 under Hyper-V, and .NET
 | Decimal | 11.580 | 17.416 | 19.464 |
 | Nullable string/binary | 15.138 | 12.346 | 12.728 |
 
-These are historical results, not a fresh run of the current code. Rust used explicit dictionary-disabled settings for float/decimal and enabled dictionaries for string/binary. These choices match today's type-based dictionary policy. ParquetSharp retained enabled dictionaries. Parquet.Net used different page-format, sizing, and decimal-width settings. This is an application-level comparison, not a fully format-matched comparison.
+A candid reading of where things stand today:
+
+- **Where ParquetSharpRust shines:** Pooling logical conversion buffers on `ArrayPool<T>`, pinning primitive batches, rescaling `decimal` values via `UInt128`, and defaulting to type-based dictionary encoding (enabled for string/binary, disabled for numeric/decimal unless explicitly configured) keep steady-state managed allocations around ~6 KB/op and deliver strong 100,000-row decimal and float/time-series write times.
+- **Where ParquetSharp and Parquet.Net are faster today:** Parquet.Net remains substantially faster on the float/time-series write benchmark, and ParquetSharp outperforms ParquetSharpRust on nullable string/binary writes, multi-MB bulk binary/string reads, and reading paths that leverage page indexes or streaming C++ column readers directly (since ParquetSharpRust currently buffers input and materializes requested column chunks across the FFI boundary).
+- **Important comparison caveats:** These are historical results from the documented benchmark run, not a fresh run of every commit. In that run, Rust used explicit dictionary-disabled settings for float/decimal and enabled dictionaries for string/binary (matching today's type-based default policy), whereas ParquetSharp retained its default of dictionaries enabled across all columns and Parquet.Net used different page-format, sizing, and decimal-width settings. Treat this as an application-level comparison rather than a strictly format-matched microbenchmark.
 
 Run the benchmark project from the repository root:
 
@@ -200,33 +201,32 @@ Run the benchmark project from the repository root:
 dotnet run --configuration Release --framework net10.0 --project csharp.benchmark\ParquetSharpRust.Benchmark.csproj -- --filter '*Write.*'
 ```
 
-Benchmark your own workloads. Encoding, compression, and temporary-file staging affect results. The table above shows measured performance for the documented workloads and configuration.
-
-<a name="known-limitations"></a>
+Always benchmark with your own schemas, row counts, and hardware—encoding choices, compression codecs, FFI marshaling, and temporary-file staging all influence real-world throughput.
 
 ## Planned Support
 
-Support for additional platforms and architectures is planned for future releases, including ARM64, macOS, and Linux musl. Broader API coverage and minimum OS-version certification are also planned. These additions will be introduced as implementation and native-host validation are completed.
-
-Current releases include Windows x64 and glibc-based Linux x64 native libraries with .NET 8, .NET 10, and .NET 11 managed assets. See the [API tables](docs/api) for current implementation status and areas for future API support.
+Support for additional platforms and architectures is planned for future releases, including ARM64, macOS, and Linux musl, alongside broader API parity and minimum OS-version certification. Today's pre-release NuGet packaging focuses on **Windows x64 (`win-x64`)** and **glibc-based Linux x64 (`linux-x64`)** native libraries paired with **.NET 8, .NET 10, and .NET 11** managed assemblies. Additional targets will be enabled as native-host validation is completed; see the [API tables](docs/api) for per-type implementation status.
 
 ## Major Differences from ParquetSharp
 
 ### Backend and API coverage
 
-The backend is the Rust `parquet` crate, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas support required/optional groups, canonical three-level LIST/MAP values, and non-shredded or shredded Variant groups (`LogicalType.Variant()`). Flat class/struct rows and tuple arities 1–7 are supported.
+- **Engine and schemas:** The backend is the Rust `parquet` crate, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas (`GroupNode` / `PrimitiveNode`) support required and optional groups, canonical three-level `LIST` and `MAP` containers, 12-byte `INTERVAL` leaves, `INT96` physical leaves, and unshredded or shredded `Variant` groups (`LogicalType.Variant()`).
+- **Row-oriented and Arrow APIs:** `ParquetSharpRust.RowOriented` supports flat class/struct rows (`[MapToColumn]`, `[ParquetDecimalScale]`) and tuple arities 1–7. `ParquetSharpRust.Arrow` provides a managed `Apache.Arrow` bridge supporting scalar, temporal (including nanosecond `Timestamp` and `Time64` plus `INT96` coercion), decimal, `LargeString`/`LargeBinary`, `StringView`/`BinaryView`, `FixedSizeBinary`, `DictionaryArray`, extension metadata, and nested `List`/`LargeList`/`FixedSizeList`/`Struct`/`Map` schemas, alongside `SchemaManifest` hierarchy inspection and full `ArrowReaderProperties` / `ArrowWriterProperties` configuration.
+- **Metadata and reader settings:** Metadata inspection covers `FileMetaData`, `RowGroupMetaData`, `ColumnChunkMetaData`, `ColumnCryptoMetaData`, `SchemaDescriptor`, `ColumnDescriptor`, and typed `Statistics<TValue>`. Bloom-filter and page-index (`ColumnIndex` / `OffsetIndex`) reader inspection APIs are not exposed. On `ReaderProperties`, `BufferSize`, `MemoryPool`, and `FileDecryptionProperties` are active; custom `SetFooterReadSize`, `SetThriftContainerSizeLimit`, and `SetThriftStringSizeLimit` values throw `NotSupportedException`, while `EnableBufferedStream`/`DisableBufferedStream` and `EnablePageChecksumVerification`/`DisablePageChecksumVerification` only toggle managed flags without changing native reader behavior.
+- **Memory pools and placeholders:** `MemoryPool.SystemMemoryPool()` / `GetDefaultMemoryPool()` track managed rental buffers (`ResizableBuffer`, `BufferOutputStream`, and stream/random-access read buffers), not native Rust allocations; `JemallocMemoryPool()` and `MimallocMemoryPool()` throw `NotSupportedException`. Unimplemented ParquetSharp members (`WriterPropertiesBuilder.MemoryPool`, `SetMaxStatisticsSize`, `SetSizeStatisticsLevel`, `FileEncryptionProperties.FileAad`, `FileDecryptionPropertiesBuilder.AadPrefixVerifier`, `PlaintextFilesAllowed`, `AadPrefixVerifier.Verify`, and `CryptoFactory.RotateMasterKeys`) throw `NotImplementedException`.
 
 ### Writer defaults
 
-Dictionaries default to enabled for string/binary and disabled for other types. Explicit builder settings override this policy. Only Data Page V2 is supported. Compression supports Uncompressed, Snappy, Gzip, and Zstd. Writer properties are independent snapshots. Encrypted output requires a uniform page-index policy.
+Dictionaries default to enabled for string/binary (`BYTE_ARRAY` with `UTF8`, `JSON`, `ENUM`, `BSON`, or no logical annotation) and disabled for other types; explicit builder settings override this policy. Only `ParquetDataPageVersion.V2` is supported (`V1` throws `NotSupportedException`). Compression supports `Uncompressed`, `Snappy`, `Gzip`, and `Zstd` (`Brotli`, `Bz2`, `Lz4`, `Lz4Frame`, `Lz4Hadoop`, and `Lzo` throw `NotSupportedException`). Fallback encodings support `Plain`, `Rle`, `DeltaBinaryPacked`, `DeltaLengthByteArray`, `DeltaByteArray`, and `ByteStreamSplit` (`BitPacked` is rejected). Page indexes (`EnableWritePageIndex` / `DisableWritePageIndex`) are supported globally and per column on write; encrypted output requires a uniform page-index policy. Page checksums (`EnablePageChecksum`) are unsupported.
 
 ### Buffering and ownership
 
-Readers buffer input and materialize each requested column chunk. Unencrypted writers stage encoded column chunks in temporary files; encrypted writers buffer the active row group in memory. Neither path promises bounded-memory streaming. Call `Close()` to observe write and flush failures. Managed schema and finalized writer-metadata snapshots survive writer disposal.
+Readers buffer input and materialize each requested column chunk. Unencrypted writers stage encoded column chunks in temporary files; encrypted writers buffer the active row group in memory. `ParquetFileWriter.AppendBufferedRowGroup()` sets `RowGroupWriter.Buffered = true` and supports `RowGroupWriter.Column(int i)` in any column order and across interleaved batches; `AppendRowGroup()` writes columns sequentially via `NextColumn()`. `RowGroupWriter.TotalBytesWritten` and `TotalCompressedBytes` report live and finalized column byte metrics. Neither reader nor writer paths promise bounded-memory streaming. Call `Close()` to observe write and flush failures. Managed schema and finalized writer-metadata snapshots survive writer disposal.
 
 ### Logical types and encryption
 
-Nanosecond wrappers preserve exact values without implicit DateTime/TimeSpan truncation. Decimal precision is limited to 29 digits; rescaling truncates toward zero. `Float16` (`Half`) and optional `Null` (`LogicalType.Null()`) follow ParquetSharp's mappings, while `IntervalLogicalType` maps directly to 12-byte `byte[]` in default logical and row/tuple APIs. `LogicalType.Variant()` and `VariantLogicalType` match ParquetSharp's Variant logical type API, and `VariantValue` plus `RowGroupWriter.WriteVariant` / `RowGroupReader.ReadVariant` provide JSON conversion and automatic shredding/unshredding in addition to direct leaf-column access. AES-GCM V1 supports explicit keys and KMS internal key material. External sidecars, master-key rotation, and AES-GCM-CTR are unsupported.
+`Date`, `DateOnly`, and `DateTime` (plus nullable counterparts) are supported for `DATE` columns across logical column and row/tuple readers and writers (`DateOnly` is the default `LogicalTypeFactory` mapping). `string` and `byte[]` are supported for `UTF8`, `JSON`, `ENUM`, and `BSON` columns. Nanosecond wrappers (`DateTimeNanos`, `TimeSpanNanos`) preserve exact values without implicit `DateTime`/`TimeSpan` truncation. Decimal precision is limited to 29 digits (`scale <= min(precision, 28)`); rescaling truncates toward zero, and opt-in `EnableStoreDecimalAsInteger()` stores precision `1..9` as `INT32` and `10..18` as `INT64`. `Float16` (`Half`) and optional `Null` (`LogicalType.Null()`) follow ParquetSharp's mappings, while `IntervalLogicalType` maps directly to 12-byte `byte[]` in default logical and row/tuple APIs. `Int96` (`PhysicalType.Int96`) is supported for physical column reads and writes and is coerced to `TimestampArray` by `Arrow.FileReader` according to `CoerceInt96TimestampUnit`. `LogicalType.Variant()` and `VariantLogicalType` match ParquetSharp's Variant logical type API, and `VariantValue` plus `RowGroupWriter.WriteVariant` / `RowGroupReader.ReadVariant` provide JSON conversion and automatic shredding/unshredding in addition to direct leaf-column access. `ParquetCipher.AesGcmV1` supports 128-bit and 256-bit keys with explicit keys or KMS internal key material (`PKMT1`). External sidecars, master-key rotation, 192-bit keys, and `AesGcmCtrV1` are unsupported.
 
 ## Building
 

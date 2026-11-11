@@ -11,7 +11,7 @@
     <AssemblyName>ParquetSharpRust</AssemblyName>
     <RootNamespace>ParquetSharpRust</RootNamespace>
     <PackageId>PackageTest.a74c9e2b</PackageId>
-    <VersionPrefix>0.2.0</VersionPrefix>
+    <VersionPrefix>0.3.0</VersionPrefix>
     <Description>Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
     <PackageReadmeFile>README.NuGet.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>

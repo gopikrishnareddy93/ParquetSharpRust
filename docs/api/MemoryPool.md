@@ -1,6 +1,6 @@
 # MemoryPool
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -12,8 +12,8 @@ Framework base: `object` (framework-inherited members excluded).
 |---|---|:---:|:---:|
 | `MemoryPool` | Type declaration (class) | ✓ | ✓ |
 | `MemoryPool` | `static ParquetSharp.MemoryPool GetDefaultMemoryPool()` | ✓ | ✓ |
-| `MemoryPool` | `static ParquetSharp.MemoryPool JemallocMemoryPool()` | ✓ | ✓ |
-| `MemoryPool` | `static ParquetSharp.MemoryPool MimallocMemoryPool()` | ✓ | ✓ |
+| `MemoryPool` | `static ParquetSharp.MemoryPool JemallocMemoryPool()` | ✓ | ✗ |
+| `MemoryPool` | `static ParquetSharp.MemoryPool MimallocMemoryPool()` | ✓ | ✗ |
 | `MemoryPool` | `static ParquetSharp.MemoryPool SystemMemoryPool()` | ✓ | ✓ |
 | `MemoryPool` | `property string BackendName { get; }` | ✓ | ✓ |
 | `MemoryPool` | `property long BytesAllocated { get; }` | ✓ | ✓ |

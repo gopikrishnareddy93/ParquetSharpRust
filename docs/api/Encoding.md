@@ -1,6 +1,6 @@
 # Encoding
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -11,7 +11,7 @@ Framework base: `Enum` (framework-inherited members excluded).
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |
 |---|---|:---:|:---:|
 | `Encoding` | Type declaration (enum) | ✓ | ✓ |
-| `Encoding` | `const ParquetSharp.Encoding BitPacked = 4` | ✓ | ✓ |
+| `Encoding` | `const ParquetSharp.Encoding BitPacked = 4` | ✓ | ✗ |
 | `Encoding` | `const ParquetSharp.Encoding ByteStreamSplit = 9` | ✓ | ✓ |
 | `Encoding` | `const ParquetSharp.Encoding DeltaBinaryPacked = 5` | ✓ | ✓ |
 | `Encoding` | `const ParquetSharp.Encoding DeltaByteArray = 7` | ✓ | ✓ |

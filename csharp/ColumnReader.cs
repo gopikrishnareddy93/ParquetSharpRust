@@ -6,7 +6,12 @@ namespace ParquetSharpRust;
 
 public abstract class ColumnReader : IDisposable
 {
-    internal static ColumnReader Create(JsonElement data, ColumnDescriptor descriptor, int columnIndex)
+    internal static ColumnReader Create(
+        JsonElement data,
+        ColumnDescriptor descriptor,
+        int columnIndex,
+        LogicalTypeFactory? logicalTypeFactory = null,
+        LogicalReadConverterFactory? logicalReadConverterFactory = null)
     {
         descriptor.EnsureSupportedNesting();
 
@@ -17,6 +22,7 @@ public abstract class ColumnReader : IDisposable
             PhysicalType.Boolean => typeof(bool),
             PhysicalType.Int32 => typeof(int),
             PhysicalType.Int64 => typeof(long),
+            PhysicalType.Int96 => typeof(Int96),
             PhysicalType.Float => typeof(float),
             PhysicalType.Double => typeof(double),
             PhysicalType.ByteArray or PhysicalType.FixedLenByteArray => typeof(byte[]),
@@ -31,6 +37,7 @@ public abstract class ColumnReader : IDisposable
                 PhysicalType.Boolean => item.GetBoolean(),
                 PhysicalType.Int32 => item.GetInt32(),
                 PhysicalType.Int64 => item.GetInt64(),
+                PhysicalType.Int96 => ReadInt96(item),
                 PhysicalType.Float => item.ValueKind == JsonValueKind.String
                     ? float.Parse(item.GetString()!, System.Globalization.CultureInfo.InvariantCulture)
                     : item.GetSingle(),
@@ -63,13 +70,14 @@ public abstract class ColumnReader : IDisposable
 
         ColumnReader reader = descriptor.PhysicalType switch
         {
-            PhysicalType.Boolean => new ColumnReader<bool>(descriptor, columnIndex, elementType, values, definitions),
-            PhysicalType.Int32 => new ColumnReader<int>(descriptor, columnIndex, elementType, values, definitions),
-            PhysicalType.Int64 => new ColumnReader<long>(descriptor, columnIndex, elementType, values, definitions),
-            PhysicalType.Float => new ColumnReader<float>(descriptor, columnIndex, elementType, values, definitions),
-            PhysicalType.Double => new ColumnReader<double>(descriptor, columnIndex, elementType, values, definitions),
+            PhysicalType.Boolean => new ColumnReader<bool>(descriptor, columnIndex, elementType, values, definitions, logicalTypeFactory, logicalReadConverterFactory),
+            PhysicalType.Int32 => new ColumnReader<int>(descriptor, columnIndex, elementType, values, definitions, logicalTypeFactory, logicalReadConverterFactory),
+            PhysicalType.Int64 => new ColumnReader<long>(descriptor, columnIndex, elementType, values, definitions, logicalTypeFactory, logicalReadConverterFactory),
+            PhysicalType.Int96 => new ColumnReader<Int96>(descriptor, columnIndex, elementType, values, definitions, logicalTypeFactory, logicalReadConverterFactory),
+            PhysicalType.Float => new ColumnReader<float>(descriptor, columnIndex, elementType, values, definitions, logicalTypeFactory, logicalReadConverterFactory),
+            PhysicalType.Double => new ColumnReader<double>(descriptor, columnIndex, elementType, values, definitions, logicalTypeFactory, logicalReadConverterFactory),
             PhysicalType.ByteArray or PhysicalType.FixedLenByteArray =>
-                new ColumnReader<byte[]>(descriptor, columnIndex, elementType, values, definitions),
+                new ColumnReader<byte[]>(descriptor, columnIndex, elementType, values, definitions, logicalTypeFactory, logicalReadConverterFactory),
             _ => throw new NotSupportedException($"Unsupported physical reader type {descriptor.PhysicalType}.")
         };
         reader._repetitionLevels = repetitions;
@@ -81,13 +89,17 @@ public abstract class ColumnReader : IDisposable
         int columnIndex,
         Type elementType,
         object[] values,
-        short[] definitionLevels)
+        short[] definitionLevels,
+        LogicalTypeFactory? logicalTypeFactory = null,
+        LogicalReadConverterFactory? logicalReadConverterFactory = null)
     {
         ColumnDescriptor = descriptor;
         ColumnIndex = columnIndex;
         ElementType = elementType;
         _values = values;
         _definitionLevels = definitionLevels;
+        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
+        LogicalReadConverterFactory = logicalReadConverterFactory ?? ParquetSharpRust.LogicalReadConverterFactory.Default;
     }
 
     public ColumnDescriptor ColumnDescriptor { get; }
@@ -95,8 +107,8 @@ public abstract class ColumnReader : IDisposable
     public Type ElementType { get; }
     public bool HasNext { get { ThrowIfDisposed(); return _recordIndex < _definitionLevels.Length; } }
     public PhysicalType Type => ColumnDescriptor.PhysicalType;
-    public LogicalReadConverterFactory LogicalReadConverterFactory => ParquetSharpRust.LogicalReadConverterFactory.Default;
-    public LogicalTypeFactory LogicalTypeFactory => ParquetSharpRust.LogicalTypeFactory.Default;
+    public LogicalReadConverterFactory LogicalReadConverterFactory { get; }
+    public LogicalTypeFactory LogicalTypeFactory { get; }
 
     public abstract TReturn Apply<TReturn>(IColumnReaderVisitor<TReturn> visitor);
 
@@ -161,6 +173,11 @@ public abstract class ColumnReader : IDisposable
         return bytes;
     }
 
+    private static Int96 ReadInt96(JsonElement element)
+    {
+        return new Int96(element[0].GetInt32(), element[1].GetInt32(), element[2].GetInt32());
+    }
+
     private readonly object[] _values;
     private readonly short[] _definitionLevels;
     private short[] _repetitionLevels = Array.Empty<short>();
@@ -176,8 +193,10 @@ public sealed class ColumnReader<TValue> : ColumnReader
         int columnIndex,
         Type elementType,
         object[] values,
-        short[] definitionLevels)
-        : base(descriptor, columnIndex, elementType, values, definitionLevels) { }
+        short[] definitionLevels,
+        LogicalTypeFactory? logicalTypeFactory = null,
+        LogicalReadConverterFactory? logicalReadConverterFactory = null)
+        : base(descriptor, columnIndex, elementType, values, definitionLevels, logicalTypeFactory, logicalReadConverterFactory) { }
 
     public new Type ElementType => base.ElementType;
 
@@ -197,8 +216,8 @@ public sealed class ColumnReader<TValue> : ColumnReader
 
     public long ReadBatch(
         long batchSize,
-        Span<short> definitionLevels,
-        Span<short> repetitionLevels,
+        Span<short> defLevels,
+        Span<short> repLevels,
         Span<TValue> values,
         out long valuesRead)
     {
@@ -206,10 +225,10 @@ public sealed class ColumnReader<TValue> : ColumnReader
         if (batchSize < 0 || batchSize > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(batchSize));
         var requested = (int)batchSize;
         if (values.Length < requested) throw new ArgumentException("The destination values span is smaller than batchSize.", nameof(values));
-        if (!definitionLevels.IsEmpty && definitionLevels.Length < requested)
-            throw new ArgumentException("The definition-level span is smaller than batchSize.", nameof(definitionLevels));
-        if (!repetitionLevels.IsEmpty && repetitionLevels.Length < requested)
-            throw new ArgumentException("The repetition-level span is smaller than batchSize.", nameof(repetitionLevels));
+        if (!defLevels.IsEmpty && defLevels.Length < requested)
+            throw new ArgumentException("The definition-level span is smaller than batchSize.", nameof(defLevels));
+        if (!repLevels.IsEmpty && repLevels.Length < requested)
+            throw new ArgumentException("The repetition-level span is smaller than batchSize.", nameof(repLevels));
 
         var recordsRead = 0;
         var nonNullValuesRead = 0;
@@ -217,8 +236,8 @@ public sealed class ColumnReader<TValue> : ColumnReader
         {
             var repetition = PeekRepetitionLevel;
             var value = ReadNextValue(out var definitionLevel);
-            if (!definitionLevels.IsEmpty) definitionLevels[recordsRead] = definitionLevel;
-            if (!repetitionLevels.IsEmpty) repetitionLevels[recordsRead] = repetition;
+            if (!defLevels.IsEmpty) defLevels[recordsRead] = definitionLevel;
+            if (!repLevels.IsEmpty) repLevels[recordsRead] = repetition;
             if (value != null) values[nonNullValuesRead++] = (TValue)value;
             ++recordsRead;
         }

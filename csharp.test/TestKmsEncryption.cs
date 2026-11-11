@@ -154,9 +154,9 @@ public sealed class TestKmsEncryption
         using var factory = new CryptoFactory(_ => { ++clients; return kms; });
         using var connection = Connection();
         using var config = Config(true, true, false, 128);
-        config.CacheLifetimeSeconds = 0.01;
+        config.CacheLifetimeSeconds = 0.25;
         using var first = factory.GetFileEncryptionProperties(connection, config);
-        Thread.Sleep(50);
+        Thread.Sleep(350);
         using var second = factory.GetFileEncryptionProperties(connection, config);
         Assert.Equal(2, clients);
         Assert.Equal(2, kms.WrapCalls);
@@ -173,11 +173,11 @@ public sealed class TestKmsEncryption
         using var connection = Connection();
         using var config = Config(true, true, false, 128);
         using var encryption = factory.GetFileEncryptionProperties(connection, config);
-        using var readConfig = new DecryptionConfiguration { CacheLifetimeSeconds = 0.01 };
+        using var readConfig = new DecryptionConfiguration { CacheLifetimeSeconds = 0.5 };
         using var decryption = factory.GetFileDecryptionProperties(connection, readConfig);
         var key = decryption.KeyRetriever!.GetKey(encryption.FooterKeyMetadata);
         CryptographicOperations.ZeroMemory(key);
-        Thread.Sleep(50);
+        Thread.Sleep(600);
         key = decryption.KeyRetriever.GetKey(encryption.FooterKeyMetadata);
         CryptographicOperations.ZeroMemory(key);
         Assert.Equal(2, kms.UnwrapCalls);

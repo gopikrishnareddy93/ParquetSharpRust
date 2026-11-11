@@ -2,7 +2,7 @@
 
 Schema trees are usable for construction and metadata traversal, not just signature inspection. Writer support covers required/optional groups, canonical three-level LIST/MAP groups, and non-shredded or shredded Variant groups (`LogicalType.Variant(...)`).
 
-[Scope and compatibility](../../compatibility-contract.md)
+[Scope and compatibility](../../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.

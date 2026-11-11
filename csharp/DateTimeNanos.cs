@@ -23,7 +23,7 @@ public readonly struct DateTimeNanos : IComparable<DateTimeNanos>, IComparable, 
     public override bool Equals(object? obj) => obj is DateTimeNanos other && Equals(other);
     public override int GetHashCode() => Ticks.GetHashCode();
     public override string ToString() => DateTime.ToString(CultureInfo.CurrentCulture);
-    public string ToString(string? format, IFormatProvider? formatProvider) => DateTime.ToString(format, formatProvider);
+    public string ToString(string? format, IFormatProvider? formatProvider = null) => DateTime.ToString(format, formatProvider);
     public static DateTimeNanos FromDotnetTicks(long dotnetTicks) => new DateTimeNanos(checked((dotnetTicks - DateTimeOffset) * 100));
     public static readonly DateTime MaxDateTimeValue = new DateTime(checked(DateTimeOffset + long.MaxValue / 100), DateTimeKind.Unspecified);
     public static readonly DateTime MinDateTimeValue = new DateTime(checked(DateTimeOffset + long.MinValue / 100), DateTimeKind.Unspecified);

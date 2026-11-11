@@ -1,6 +1,6 @@
 # WriterPropertiesBuilder
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -38,7 +38,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary(string path)` | ✓ | ✓ |
-| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnablePageChecksum()` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnablePageChecksum()` | ✓ | ✗ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableStatistics()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableStatistics(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableStatistics(string path)` | ✓ | ✓ |

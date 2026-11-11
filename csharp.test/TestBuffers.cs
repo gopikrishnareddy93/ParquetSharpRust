@@ -135,4 +135,30 @@ public sealed class TestBuffers
         Assert.Equal(new byte[] { 0 }, readerBuffer.ToArray());
         readerBuffer.Dispose();
     }
+
+    [Fact]
+    public void BufferOutputStreamAndBufferReaderRoundTripParquetFiles()
+    {
+        using var outputStream = new BufferOutputStream();
+        using (var writer = new ParquetFileWriter(
+                   outputStream,
+                   new Column[] { new Column<int>("id"), new Column<string>("name") }))
+        {
+            using var rowGroup = writer.AppendRowGroup();
+            using (var idWriter = rowGroup.NextColumn().LogicalWriter<int>())
+                idWriter.WriteBatch(new[] { 10, 20, 30 });
+            using (var nameWriter = rowGroup.NextColumn().LogicalWriter<string>())
+                nameWriter.WriteBatch(new[] { "alpha", "beta", "gamma" });
+            writer.Close();
+        }
+
+        using var buffer = outputStream.Finish();
+        using var inputStream = new BufferReader(buffer);
+        using var reader = new ParquetFileReader(inputStream);
+        using var rowGroupReader = reader.RowGroup(0);
+        using var idReader = rowGroupReader.Column(0).LogicalReader<int>();
+        using var nameReader = rowGroupReader.Column(1).LogicalReader<string>();
+        Assert.Equal(new[] { 10, 20, 30 }, idReader.ReadAll(3));
+        Assert.Equal(new[] { "alpha", "beta", "gamma" }, nameReader.ReadAll(3));
+    }
 }

@@ -1,8 +1,8 @@
 # Arrow.ArrowWriterProperties
 
-[Scope and compatibility](../../compatibility-contract.md)
+[Scope and compatibility](../../../README.md#major-differences-from-parquetsharp)
 
-Behavior and supported values: [flat-column Arrow bridge](README.md).
+Behavior and supported values: [Arrow bridge](README.md).
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -22,3 +22,5 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.ArrowWriterProperties` | `property bool StoreSchema { get; }` | ✓ | ✓ |
 | `Arrow.ArrowWriterProperties` | `property bool TruncatedTimestampsAllowed { get; }` | ✓ | ✓ |
 | `Arrow.ArrowWriterProperties` | `property bool UseThreads { get; }` | ✓ | ✓ |
+
+`StoreSchema`, `CoerceTimestampsEnabled`, `CoerceTimestampsUnit`, `TruncatedTimestampsAllowed`, `CompliantNestedTypes`, `EngineVersion`, and `UseThreads` are all supported and snapshotted when `ArrowWriterPropertiesBuilder.Build()` is called.

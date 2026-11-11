@@ -1,3 +1,11 @@
+# 0.3.0
+
+## Highlights
+
+- Added buffered row group writing (`ParquetFileWriter.AppendBufferedRowGroup()` and `RowGroupWriter.Column(int i)`) with arbitrary-order column writes and live `RowGroupWriter` metrics (`NumRows`, `TotalBytesWritten`, `TotalCompressedBytes`).
+- Added physical `Int96` (`PhysicalType.Int96`) column read and write support, plus `Arrow.FileReader` `INT96` timestamp coercion and `ArrowWriterProperties.WriteTimestampsAsInt96`.
+- Expanded `ParquetSharpRust.Arrow` parity with `ArrowReaderProperties`, `ArrowWriterProperties` (`Builder`), `SchemaManifest` / `SchemaField` hierarchy, `LargeString`, `LargeBinary`, `StringView`, `BinaryView`, `Dictionary`, `FixedSizeBinary`, nanosecond `Timestamp`/`Time64`, and nested `List`, `LargeList`, `FixedSizeList`, `Struct`, and `Map` arrays.
+
 # 0.2.0
 
 ## Highlights

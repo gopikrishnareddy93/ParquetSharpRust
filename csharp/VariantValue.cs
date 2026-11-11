@@ -204,7 +204,7 @@ public readonly unsafe struct VariantValue : IEquatable<VariantValue>
         var targetRepetition = forceOptional ? Repetition.Optional : typedValue.Repetition;
         if (typedValue is PrimitiveNode primitive)
         {
-            using var logical = CloneLogicalType(primitive.LogicalType);
+            using var logical = primitive.LogicalType.Clone();
             return new PrimitiveNode("typed_value", targetRepetition, logical, primitive.PhysicalType, primitive.TypeLength, primitive.FieldId);
         }
         if (typedValue is GroupNode group)
@@ -212,32 +212,11 @@ public readonly unsafe struct VariantValue : IEquatable<VariantValue>
             var clonedChildren = new Node[group.FieldCount];
             for (var i = 0; i < group.FieldCount; ++i)
                 clonedChildren[i] = group.Field(i).DeepClone();
-            using var logical = CloneLogicalType(group.LogicalType);
+            using var logical = group.LogicalType.Clone();
             return new GroupNode("typed_value", targetRepetition, clonedChildren, logical, group.FieldId);
         }
         throw new NotSupportedException($"Unsupported node type {typedValue.GetType()}.");
     }
-
-    private static LogicalType CloneLogicalType(LogicalType logicalType) => logicalType switch
-    {
-        DecimalLogicalType d => LogicalType.Decimal(d.Precision, d.Scale),
-        IntLogicalType i => LogicalType.Int(i.BitWidth, i.IsSigned),
-        TimestampLogicalType ts => LogicalType.Timestamp(ts.IsAdjustedToUtc, ts.TimeUnit, ts.ForceSetConvertedType),
-        TimeLogicalType t => LogicalType.Time(t.IsAdjustedToUtc, t.TimeUnit),
-        DateLogicalType => LogicalType.Date(),
-        StringLogicalType => LogicalType.String(),
-        UuidLogicalType => LogicalType.Uuid(),
-        EnumLogicalType => LogicalType.Enum(),
-        JsonLogicalType => LogicalType.Json(),
-        BsonLogicalType => LogicalType.Bson(),
-        Float16LogicalType => LogicalType.Float16(),
-        IntervalLogicalType => LogicalType.Interval(),
-        ListLogicalType => LogicalType.List(),
-        MapLogicalType => LogicalType.Map(),
-        NullLogicalType => LogicalType.Null(),
-        VariantLogicalType v => LogicalType.Variant(v.SpecificationVersion),
-        _ => LogicalType.None()
-    };
 
     private static void ValidateBinary(ReadOnlySpan<byte> metadata, ReadOnlySpan<byte> value)
     {
@@ -252,42 +231,33 @@ public readonly unsafe struct VariantValue : IEquatable<VariantValue>
         }
     }
 
-    internal static byte[] PackBatch(ReadOnlySpan<VariantValue> values)
-    {
-        var totalBytes = 4;
-        for (var i = 0; i < values.Length; ++i)
+    internal static byte[] PackBatch(ReadOnlySpan<VariantValue> values) =>
+        PackBatchCore(values, allowNulls: false, static (in VariantValue v, out VariantValue present) =>
         {
-            if (!values[i].IsInitialized)
-                throw new ArgumentException("VariantValue at index " + i + " is not initialized.", nameof(values));
-            totalBytes = checked(totalBytes + 1 + 4 + values[i].RawMetadata.Length + 4 + values[i].RawValue.Length);
-        }
-        var buffer = new byte[totalBytes];
-        var span = buffer.AsSpan();
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(0, 4), (uint)values.Length);
-        var offset = 4;
-        for (var i = 0; i < values.Length; ++i)
-        {
-            span[offset++] = 1;
-            var meta = values[i].RawMetadata;
-            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(offset, 4), (uint)meta.Length);
-            offset += 4;
-            meta.CopyTo(span.Slice(offset, meta.Length));
-            offset += meta.Length;
-            var val = values[i].RawValue;
-            BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(offset, 4), (uint)val.Length);
-            offset += 4;
-            val.CopyTo(span.Slice(offset, val.Length));
-            offset += val.Length;
-        }
-        return buffer;
-    }
+            present = v;
+            return true;
+        });
 
-    internal static byte[] PackBatch(ReadOnlySpan<VariantValue?> values, bool allowNulls)
+    internal static byte[] PackBatch(ReadOnlySpan<VariantValue?> values, bool allowNulls) =>
+        PackBatchCore(values, allowNulls, static (in VariantValue? v, out VariantValue present) =>
+        {
+            if (v is { } value)
+            {
+                present = value;
+                return true;
+            }
+            present = default;
+            return false;
+        });
+
+    private delegate bool TryGetVariantValue<T>(in T item, out VariantValue value);
+
+    private static byte[] PackBatchCore<T>(ReadOnlySpan<T> values, bool allowNulls, TryGetVariantValue<T> tryGetValue)
     {
         var totalBytes = 4;
         for (var i = 0; i < values.Length; ++i)
         {
-            if (values[i] is { } present)
+            if (tryGetValue(in values[i], out var present))
             {
                 if (!present.IsInitialized)
                     throw new ArgumentException("VariantValue at index " + i + " is not initialized.", nameof(values));
@@ -306,7 +276,7 @@ public readonly unsafe struct VariantValue : IEquatable<VariantValue>
         var offset = 4;
         for (var i = 0; i < values.Length; ++i)
         {
-            if (values[i] is { } present)
+            if (tryGetValue(in values[i], out var present))
             {
                 span[offset++] = 1;
                 var meta = present.RawMetadata;

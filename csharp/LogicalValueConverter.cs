@@ -50,8 +50,12 @@ internal static class LogicalValueConverter
             converted = ScaleDecimal(intDecimal, descriptor.TypeScale);
         else if (targetType == typeof(decimal) && value is long longDecimal)
             converted = ScaleDecimal(longDecimal, descriptor.TypeScale);
+        else if (targetType == typeof(Date) && value is int rawDate)
+            converted = new Date(rawDate);
         else if (targetType == typeof(DateOnly) && value is int days)
             converted = DateOnly.FromDayNumber(checked(days + EpochDayNumber));
+        else if (targetType == typeof(DateTime) && value is int dateDays)
+            converted = new Date(dateDays).DateTime;
         else if (targetType == typeof(DateTime) && value is long timestamp)
         {
             var ticks = checked(DateTime.UnixEpoch.Ticks + timestamp * TicksPerUnit(descriptor.Unit));
@@ -69,6 +73,8 @@ internal static class LogicalValueConverter
             converted = unchecked((uint)uintValue);
         else if (targetType == typeof(ulong) && value is long ulongValue)
             converted = unchecked((ulong)ulongValue);
+        else if (targetType == typeof(Int96) && value is Int96 int96Value)
+            converted = int96Value;
         else
             converted = System.Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture);
         return converted;

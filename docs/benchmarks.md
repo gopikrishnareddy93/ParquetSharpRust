@@ -1,18 +1,25 @@
 # Writer benchmarks
 
-## Current dictionary policy
+## Current dictionary policy and subsequent write-path optimizations
 
-After the full runs below, the user selected **type-based library defaults**:
-dictionaries enabled for string/binary and disabled for all other supported types.
-Explicit `EnableDictionary()`/`DisableDictionary()` still overrides the policy
-globally. This differs from both ParquetSharp's global enabled default and
-Parquet.Net's no-dictionary-without-text-hint policy.
+`WriterPropertiesBuilder` uses **type-based library defaults**: dictionaries are
+enabled by default for string and binary columns and disabled by default for all
+other supported types. Explicit `EnableDictionary()` and `DisableDictionary()`
+calls still override the policy globally or per column. This differs from both
+ParquetSharp's global dictionary-enabled default and Parquet.Net's opt-in text
+dictionary policy.
 
-**Historical timing tables below predate that default change.** Their `Rust`/`Rust default`
-rows mean the old global dictionary-enabled baseline, not today's library default.
-Today's numeric/decimal defaults use the dictionary-disabled configuration;
-string/binary keeps the dictionary-enabled configuration. Do not relabel the
-historical numbers as a fresh measurement of the new release.
+The benchmark tables below were recorded before the type-based dictionary default
+and before subsequent write-side optimizations to `Flush` and `WriteBuffer` paths.
+In those historical tables, `Rust` / `Rust default` rows reflect the earlier
+global dictionary-enabled baseline, while `Rust no dictionary` rows reflect the
+dictionary-disabled configuration now used by default for numeric and decimal
+columns. To refresh the benchmark numbers on your hardware after building the
+native release library, run:
+
+```powershell
+dotnet run -c Release -f net10.0 --project csharp.benchmark -- --filter '*Write.*'
+```
 
 The benchmark harness now leaves dictionary selection unspecified for `Rust()`,
 so future runs measure the current type-based policy. `RustWithoutDictionary()`

@@ -201,6 +201,99 @@ public sealed class TestValueTypes
         Assert.Equal(LogicalTypeEnum.Float16, LogicalType.Float16().Type);
     }
 
+    [Fact]
+    public void TypedStatisticsDateConversionsJsonStringsAndReaderFactoriesMatchReference()
+    {
+        using var stream = new System.IO.MemoryStream();
+        using var output = new IO.ManagedOutputStream(stream, leaveOpen: true);
+        var columns = new Column[]
+        {
+            new Column<int?>("opt_int"),
+            new Column<Date>("date"),
+            new Column<Date?>("opt_date"),
+            new Column<DateTime>("date_dt", LogicalType.Date()),
+            new Column<string>("json", LogicalType.Json()),
+            new Column<string>("enum_col", LogicalType.Enum()),
+            new Column<string>("bson_col", LogicalType.Bson())
+        };
+        using (var writer = new ParquetFileWriter(output, columns))
+        {
+            using var rowGroup = writer.AppendRowGroup();
+            rowGroup.NextColumn().LogicalWriter<int?>().WriteBatch(new int?[] { 10, null, 30 });
+            rowGroup.NextColumn().LogicalWriter().Apply(new WriteArrayVisitor(new[] { new Date(1970, 1, 1), new Date(2025, 3, 15), new Date(1969, 12, 31) }));
+            rowGroup.NextColumn().LogicalWriter<Date?>().WriteBatch(new Date?[] { new Date(2020, 1, 2), null, new Date(2024, 2, 29) });
+            rowGroup.NextColumn().LogicalWriter<DateTime>().WriteBatch(new[] { new DateTime(1970, 1, 2), new DateTime(2025, 1, 1), new DateTime(1969, 12, 31) });
+            rowGroup.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "{\"a\":1}", "{\"b\":2}", "{\"c\":3}" });
+            rowGroup.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "A", "B", "C" });
+            rowGroup.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "x", "y", "z" });
+            writer.Close();
+        }
+
+        var bytes = stream.ToArray();
+        using var reader = new ParquetFileReader(new System.IO.MemoryStream(bytes));
+        using var refReader = new ParquetSharp.ParquetFileReader(new ParquetSharp.IO.ManagedRandomAccessFile(new System.IO.MemoryStream(bytes)));
+
+        var chunk = reader.RowGroup(0).MetaData.GetColumnChunkMetaData(0);
+        var refChunk = refReader.RowGroup(0).MetaData.GetColumnChunkMetaData(0);
+        var stats = Assert.IsType<Statistics<int>>(chunk.Statistics);
+        var refStats = Assert.IsType<ParquetSharp.Statistics<int>>(refChunk.Statistics);
+        Assert.Equal(refChunk.NumValues, chunk.NumValues);
+        Assert.Equal(refStats.NumValues, stats.NumValues);
+        Assert.Equal(refStats.NullCount, stats.NullCount);
+        Assert.Equal(refStats.Min, stats.Min);
+        Assert.Equal(refStats.Max, stats.Max);
+
+        var customTypeFactory = new LogicalTypeFactory { DateAsDateOnly = true };
+        var customConverterFactory = new LogicalReadConverterFactory();
+        reader.LogicalTypeFactory = customTypeFactory;
+        reader.LogicalReadConverterFactory = customConverterFactory;
+        using var group = reader.RowGroup(0);
+        var col1 = group.Column(1);
+        Assert.Same(customTypeFactory, col1.LogicalTypeFactory);
+        Assert.Same(customConverterFactory, col1.LogicalReadConverterFactory);
+        Assert.Equal(typeof(DateOnly), col1.LogicalReader().Apply(new LogicalReaderTypeVisitor()));
+        Assert.Equal(new[] { new Date(1970, 1, 1), new Date(2025, 3, 15), new Date(1969, 12, 31) }, group.Column(1).LogicalReader<Date>().ReadAll(3));
+        Assert.Equal(new Date?[] { new Date(2020, 1, 2), null, new Date(2024, 2, 29) }, group.Column(2).LogicalReader<Date?>().ReadAll(3));
+        Assert.Equal(new[] { new DateTime(1970, 1, 2), new DateTime(2025, 1, 1), new DateTime(1969, 12, 31) }, group.Column(3).LogicalReader<DateTime>().ReadAll(3));
+        Assert.Equal(new[] { "{\"a\":1}", "{\"b\":2}", "{\"c\":3}" }, group.Column(4).LogicalReader<string>().ReadAll(3));
+        Assert.Equal(new[] { "A", "B", "C" }, group.Column(5).LogicalReader<string>().ReadAll(3));
+
+        reader.LogicalTypeFactory = LogicalTypeFactory.Default;
+        using var defaultGroup = reader.RowGroup(0);
+        Assert.Equal(typeof(DateTime), defaultGroup.Column(1).LogicalReader().Apply(new LogicalReaderTypeVisitor()));
+
+        using var schemaRoot = Column.CreateSchemaNode(columns);
+        Assert.Equal("schema", schemaRoot.Name);
+        var sorting = new WriterProperties.SortingColumn(0);
+        Assert.False(sorting.IsDescending);
+        Assert.False(sorting.NullsFirst);
+        var cacheOptions = new CacheOptions(1024, 4096, true);
+        Assert.Equal(0, cacheOptions.prefetch_limit);
+        using var resizable = new IO.ResizableBuffer();
+        Assert.Equal(128, resizable.Capacity);
+        Assert.Equal("1970-01-01", new DateTimeNanos(123).ToString("yyyy-MM-dd"));
+    }
+
+    private sealed class WriteArrayVisitor : ILogicalColumnWriterVisitor<bool>
+    {
+        private readonly Array _values;
+        public WriteArrayVisitor(Array values) => _values = values;
+        public bool OnLogicalColumnWriter<TValue>(LogicalColumnWriter<TValue> columnWriter)
+        {
+            columnWriter.WriteBatch((TValue[])_values);
+            return true;
+        }
+    }
+
+    private sealed class LogicalReaderTypeVisitor : ILogicalColumnReaderVisitor<Type>
+    {
+        public Type OnLogicalColumnReader<TValue>(LogicalColumnReader<TValue> columnReader)
+        {
+            _ = columnReader.ReadAll(3);
+            return typeof(TValue);
+        }
+    }
+
     private static ConvertedType ToConvertedType(LogicalType logicalType) => logicalType switch
     {
         StringLogicalType => ConvertedType.UTF8,

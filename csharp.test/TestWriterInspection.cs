@@ -224,6 +224,77 @@ public sealed class TestWriterInspection
         Assert.Equal(reference.PageChecksumEnabled, properties.PageChecksumEnabled);
     }
 
+    [Fact]
+    public void RowGroupMetricsAndInt96RoundTripWorkAcrossSequentialAndBufferedGroups()
+    {
+        using var stream = new MemoryStream();
+        using var schema = new GroupNode("schema", Repetition.Required, new Node[]
+        {
+            new PrimitiveNode("ts96", Repetition.Optional, LogicalType.None(), PhysicalType.Int96),
+            new PrimitiveNode("id", Repetition.Required, LogicalType.None(), PhysicalType.Int32)
+        });
+        using var props = new WriterPropertiesBuilder().Compression(Compression.Uncompressed).Build();
+        var v0 = new Int96(100, 200, 2440588);
+        var v1 = new Int96(300, 400, 2440589);
+        using (var writer = new ParquetFileWriter(stream, schema, props, leaveOpen: true))
+        {
+            using (var seqGroup = writer.AppendRowGroup())
+            {
+                Assert.False(seqGroup.Buffered);
+                Assert.Throws<InvalidOperationException>(() => seqGroup.Column(1));
+                Assert.Equal(0, seqGroup.TotalBytesWritten);
+                Assert.Equal(0, seqGroup.TotalCompressedBytes);
+                using var col0 = (ColumnWriter<Int96>)seqGroup.NextColumn();
+                col0.WriteBatch(2, new short[] { 1, 0 }, null, new[] { v0 });
+                var col0Bytes = col0.Close();
+                Assert.True(col0Bytes > 0);
+                using var col1 = (ColumnWriter<int>)seqGroup.NextColumn();
+                col1.WriteBatch(new[] { 10, 20 });
+                var col1Bytes = col1.Close();
+                seqGroup.Close();
+                Assert.Equal(col0Bytes + col1Bytes, seqGroup.TotalBytesWritten);
+            }
+
+            using (var bufGroup = writer.AppendBufferedRowGroup())
+            {
+                Assert.True(bufGroup.Buffered);
+                Assert.Throws<ParquetException>(() => bufGroup.NextColumn());
+                var col1 = (ColumnWriter<int>)bufGroup.Column(1);
+                var col0 = (ColumnWriter<Int96>)bufGroup.Column(0);
+                col1.WriteBatch(new[] { 30 });
+                col0.WriteBatch(1, new short[] { 1 }, null, new[] { v1 });
+                col1.WriteBatch(new[] { 40 });
+                col0.WriteBatch(1, new short[] { 0 }, null, Array.Empty<Int96>());
+                bufGroup.Close();
+                Assert.True(bufGroup.TotalBytesWritten > 0);
+            }
+
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(stream.ToArray()));
+        Assert.Equal(2, reader.FileMetaData.NumRowGroups);
+        using var rg0 = reader.RowGroup(0);
+        using var r0Col0 = (ColumnReader<Int96>)rg0.Column(0);
+        var def0 = new short[2];
+        var val0 = new Int96[2];
+        Assert.Equal(2, r0Col0.ReadBatch(2, def0, null, val0, out var read0));
+        Assert.Equal(1, read0);
+        Assert.Equal(new short[] { 1, 0 }, def0);
+        Assert.Equal(v0, val0[0]);
+
+        using var rg1 = reader.RowGroup(1);
+        using var r1Col0 = (ColumnReader<Int96>)rg1.Column(0);
+        var def1 = new short[2];
+        var val1 = new Int96[2];
+        Assert.Equal(2, r1Col0.ReadBatch(2, def1, null, val1, out var read1));
+        Assert.Equal(1, read1);
+        Assert.Equal(new short[] { 1, 0 }, def1);
+        Assert.Equal(v1, val1[0]);
+        using var r1Col1 = rg1.Column(1).LogicalReader<int>();
+        Assert.Equal(new[] { 30, 40 }, r1Col1.ReadAll(2));
+    }
+
     private sealed class WriteOnlyStream : Stream
     {
         public byte[] Bytes => _inner.ToArray();

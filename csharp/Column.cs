@@ -56,13 +56,13 @@ public class Column
             FieldId);
     }
 
-    public static GroupNode CreateSchemaNode(Column[] columns, string nodeName) =>
+    public static GroupNode CreateSchemaNode(Column[] columns, string nodeName = "schema") =>
         CreateSchemaNode(columns, LogicalTypeFactory.Default, nodeName);
 
     public static GroupNode CreateSchemaNode(
         Column[] columns,
         LogicalTypeFactory logicalTypeFactory,
-        string nodeName)
+        string nodeName = "schema")
     {
         if (columns == null) throw new ArgumentNullException(nameof(columns));
         if (logicalTypeFactory == null) throw new ArgumentNullException(nameof(logicalTypeFactory));

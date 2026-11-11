@@ -245,11 +245,11 @@ public sealed class TestArrowTypes
         AssertInvalid(pastDay, typeof(ArgumentOutOfRangeException));
         using var negative = new Time64Array.Builder(ArrowTimeUnit.Microsecond).Append(-1).Build();
         AssertInvalid(negative, typeof(ArgumentOutOfRangeException));
-        using var nanos = new Time64Array.Builder(ArrowTimeUnit.Nanosecond).Append(100).Build();
+        using var negativeNanos = new Time64Array.Builder(ArrowTimeUnit.Nanosecond).Append(-1).Build();
+        AssertInvalid(negativeNanos, typeof(ArgumentOutOfRangeException));
         using var output = new MemoryStream();
-        Assert.Throws<NotSupportedException>(() => new ArrowWriter(output, Schema(nanos.Data.DataType)));
         Assert.Throws<NotSupportedException>(() => new ArrowWriter(output, Schema(DurationType.Nanosecond)));
-        Assert.Throws<NotSupportedException>(() => new ArrowWriter(output, Schema(new FixedSizeBinaryType(16))));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ArrowWriter(output, Schema(new FixedSizeBinaryType(0))));
         var schema = Schema(new Time32Type(ArrowTimeUnit.Second));
         using var writer = new ArrowWriter(output, schema, leaveOpen: true);
         using var wrongUnit = new Time32Array.Builder(ArrowTimeUnit.Millisecond).Append(1).Build();
@@ -450,19 +450,37 @@ public sealed class TestArrowTypes
     }
 
     [Fact]
-    public void RejectsExternalNanosecondTimeAnnotations()
+    public async Task ReadsAndWritesNanosecondTime64AndFixedSizeBinaryColumns()
     {
-        var type = new Time64Type(ArrowTimeUnit.Nanosecond);
-        var schema = Schema(type);
-        using var batch = new RecordBatch(schema,
-            new[] { new Time64Array.Builder(type).Append(123).Build() }, 1);
-        using var output = new MemoryStream();
-        using (var reference = new ParquetSharp.Arrow.FileWriter(output, schema, leaveOpen: true))
+        var timeType = new Time64Type(ArrowTimeUnit.Nanosecond);
+        var fsbType = new FixedSizeBinaryType(4);
+        var schema = new ArrowSchema(new[]
         {
-            reference.WriteRecordBatch(batch);
-            reference.Close();
+            new Field("time", timeType, true),
+            new Field("fsb", fsbType, true)
+        }, null);
+        using var timeArr = new Time64Array.Builder(timeType).Append(123_456_789L).AppendNull().Append(0L).Build();
+        var fsbData = new ArrowBuffer.Builder<byte>().Append(new byte[] { 1, 2, 3, 4, 0, 0, 0, 0, 9, 8, 7, 6 }).Build();
+        var fsbValid = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Build();
+        using var fsbArr = new FixedSizeBinaryArray(new ArrayData(fsbType, 3, 1, 0, new[] { fsbValid, fsbData }));
+        using var batch = new RecordBatch(schema, new IArrowArray[] { timeArr, fsbArr }, 3);
+        using var output = new MemoryStream();
+        using (var writer = new ArrowWriter(output, schema, leaveOpen: true))
+        {
+            writer.WriteRecordBatch(batch);
+            writer.Close();
         }
-        Assert.Throws<NotSupportedException>(() => new ArrowReader(new MemoryStream(output.ToArray())));
+        using var reader = new ArrowReader(new MemoryStream(output.ToArray()));
+        Assert.Equal(ArrowTimeUnit.Nanosecond, ((Time64Type)reader.Schema.GetFieldByIndex(0).DataType).Unit);
+        Assert.Equal(4, ((FixedSizeBinaryType)reader.Schema.GetFieldByIndex(1).DataType).ByteWidth);
+        using var stream = reader.GetRecordBatchReader();
+        using var read = await stream.ReadNextRecordBatchAsync();
+        var readTime = Assert.IsType<Time64Array>(read.Column(0));
+        Assert.Equal(new long?[] { 123_456_789L, null, 0L }, new long?[] { readTime.GetValue(0), readTime.GetValue(1), readTime.GetValue(2) });
+        var readFsb = Assert.IsType<FixedSizeBinaryArray>(read.Column(1));
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, readFsb.GetBytes(0).ToArray());
+        Assert.True(readFsb.IsNull(1));
+        Assert.Equal(new byte[] { 9, 8, 7, 6 }, readFsb.GetBytes(2).ToArray());
     }
 
     private static void AssertInvalid(IArrowArray array, Type exceptionType)

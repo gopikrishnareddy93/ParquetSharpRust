@@ -9,8 +9,8 @@ public sealed class ResizableBuffer : Buffer
     {
     }
 
-    public ResizableBuffer(long initialSize, MemoryPool memoryPool)
-        : base(initialSize, initialSize, memoryPool)
+    public ResizableBuffer(long initialSize = 128, MemoryPool? memoryPool = null)
+        : base(initialSize, initialSize, memoryPool ?? MemoryPool.GetDefaultMemoryPool())
     {
     }
 

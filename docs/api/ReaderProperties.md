@@ -1,6 +1,6 @@
 # ReaderProperties
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -12,21 +12,25 @@ Framework base: `object` (framework-inherited members excluded).
 |---|---|:---:|:---:|
 | `ReaderProperties` | Type declaration (class) | ✓ | ✓ |
 | `ReaderProperties` | `ReaderProperties()` | ✗ | ✓ |
-| `ReaderProperties` | `void DisableBufferedStream()` | ✓ | ✓ |
-| `ReaderProperties` | `void DisablePageChecksumVerification()` | ✓ | ✓ |
+| `ReaderProperties` | `void DisableBufferedStream()` | ✓ | ✗ |
+| `ReaderProperties` | `void DisablePageChecksumVerification()` | ✓ | ✗ |
 | `ReaderProperties` | `void Dispose()` | ✓ | ✓ |
-| `ReaderProperties` | `void EnableBufferedStream()` | ✓ | ✓ |
-| `ReaderProperties` | `void EnablePageChecksumVerification()` | ✓ | ✓ |
+| `ReaderProperties` | `void EnableBufferedStream()` | ✓ | ✗ |
+| `ReaderProperties` | `void EnablePageChecksumVerification()` | ✓ | ✗ |
 | `ReaderProperties` | `static ParquetSharp.ReaderProperties GetDefaultReaderProperties()` | ✓ | ✓ |
-| `ReaderProperties` | `void SetFooterReadSize(long size)` | ✓ | ✓ |
-| `ReaderProperties` | `void SetThriftContainerSizeLimit(int size)` | ✓ | ✓ |
-| `ReaderProperties` | `void SetThriftStringSizeLimit(int size)` | ✓ | ✓ |
+| `ReaderProperties` | `void SetFooterReadSize(long size)` | ✓ | ✗ |
+| `ReaderProperties` | `void SetThriftContainerSizeLimit(int size)` | ✓ | ✗ |
+| `ReaderProperties` | `void SetThriftStringSizeLimit(int size)` | ✓ | ✗ |
 | `ReaderProperties` | `static ParquetSharp.ReaderProperties WithMemoryPool(ParquetSharp.MemoryPool memoryPool)` | ✓ | ✓ |
 | `ReaderProperties` | `property long BufferSize { get; set; }` | ✓ | ✓ |
 | `ReaderProperties` | `property ParquetSharp.FileDecryptionProperties FileDecryptionProperties { get; set; }` | ✓ | ✓ |
 | `ReaderProperties` | `property long FooterReadSize { get; }` | ✓ | ✓ |
-| `ReaderProperties` | `property bool IsBufferedStreamEnabled { get; }` | ✓ | ✓ |
+| `ReaderProperties` | `property bool IsBufferedStreamEnabled { get; }` | ✓ | ✗ |
 | `ReaderProperties` | `property ParquetSharp.MemoryPool MemoryPool { get; }` | ✓ | ✓ |
-| `ReaderProperties` | `property bool PageChecksumVerification { get; }` | ✓ | ✓ |
+| `ReaderProperties` | `property bool PageChecksumVerification { get; }` | ✓ | ✗ |
 | `ReaderProperties` | `property int ThriftContainerSizeLimit { get; }` | ✓ | ✓ |
 | `ReaderProperties` | `property int ThriftStringSizeLimit { get; }` | ✓ | ✓ |
+
+`BufferSize`, `MemoryPool`, and `FileDecryptionProperties` are used by `ParquetFileReader` when buffering streams or `RandomAccessFile` inputs and decrypting metadata, columns, and Variants.
+
+`FooterReadSize` (65,536), `ThriftContainerSizeLimit` (1,000,000), and `ThriftStringSizeLimit` (100,000,000) report their default values, but setting custom values via `SetFooterReadSize`, `SetThriftContainerSizeLimit`, or `SetThriftStringSizeLimit` causes `ParquetFileReader` construction to throw `NotSupportedException`. `EnableBufferedStream`/`DisableBufferedStream` and `EnablePageChecksumVerification`/`DisablePageChecksumVerification` only toggle managed properties and do not affect the native Rust reader.

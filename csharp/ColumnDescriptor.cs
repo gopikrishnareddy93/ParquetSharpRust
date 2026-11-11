@@ -47,11 +47,15 @@ public sealed class ColumnDescriptor
             TimeLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(TimeSpanNanos),
             TimeLogicalType => typeof(TimeSpan),
             DateLogicalType => typeof(DateOnly),
-            NoneLogicalType or NullLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType => node.PhysicalType switch
+            EnumLogicalType or JsonLogicalType => node.PhysicalType == PhysicalType.ByteArray
+                ? typeof(string)
+                : throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}."),
+            NoneLogicalType or NullLogicalType or BsonLogicalType => node.PhysicalType switch
             {
                 PhysicalType.Boolean => typeof(bool),
                 PhysicalType.Int32 => typeof(int),
                 PhysicalType.Int64 => typeof(long),
+                PhysicalType.Int96 when node.LogicalType is NoneLogicalType => typeof(Int96),
                 PhysicalType.Float => typeof(float),
                 PhysicalType.Double => typeof(double),
                 PhysicalType.ByteArray => typeof(byte[]),
@@ -83,6 +87,7 @@ public sealed class ColumnDescriptor
             Signed = Type == typeof(sbyte) || Type == typeof(short) || Type == typeof(int);
         }
         else if (Type == typeof(long) || Type == typeof(ulong)) { Physical = 2; Logical = 1; BitWidth = 64; Signed = Type == typeof(long); }
+        else if (Type == typeof(Int96)) Physical = 7;
         else if (Type == typeof(float)) Physical = 3;
         else if (Type == typeof(double)) Physical = 4;
         else if (Type == typeof(Half)) { Physical = 6; Logical = 11; Length = column.Length == -1 ? 2 : column.Length; }
@@ -110,7 +115,7 @@ public sealed class ColumnDescriptor
         else if (Type == typeof(DateTimeNanos)) { Physical = 2; Logical = 5; Unit = TimeUnit.Nanos; Adjusted = true; }
         else if (Type == typeof(TimeSpan)) { Physical = 2; Logical = 6; Unit = TimeUnit.Micros; Adjusted = true; }
         else if (Type == typeof(TimeSpanNanos)) { Physical = 2; Logical = 6; Unit = TimeUnit.Nanos; Adjusted = true; }
-        else if (Type == typeof(DateOnly)) { Physical = 1; Logical = 7; }
+        else if (Type == typeof(DateOnly) || Type == typeof(Date)) { Physical = 1; Logical = 7; }
         else if (Type == typeof(TimeOnly)) { Physical = 2; Logical = 6; Unit = TimeUnit.Micros; Adjusted = true; }
         else throw new NotSupportedException($"Unsupported logical type {Type}.");
 
@@ -151,21 +156,27 @@ public sealed class ColumnDescriptor
         }
         else if (logical is TimestampLogicalType timestamp && (Type == typeof(DateTime) || Type == typeof(DateTimeNanos)))
         { Unit = timestamp.TimeUnit; Adjusted = timestamp.IsAdjustedToUtc; }
+        else if (logical is DateLogicalType && (Type == typeof(DateOnly) || Type == typeof(Date) || Type == typeof(DateTime)))
+        {
+            Physical = 1;
+            Logical = 7;
+            Unit = TimeUnit.Unknown;
+            Adjusted = false;
+        }
         else if (logical is TimeLogicalType time && Logical == 6)
         { Unit = time.TimeUnit; Adjusted = time.IsAdjustedToUtc; Physical = Unit == TimeUnit.Millis ? 1u : 2u; }
         else if (logical is IntLogicalType integer && Logical == 1)
         {
             if (integer.BitWidth != BitWidth || integer.IsSigned != Signed) throw new NotSupportedException("Integer overrides must match the managed integer type.");
         }
-        else if (logical is EnumLogicalType && Type == typeof(byte[]) && Physical == 5) Logical = 8;
-        else if (logical is JsonLogicalType && Type == typeof(byte[]) && Physical == 5) Logical = 9;
-        else if (logical is BsonLogicalType && Type == typeof(byte[]) && Physical == 5) Logical = 10;
+        else if (logical is EnumLogicalType && (Type == typeof(byte[]) || Type == typeof(string)) && Physical == 5) Logical = 8;
+        else if (logical is JsonLogicalType && (Type == typeof(byte[]) || Type == typeof(string)) && Physical == 5) Logical = 9;
+        else if (logical is BsonLogicalType && (Type == typeof(byte[]) || Type == typeof(string)) && Physical == 5) Logical = 10;
         else if (logical != null && !(
             logical is DecimalLogicalType && Type == typeof(decimal) ||
             logical is StringLogicalType && Type == typeof(string) ||
             logical is UuidLogicalType && Type == typeof(Guid) ||
-            logical is Float16LogicalType && Type == typeof(Half) ||
-            logical is DateLogicalType && Logical == 7))
+            logical is Float16LogicalType && Type == typeof(Half)))
             throw new NotSupportedException($"Logical override {logical.GetType().Name} is not supported for {Type}.");
 
         ValidateTemporalType(Type);
@@ -191,6 +202,7 @@ public sealed class ColumnDescriptor
             "DOUBLE" => 4,
             "BYTE_ARRAY" => 5,
             "FIXED_LEN_BYTE_ARRAY" => 6,
+            "INT96" => 7,
             _ => throw new ParquetException("Reader returned an unsupported physical type.")
         };
         Length = column.GetProperty("typeLength").GetInt32();
@@ -350,6 +362,7 @@ public sealed class ColumnDescriptor
         if (typedValue is PrimitiveNode primitive)
         {
             if (primitive.LogicalType is Float16LogicalType or IntervalLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType or NullLogicalType
+                || primitive.PhysicalType == PhysicalType.Int96
                 || primitive.PhysicalType == PhysicalType.FixedLenByteArray && primitive.LogicalType is NoneLogicalType)
                 throw new NotSupportedException($"Unsupported primitive type for Variant 'typed_value' in '{parentName}'.");
             return;
@@ -468,6 +481,7 @@ public sealed class ColumnDescriptor
         4 => PhysicalType.Double,
         5 => PhysicalType.ByteArray,
         6 => PhysicalType.FixedLenByteArray,
+        7 => PhysicalType.Int96,
         _ => throw new InvalidOperationException("Unsupported physical type.")
     };
     public LogicalType LogicalType => Logical switch
