@@ -116,8 +116,9 @@ public sealed class ParquetRowReader<TTuple> : IDisposable
             5 => scalar == typeof(DateTime),
             6 => scalar == typeof(TimeSpan) || scalar == typeof(TimeOnly),
             7 => scalar == typeof(DateOnly),
-            8 or 9 or 10 => scalar == typeof(byte[]),
-            0 => descriptor.PhysicalType switch
+            8 or 9 or 10 or 12 => scalar == typeof(byte[]),
+            11 => scalar == typeof(Half),
+            0 or 13 => descriptor.PhysicalType switch
             {
                 PhysicalType.Boolean => scalar == typeof(bool),
                 PhysicalType.Int32 => scalar == typeof(int),

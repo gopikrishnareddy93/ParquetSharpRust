@@ -51,6 +51,7 @@ internal static class TupleRowSchema
     {
         if ((!type.IsClass && !type.IsValueType) || type.IsAbstract || type.ContainsGenericParameters ||
             type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal) ||
+            type == typeof(Half) ||
             type == typeof(ValueTuple) || type.IsArray || Nullable.GetUnderlyingType(type) != null)
             throw new NotSupportedException($"Row type {type} is not a supported class, struct, or tuple (arity 1 through 7).");
 
@@ -81,7 +82,8 @@ internal static class TupleRowSchema
         if (scalar != typeof(bool) && scalar != typeof(sbyte) && scalar != typeof(byte) &&
             scalar != typeof(short) && scalar != typeof(ushort) && scalar != typeof(int) &&
             scalar != typeof(uint) && scalar != typeof(long) && scalar != typeof(ulong) &&
-            scalar != typeof(float) && scalar != typeof(double) && scalar != typeof(decimal) &&
+            scalar != typeof(float) && scalar != typeof(double) && scalar != typeof(Half) &&
+            scalar != typeof(decimal) &&
             scalar != typeof(string) && scalar != typeof(byte[]) && scalar != typeof(Guid) &&
             scalar != typeof(DateTime) && scalar != typeof(DateOnly) &&
             scalar != typeof(TimeSpan) && scalar != typeof(TimeOnly))

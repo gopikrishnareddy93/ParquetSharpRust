@@ -50,6 +50,9 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         UuidLogicalType => "UUID",
         JsonLogicalType => "JSON",
         BsonLogicalType => "BSON",
+        IntervalLogicalType => "Interval",
+        NullLogicalType => "Null",
+        Float16LogicalType => "Float16",
         _ => Type.ToString()
     };
 

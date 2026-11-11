@@ -11,3 +11,5 @@ Inherited members: [ParquetSharp.LogicalType](LogicalType.md).
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |
 |---|---|:---:|:---:|
 | `IntervalLogicalType` | Type declaration (class) | ✓ | ✓ |
+
+`LogicalType.Interval()` uses legacy Parquet `ConvertedType.Interval` on 12-byte `FIXED_LEN_BYTE_ARRAY` storage with `SortOrder.Unknown`. Unlike ParquetSharp's default `LogicalTypeFactory` (which rejects `IntervalLogicalType` without a custom mapping), `ParquetSharpRust` maps `Interval` columns to 12-byte `byte[]` for logical column and row/tuple reads and writes.

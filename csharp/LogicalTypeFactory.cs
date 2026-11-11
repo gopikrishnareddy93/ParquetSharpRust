@@ -70,6 +70,8 @@ public sealed class LogicalTypeFactory
     public ValueTuple<Type, Type> GetSystemTypes(ColumnDescriptor descriptor, Type? columnLogicalTypeOverride)
     {
         if (descriptor == null) throw new ArgumentNullException(nameof(descriptor));
+        if (descriptor.Logical == 13 && !descriptor.Nullable)
+            throw new ArgumentOutOfRangeException("logicalType", "The null logical type may only be used with optional columns");
         var logicalType = columnLogicalTypeOverride ?? SystemTypeFor(descriptor);
         descriptor.ValidateTemporalType(logicalType);
         if (logicalType == typeof(decimal) && descriptor.Logical == 3)
@@ -112,6 +114,7 @@ public sealed class LogicalTypeFactory
         if (descriptor.Logical == 3) return typeof(decimal);
         if (descriptor.Logical == 4) return typeof(Guid);
         if (descriptor.Logical == 5) return descriptor.Unit == TimeUnit.Nanos ? typeof(DateTimeNanos) : typeof(DateTime);
+        if (descriptor.Logical == 11) return typeof(Half);
         if (descriptor.PhysicalType == PhysicalType.FixedLenByteArray)
             return descriptor.Logical == 3 ? typeof(decimal) : typeof(byte[]);
         if (descriptor.PhysicalType == PhysicalType.ByteArray) return typeof(byte[]);
@@ -135,6 +138,7 @@ public sealed class LogicalTypeFactory
             [typeof(ulong)] = (LogicalType.Int(64, false), required, PhysicalType.Int64),
             [typeof(float)] = (LogicalType.None(), required, PhysicalType.Float),
             [typeof(double)] = (LogicalType.None(), required, PhysicalType.Double),
+            [typeof(Half)] = (LogicalType.Float16(), required, PhysicalType.FixedLenByteArray),
             [typeof(string)] = (LogicalType.String(), optional, PhysicalType.ByteArray),
             [typeof(byte[])] = (LogicalType.None(), optional, PhysicalType.ByteArray),
             [typeof(Guid)] = (LogicalType.Uuid(), required, PhysicalType.FixedLenByteArray),

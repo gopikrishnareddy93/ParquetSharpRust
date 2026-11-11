@@ -69,8 +69,10 @@ fn arrow_schema_for(
     schema: Arc<Type>,
     properties: WriterPropertiesPtr,
 ) -> Result<Arc<arrow_schema::Schema>> {
-    let scratch = SerializedFileWriter::new(std::io::Cursor::new(Vec::new()), schema, properties)?
-        .into_inner()?;
+    let scratch_schema = crate::schema::strip_non_arrow_leaf_annotations(&schema)?;
+    let scratch =
+        SerializedFileWriter::new(std::io::Cursor::new(Vec::new()), scratch_schema, properties)?
+            .into_inner()?;
     let reader = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(scratch.into_inner()))?;
     let descriptor = SchemaDescriptor::new(reader.parquet_schema().root_schema_ptr());
     let mut columns = descriptor.columns().iter();
@@ -703,9 +705,15 @@ impl ParquetFileWriter {
                 }
                 scratch_group.close()?;
                 let scratch_file = scratch_writer.into_inner()?;
-                let batches = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(
-                    scratch_file.into_inner(),
-                ))?
+                let scratch_reader_schema = Arc::new(SchemaDescriptor::new(
+                    crate::schema::strip_non_arrow_leaf_annotations(&self.schema)?,
+                ));
+                let batches = ParquetRecordBatchReaderBuilder::try_new_with_options(
+                    Bytes::from(scratch_file.into_inner()),
+                    parquet::arrow::arrow_reader::ArrowReaderOptions::new()
+                        .with_skip_arrow_metadata(true)
+                        .with_parquet_schema(scratch_reader_schema),
+                )?
                 .build()?;
                 for batch in batches {
                     let batch = batch.map_err(|error| Error::Parquet(error.into()))?;

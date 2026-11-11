@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
@@ -33,6 +34,11 @@ internal static class LogicalValueConverter
             converted = TextEncoding.UTF8.GetString(text);
         else if (targetType == typeof(byte[]))
             converted = (byte[])value;
+        else if (targetType == typeof(Half) && value is byte[] halfBytes)
+        {
+            if (halfBytes.Length != 2) throw new ParquetException("A Float16 value must contain exactly 2 bytes.");
+            converted = BinaryPrimitives.ReadHalfLittleEndian(halfBytes);
+        }
         else if (targetType == typeof(Guid) && value is byte[] uuid)
         {
             if (uuid.Length != 16) throw new ParquetException("A UUID value must contain exactly 16 bytes.");

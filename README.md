@@ -226,7 +226,7 @@ Readers buffer input and materialize each requested column chunk. Unencrypted wr
 
 ### Logical types and encryption
 
-Nanosecond wrappers preserve exact values without implicit DateTime/TimeSpan truncation. Decimal precision is limited to 29 digits; rescaling truncates toward zero. AES-GCM V1 supports explicit keys and KMS internal key material. External sidecars, master-key rotation, and AES-GCM-CTR are unsupported.
+Nanosecond wrappers preserve exact values without implicit DateTime/TimeSpan truncation. Decimal precision is limited to 29 digits; rescaling truncates toward zero. `Float16` (`Half`) and optional `Null` (`LogicalType.Null()`) follow ParquetSharp's mappings, while `IntervalLogicalType` maps directly to 12-byte `byte[]` in default logical and row/tuple APIs. AES-GCM V1 supports explicit keys and KMS internal key material. External sidecars, master-key rotation, and AES-GCM-CTR are unsupported.
 
 ## Building
 
