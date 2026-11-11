@@ -628,7 +628,9 @@ pub unsafe extern "C" fn psr_writer_row_group_metrics(
     unsafe {
         boundary(error, || {
             if bytes_written.is_null() || compressed_bytes.is_null() {
-                return Err(Error::Argument("metrics output pointers must not be null".into()));
+                return Err(Error::Argument(
+                    "metrics output pointers must not be null".into(),
+                ));
             }
             if buffered > 1 {
                 return Err(Error::Argument("buffered flag must be 0 or 1".into()));

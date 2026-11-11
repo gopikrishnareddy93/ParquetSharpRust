@@ -180,8 +180,8 @@ fn encrypted_array(array: &ArrayRef, field: &Field) -> Result<ArrayRef> {
 
 enum ColumnSlot {
     Unopened,
-    Active(ColumnWriter),
-    Closed(EncodedColumn),
+    Active(Box<ColumnWriter>),
+    Closed(Box<EncodedColumn>),
 }
 
 pub(crate) struct ParquetFileWriter {
@@ -419,7 +419,7 @@ impl ParquetFileWriter {
         let descriptor = self.schema_descriptor.column(index);
         let properties = Arc::clone(&self.column_properties);
         let writer = ColumnWriter::new(descriptor, properties, self.in_memory_staging)?;
-        self.slots[index] = ColumnSlot::Active(writer);
+        self.slots[index] = ColumnSlot::Active(Box::new(writer));
         Ok(())
     }
 
@@ -434,9 +434,9 @@ impl ParquetFileWriter {
         else {
             unreachable!();
         };
-        let encoded = self.finish_column(index, writer)?;
+        let encoded = self.finish_column(index, *writer)?;
         let bytes_written = encoded.result.bytes_written;
-        self.slots[index] = ColumnSlot::Closed(encoded);
+        self.slots[index] = ColumnSlot::Closed(Box::new(encoded));
         Ok(bytes_written)
     }
 
@@ -465,10 +465,10 @@ impl ParquetFileWriter {
                 "all columns have already been requested".into(),
             ));
         }
-        if let Some(current) = self.current_column {
-            if matches!(self.slots.get(current), Some(ColumnSlot::Active(_))) {
-                self.close_slot(current)?;
-            }
+        if let Some(current) = self.current_column
+            && matches!(self.slots.get(current), Some(ColumnSlot::Active(_)))
+        {
+            self.close_slot(current)?;
         }
         self.open_slot(index)?;
         self.current_column = Some(index);
@@ -525,9 +525,10 @@ impl ParquetFileWriter {
             }
             return match self.current_column.and_then(|index| self.slots.get(index)) {
                 None | Some(ColumnSlot::Unopened) => Ok((0, 0)),
-                Some(ColumnSlot::Active(writer)) => {
-                    Ok((writer.total_bytes_written(), writer.total_compressed_bytes()))
-                }
+                Some(ColumnSlot::Active(writer)) => Ok((
+                    writer.total_bytes_written(),
+                    writer.total_compressed_bytes(),
+                )),
                 Some(ColumnSlot::Closed(encoded)) => Ok((encoded.result.bytes_written, 0)),
             };
         }
@@ -664,12 +665,13 @@ impl ParquetFileWriter {
                 let col_idx = self.next_column(generation)?;
                 let descriptor = self.schema_descriptor.column(col_idx as usize);
                 let col_reader = row_group.get_column_reader(local_idx)?;
-                self.active_column_mut(col_idx as usize)?.write_from_reader(
-                    col_reader,
-                    num_rows as u64,
-                    descriptor.max_def_level() > 0,
-                    descriptor.max_rep_level() > 0,
-                )?;
+                self.active_column_mut(col_idx as usize)?
+                    .write_from_reader(
+                        col_reader,
+                        num_rows as u64,
+                        descriptor.max_def_level() > 0,
+                        descriptor.max_rep_level() > 0,
+                    )?;
                 self.close_column(generation, col_idx)?;
             }
         } else {
@@ -723,7 +725,10 @@ impl ParquetFileWriter {
             return Ok(());
         }
         if self.slots.len() != self.schema_descriptor.num_columns()
-            || self.slots.iter().any(|slot| matches!(slot, ColumnSlot::Unopened))
+            || self
+                .slots
+                .iter()
+                .any(|slot| matches!(slot, ColumnSlot::Unopened))
         {
             return Err(Error::State("row group is missing columns".into()));
         }
@@ -735,15 +740,12 @@ impl ParquetFileWriter {
         let mut chunks = Vec::with_capacity(self.slots.len());
         for slot in std::mem::take(&mut self.slots) {
             match slot {
-                ColumnSlot::Closed(chunk) => chunks.push(chunk),
+                ColumnSlot::Closed(chunk) => chunks.push(*chunk),
                 _ => return Err(Error::State("row group is missing columns".into())),
             }
         }
         let rows = chunks[0].result.rows_written;
-        if chunks
-            .iter()
-            .any(|chunk| chunk.result.rows_written != rows)
-        {
+        if chunks.iter().any(|chunk| chunk.result.rows_written != rows) {
             return Err(Error::State("column row counts do not match".into()));
         }
         let total_bytes: u64 = chunks.iter().map(|chunk| chunk.result.bytes_written).sum();

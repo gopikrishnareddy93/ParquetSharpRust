@@ -177,7 +177,9 @@ impl ColumnWriter {
                     return Err(invalid());
                 }
                 let values: Vec<parquet::data_type::Int96> = bytes
-                    .chunks_exact(12)
+                    .as_chunks::<12>()
+                    .0
+                    .iter()
                     .map(|b| {
                         parquet::data_type::Int96::from(vec![
                             u32::from_le_bytes(b[0..4].try_into().unwrap()),
