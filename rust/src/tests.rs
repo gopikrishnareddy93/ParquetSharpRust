@@ -1344,10 +1344,14 @@ fn write_and_read_non_shredded_and_shredded_variant_columns() {
     payload.extend_from_slice(&v2_encoded);
 
     let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
-    let count1 = writer.apply(|w| w.write_variant(generation, &payload)).unwrap();
+    let count1 = writer
+        .apply(|w| w.write_variant(generation, &payload))
+        .unwrap();
     assert_eq!(count1, 2);
 
-    let count2 = writer.apply(|w| w.write_variant(generation, &payload)).unwrap();
+    let count2 = writer
+        .apply(|w| w.write_variant(generation, &payload))
+        .unwrap();
     assert_eq!(count2, 5);
     writer.apply(ParquetFileWriter::close).unwrap();
 
@@ -1394,4 +1398,3 @@ fn write_and_read_non_shredded_and_shredded_variant_columns() {
         assert_eq!(j2, serde_json::json!({"a": "not_an_int", "b": 123}));
     }
 }
-

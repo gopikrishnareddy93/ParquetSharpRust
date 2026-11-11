@@ -196,8 +196,9 @@ pub(crate) fn read_variant(
         return Ok(out);
     }
 
-    let leaf_indices: Vec<usize> =
-        (location.first_column_index..location.first_column_index + location.column_count).collect();
+    let leaf_indices: Vec<usize> = (location.first_column_index
+        ..location.first_column_index + location.column_count)
+        .collect();
     let mask = ProjectionMask::leaves(builder.parquet_schema(), leaf_indices);
     let reader = builder
         .with_row_groups(vec![row_group_index])
@@ -239,13 +240,12 @@ pub(crate) fn read_variant(
         let effective_struct = if ancestor_structs.iter().any(|g| g.null_count() > 0) {
             let mut valid_builder = BooleanBufferBuilder::new(variant_struct.len());
             for row in 0..variant_struct.len() {
-                let is_null = ancestor_structs.iter().any(|g| g.is_null(row))
-                    || variant_struct.is_null(row);
+                let is_null =
+                    ancestor_structs.iter().any(|g| g.is_null(row)) || variant_struct.is_null(row);
                 valid_builder.append(!is_null);
             }
-            let null_buffer = arrow_schema::Fields::from(variant_struct.fields().clone());
             StructArray::try_new(
-                null_buffer,
+                variant_struct.fields().clone(),
                 variant_struct.columns().to_vec(),
                 Some(valid_builder.finish().into()),
             )
@@ -330,9 +330,7 @@ fn decode_variant_batch(bytes: &[u8]) -> Result<Vec<Option<RawVariantSlice<'_>>>
             0 => rows.push(None),
             1 => {
                 if bytes.len() - offset < 4 {
-                    return Err(Error::Argument(
-                        "truncated Variant metadata length".into(),
-                    ));
+                    return Err(Error::Argument("truncated Variant metadata length".into()));
                 }
                 let meta_len =
                     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
@@ -469,7 +467,7 @@ pub(crate) fn encode_variant_columns_to_scratch(
     }
 
     let top_nulls = raw_struct.nulls().cloned();
-    let aligned_variant = align_variant_struct(&raw_struct, &variant_target_field, true)?;
+    let aligned_variant = align_variant_struct(&raw_struct, &variant_target_field)?;
 
     // Wrap aligned_variant in any ancestor StructArrays
     let mut current_array = aligned_variant;
@@ -543,9 +541,7 @@ fn adjust_arrow_field(
                 .map(|child| adjust_arrow_field(child, columns))
                 .collect(),
         ),
-        DataType::List(elem_field) => {
-            DataType::List(adjust_arrow_field(elem_field, columns))
-        }
+        DataType::List(elem_field) => DataType::List(adjust_arrow_field(elem_field, columns)),
         _ => {
             let column = columns
                 .next()
@@ -565,11 +561,7 @@ fn adjust_arrow_field(
     Arc::new(field.as_ref().clone().with_data_type(data_type))
 }
 
-fn align_variant_struct(
-    struct_array: &StructArray,
-    target_field: &Field,
-    is_top_variant_group: bool,
-) -> Result<ArrayRef> {
+fn align_variant_struct(struct_array: &StructArray, target_field: &Field) -> Result<ArrayRef> {
     let DataType::Struct(target_fields) = target_field.data_type() else {
         return Err(Error::State(
             "expected DataType::Struct for Variant group node".into(),
@@ -627,8 +619,6 @@ fn align_variant_struct(
 
     let nulls = if target_field.is_nullable() {
         struct_array.nulls().cloned()
-    } else if is_top_variant_group {
-        None
     } else {
         None
     };
@@ -645,14 +635,15 @@ fn align_variant_child(array: &ArrayRef, target_field: &Field) -> Result<ArrayRe
             let child_struct = array
                 .as_any()
                 .downcast_ref::<StructArray>()
-                .ok_or_else(|| Error::State("expected StructArray for Variant child group".into()))?;
-            return align_variant_struct(child_struct, target_field, false);
+                .ok_or_else(|| {
+                    Error::State("expected StructArray for Variant child group".into())
+                })?;
+            return align_variant_struct(child_struct, target_field);
         }
         DataType::List(target_elem_field) => {
-            let list_array = array
-                .as_any()
-                .downcast_ref::<ListArray>()
-                .ok_or_else(|| Error::State("expected ListArray for shredded Variant LIST".into()))?;
+            let list_array = array.as_any().downcast_ref::<ListArray>().ok_or_else(|| {
+                Error::State("expected ListArray for shredded Variant LIST".into())
+            })?;
             let elem_struct = list_array
                 .values()
                 .as_any()
@@ -660,7 +651,7 @@ fn align_variant_child(array: &ArrayRef, target_field: &Field) -> Result<ArrayRe
                 .ok_or_else(|| {
                     Error::State("expected StructArray for shredded Variant LIST element".into())
                 })?;
-            let aligned_elem = align_variant_struct(elem_struct, target_elem_field, false)?;
+            let aligned_elem = align_variant_struct(elem_struct, target_elem_field)?;
             let nulls = if target_field.is_nullable() {
                 list_array.nulls().cloned()
             } else {
@@ -684,8 +675,9 @@ fn align_variant_child(array: &ArrayRef, target_field: &Field) -> Result<ArrayRe
         {
             decimal_to_fixed_size_binary(array, *width)?
         }
-        target_dt if array.data_type() != target_dt => arrow_cast::cast(array, target_dt)
-            .map_err(|e| Error::Parquet(e.into()))?,
+        target_dt if array.data_type() != target_dt => {
+            arrow_cast::cast(array, target_dt).map_err(|e| Error::Parquet(e.into()))?
+        }
         _ => Arc::clone(array),
     };
 
@@ -916,8 +908,10 @@ fn parquet_type_to_shredding_arrow_type(typed_value_node: &TypePtr) -> Result<Da
     {
         let repeated = &typed_value_node.get_fields()[0];
         let element = &repeated.get_fields()[0];
-        let elem_dt = if let Some(elem_typed_value) =
-            element.get_fields().iter().find(|f| f.name() == "typed_value")
+        let elem_dt = if let Some(elem_typed_value) = element
+            .get_fields()
+            .iter()
+            .find(|f| f.name() == "typed_value")
         {
             parquet_type_to_shredding_arrow_type(elem_typed_value)?
         } else {

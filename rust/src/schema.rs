@@ -512,7 +512,13 @@ fn validate_shredded_primitive_type(primitive: &Type, parent_name: &str) -> Resu
         (PhysicalType::BYTE_ARRAY, None, ConvertedType::NONE | ConvertedType::UTF8) => true,
         (PhysicalType::BYTE_ARRAY, Some(LogicalType::String), _) => true,
         (PhysicalType::FIXED_LEN_BYTE_ARRAY, Some(LogicalType::Uuid), _) => {
-            matches!(primitive, Type::PrimitiveType { type_length: 16, .. })
+            matches!(
+                primitive,
+                Type::PrimitiveType {
+                    type_length: 16,
+                    ..
+                }
+            )
         }
         (PhysicalType::FIXED_LEN_BYTE_ARRAY, Some(LogicalType::Decimal(d)), _) => {
             let valid_len = matches!(
