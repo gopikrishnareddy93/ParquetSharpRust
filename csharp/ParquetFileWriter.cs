@@ -230,6 +230,97 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
+    internal void WriteVariant(ulong generation, ReadOnlySpan<VariantValue> values)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
+            var firstColumnIndex = _columnIndex + 1;
+            if ((uint)firstColumnIndex >= (uint)_columns.Length)
+                throw new InvalidOperationException("All columns have already been requested.");
+            _ = FindVariantGroupStartingAt(firstColumnIndex);
+            var packed = VariantValue.PackBatch(values);
+            WriteVariantCore(generation, firstColumnIndex, packed, values.Length);
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal void WriteVariant(ulong generation, ReadOnlySpan<VariantValue?> values)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
+            var firstColumnIndex = _columnIndex + 1;
+            if ((uint)firstColumnIndex >= (uint)_columns.Length)
+                throw new InvalidOperationException("All columns have already been requested.");
+            var (_, allowNulls) = FindVariantGroupStartingAt(firstColumnIndex);
+            var packed = VariantValue.PackBatch(values, allowNulls);
+            WriteVariantCore(generation, firstColumnIndex, packed, values.Length);
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    private (GroupNode Group, bool AllowNulls) FindVariantGroupStartingAt(int firstColumnIndex)
+    {
+        GroupNode? variantGroup = null;
+        for (Node? node = _schema.Column(firstColumnIndex).SchemaNode; node != null; node = node.Parent)
+        {
+            if (node is GroupNode group && group.LogicalType is VariantLogicalType)
+            {
+                variantGroup = group;
+                break;
+            }
+        }
+        if (variantGroup == null)
+            throw new InvalidOperationException($"Column {firstColumnIndex} is not the start of a Variant group.");
+        if (firstColumnIndex > 0)
+        {
+            for (Node? prev = _schema.Column(firstColumnIndex - 1).SchemaNode; prev != null; prev = prev.Parent)
+            {
+                if (ReferenceEquals(prev, variantGroup))
+                    throw new InvalidOperationException($"Column {firstColumnIndex} is inside Variant group '{variantGroup.Name}', not at its first column.");
+            }
+        }
+        var allowNulls = false;
+        for (Node? ancestor = variantGroup; ancestor?.Parent != null; ancestor = ancestor.Parent)
+        {
+            if (ancestor.Repetition == Repetition.Optional)
+            {
+                allowNulls = true;
+                break;
+            }
+        }
+        return (variantGroup, allowNulls);
+    }
+
+    private void WriteVariantCore(ulong generation, int firstColumnIndex, byte[] packed, int rowCount)
+    {
+        fixed (byte* packedPtr = packed)
+        {
+            uint columnsWritten = 0;
+            sbyte* error = null;
+            var status = Methods.psr_writer_write_variant(
+                Pointer, generation, packedPtr, (nuint)packed.Length, &columnsWritten, &error);
+            Check(status, error, "Write variant");
+            var count = checked((int)columnsWritten);
+            for (var i = 0; i < count; ++i)
+            {
+                _columnRows[firstColumnIndex + i] = checked(_columnRows[firstColumnIndex + i] + rowCount);
+            }
+            _columnIndex = firstColumnIndex + count - 1;
+        }
+    }
+
     internal long CloseColumn(ulong generation, int index)
     {
         Enter();

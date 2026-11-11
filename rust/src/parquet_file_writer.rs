@@ -599,6 +599,49 @@ impl ParquetFileWriter {
         Ok(())
     }
 
+    pub(crate) fn write_variant(&mut self, generation: u64, bytes: &[u8]) -> Result<u32> {
+        self.check_generation(generation)?;
+        let first_column_index = self.chunks.len() + usize::from(self.active.is_some());
+        if first_column_index >= self.schema_descriptor.num_columns() {
+            return Err(Error::State(
+                "all columns have already been requested".into(),
+            ));
+        }
+        let location = crate::variant::find_variant_group(&self.schema, first_column_index)?;
+        let (num_rows, scratch_reader) = crate::variant::encode_variant_columns_to_scratch(
+            &location,
+            Arc::clone(&self.column_properties),
+            bytes,
+        )?;
+
+        if let Some(reader) = scratch_reader {
+            use parquet::file::reader::FileReader;
+            let row_group = reader.get_row_group(0)?;
+            for local_idx in 0..location.column_count {
+                let col_idx = self.next_column(generation)?;
+                let descriptor = self.schema_descriptor.column(col_idx as usize);
+                let col_reader = row_group.get_column_reader(local_idx)?;
+                self.active
+                    .as_mut()
+                    .ok_or_else(|| Error::State("no active column".into()))?
+                    .write_from_reader(
+                        col_reader,
+                        num_rows as u64,
+                        descriptor.max_def_level() > 0,
+                        descriptor.max_rep_level() > 0,
+                    )?;
+                self.close_column(generation, col_idx)?;
+            }
+        } else {
+            for _ in 0..location.column_count {
+                let col_idx = self.next_column(generation)?;
+                self.close_column(generation, col_idx)?;
+            }
+        }
+
+        Ok(location.column_count as u32)
+    }
+
     fn check_batch(&self, generation: u64, index: u32, count: usize, levels: &[i16]) -> Result<()> {
         self.check_generation(generation)?;
         if index as usize != self.column_index || self.active.is_none() {

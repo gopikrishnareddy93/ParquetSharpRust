@@ -8,7 +8,7 @@ ParquetSharpRust is an independently developed library with [ParquetSharp](https
 
 - Typed column reads and writes, including nullable values, decimals, timestamps, UUIDs, strings, and binary data.
 - Schema, file metadata, row-group metadata, and column statistics inspection.
-- Explicit nested LIST/MAP schemas, flat row-object mapping, and tuple APIs.
+- Explicit nested LIST/MAP schemas, non-shredded and shredded Variant columns, flat row-object mapping, and tuple APIs.
 - A flat [Apache Arrow record-batch/table bridge](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Arrow/README.md).
 - AES-GCM encryption with explicit keys or caller-supplied KMS clients.
 - Uncompressed, Snappy, Gzip, and Zstd output.

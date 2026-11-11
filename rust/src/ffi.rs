@@ -890,6 +890,165 @@ fn validate_column_key(key: &[u8]) -> Result<()> {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_writer_write_variant(
+    handle: *mut c_void,
+    generation: u64,
+    bytes: *const u8,
+    byte_count: usize,
+    columns_written: *mut u32,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if columns_written.is_null() {
+                return Err(Error::Argument(
+                    "columns-written output pointer is null".into(),
+                ));
+            }
+            *columns_written = 0;
+            let bytes = slice(bytes, byte_count)?;
+            *columns_written =
+                with_writer(handle, |writer| writer.write_variant(generation, bytes))?;
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_variant(
+    data: *const u8,
+    data_length: usize,
+    row_group_index: u32,
+    first_column_index: u32,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        psr_reader_variant_with_decryption(
+            data,
+            data_length,
+            row_group_index,
+            first_column_index,
+            std::ptr::null(),
+            result,
+            result_length,
+            error,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_variant_with_decryption(
+    data: *const u8,
+    data_length: usize,
+    row_group_index: u32,
+    first_column_index: u32,
+    decryption_options: *const PsrDecryptionOptions,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if result.is_null() || result_length.is_null() {
+                return Err(Error::Argument(
+                    "reader result pointers must not be null".into(),
+                ));
+            }
+            *result = std::ptr::null_mut();
+            *result_length = 0;
+            let data = slice(data, data_length)?;
+            let decryption = decryption_properties(decryption_options)?;
+            let bytes = crate::variant::read_variant(
+                data,
+                row_group_index as usize,
+                first_column_index as usize,
+                decryption,
+            )?;
+            let boxed = bytes.into_boxed_slice();
+            *result_length = boxed.len();
+            *result = Box::into_raw(boxed).cast::<u8>();
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_variant_from_json(
+    json: *const u8,
+    json_length: usize,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if result.is_null() || result_length.is_null() {
+                return Err(Error::Argument(
+                    "variant result pointers must not be null".into(),
+                ));
+            }
+            *result = std::ptr::null_mut();
+            *result_length = 0;
+            let json = slice(json, json_length)?;
+            let bytes = crate::variant::variant_from_json(json)?;
+            let boxed = bytes.into_boxed_slice();
+            *result_length = boxed.len();
+            *result = Box::into_raw(boxed).cast::<u8>();
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_variant_to_json(
+    metadata: *const u8,
+    metadata_length: usize,
+    value: *const u8,
+    value_length: usize,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if result.is_null() || result_length.is_null() {
+                return Err(Error::Argument(
+                    "variant result pointers must not be null".into(),
+                ));
+            }
+            *result = std::ptr::null_mut();
+            *result_length = 0;
+            let metadata = slice(metadata, metadata_length)?;
+            let value = slice(value, value_length)?;
+            let bytes = crate::variant::variant_to_json(metadata, value)?;
+            let boxed = bytes.into_boxed_slice();
+            *result_length = boxed.len();
+            *result = Box::into_raw(boxed).cast::<u8>();
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_variant_validate(
+    metadata: *const u8,
+    metadata_length: usize,
+    value: *const u8,
+    value_length: usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            let metadata = slice(metadata, metadata_length)?;
+            let value = slice(value, value_length)?;
+            crate::variant::variant_validate(metadata, value)
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn psr_reader_buffer_free(data: *mut u8, data_length: usize) {
     if !data.is_null() {
         let slice = std::ptr::slice_from_raw_parts_mut(data, data_length);

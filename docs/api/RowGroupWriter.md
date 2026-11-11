@@ -15,6 +15,8 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowGroupWriter` | `ParquetSharp.ColumnWriter Column(int i)` | ✓ | ✓ |
 | `RowGroupWriter` | `void Dispose()` | ✓ | ✓ |
 | `RowGroupWriter` | `ParquetSharp.ColumnWriter NextColumn()` | ✓ | ✓ |
+| `RowGroupWriter` | `void WriteVariant(ReadOnlySpan<ParquetSharp.VariantValue> values)` | ✗ | ✓ |
+| `RowGroupWriter` | `void WriteVariant(ReadOnlySpan<ParquetSharp.VariantValue?> values)` | ✗ | ✓ |
 | `RowGroupWriter` | `property bool Buffered { get; }` | ✓ | ✓ |
 | `RowGroupWriter` | `property int CurrentColumn { get; }` | ✓ | ✓ |
 | `RowGroupWriter` | `property int NumColumns { get; }` | ✓ | ✓ |

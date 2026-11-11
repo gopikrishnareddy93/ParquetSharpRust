@@ -31,4 +31,5 @@ Framework base: `object` (framework-inherited members excluded).
 | `LogicalType` | `static ParquetSharp.LogicalType Timestamp(bool isAdjustedToUtc, ParquetSharp.TimeUnit timeUnit, bool forceSetConvertedType)` | ✓ | ✓ |
 | `LogicalType` | `string ToString()` | ✓ | ✓ |
 | `LogicalType` | `static ParquetSharp.LogicalType Uuid()` | ✓ | ✓ |
+| `LogicalType` | `static ParquetSharp.LogicalType Variant(sbyte specificationVersion)` | ✗ | ✓ |
 | `LogicalType` | `property ParquetSharp.LogicalTypeEnum Type { get; }` | ✓ | ✓ |

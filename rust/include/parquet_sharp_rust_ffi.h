@@ -292,6 +292,50 @@ int32_t psr_reader_column_json_with_decryption(const uint8_t *data,
                                                size_t *result_length,
                                                char **error);
 
+int32_t psr_writer_write_variant(void *handle,
+                                 uint64_t generation,
+                                 const uint8_t *bytes,
+                                 size_t byte_count,
+                                 uint32_t *columns_written,
+                                 char **error);
+
+int32_t psr_reader_variant(const uint8_t *data,
+                           size_t data_length,
+                           uint32_t row_group_index,
+                           uint32_t first_column_index,
+                           uint8_t **result,
+                           size_t *result_length,
+                           char **error);
+
+int32_t psr_reader_variant_with_decryption(const uint8_t *data,
+                                           size_t data_length,
+                                           uint32_t row_group_index,
+                                           uint32_t first_column_index,
+                                           const struct PsrDecryptionOptions *decryption_options,
+                                           uint8_t **result,
+                                           size_t *result_length,
+                                           char **error);
+
+int32_t psr_variant_from_json(const uint8_t *json,
+                              size_t json_length,
+                              uint8_t **result,
+                              size_t *result_length,
+                              char **error);
+
+int32_t psr_variant_to_json(const uint8_t *metadata,
+                            size_t metadata_length,
+                            const uint8_t *value,
+                            size_t value_length,
+                            uint8_t **result,
+                            size_t *result_length,
+                            char **error);
+
+int32_t psr_variant_validate(const uint8_t *metadata,
+                             size_t metadata_length,
+                             const uint8_t *value,
+                             size_t value_length,
+                             char **error);
+
 void psr_reader_buffer_free(uint8_t *data, size_t data_length);
 
 #ifdef __cplusplus

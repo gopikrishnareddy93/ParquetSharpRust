@@ -25,6 +25,7 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         ListLogicalType => LogicalTypeEnum.List,
         MapLogicalType => LogicalTypeEnum.Map,
         NullLogicalType => LogicalTypeEnum.Nil,
+        VariantLogicalType => LogicalTypeEnum.Variant,
         _ => throw new InvalidOperationException("Unsupported logical type.")
     };
 
@@ -37,6 +38,7 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
             (TimestampLogicalType left, TimestampLogicalType right) => left.IsAdjustedToUtc == right.IsAdjustedToUtc && left.TimeUnit == right.TimeUnit,
             (TimeLogicalType left, TimeLogicalType right) => left.IsAdjustedToUtc == right.IsAdjustedToUtc && left.TimeUnit == right.TimeUnit,
             (IntLogicalType left, IntLogicalType right) => left.BitWidth == right.BitWidth && left.IsSigned == right.IsSigned,
+            (VariantLogicalType left, VariantLogicalType right) => left.SpecificationVersion == right.SpecificationVersion,
             _ => true
         };
     }
@@ -47,6 +49,7 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         IntLogicalType integer => FormattableString.Invariant($"Int(bitWidth={integer.BitWidth}, isSigned={Boolean(integer.IsSigned)})"),
         TimeLogicalType time => $"Time(isAdjustedToUTC={Boolean(time.IsAdjustedToUtc)}, timeUnit={UnitName(time.TimeUnit)})",
         TimestampLogicalType timestamp => $"Timestamp(isAdjustedToUTC={Boolean(timestamp.IsAdjustedToUtc)}, timeUnit={UnitName(timestamp.TimeUnit)}, is_from_converted_type={Boolean(timestamp.IsFromConvertedType)}, force_set_converted_type={Boolean(timestamp.ForceSetConvertedType)})",
+        VariantLogicalType variant => FormattableString.Invariant($"Variant({variant.SpecificationVersion})"),
         UuidLogicalType => "UUID",
         JsonLogicalType => "JSON",
         BsonLogicalType => "BSON",
@@ -84,6 +87,8 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
     public static LogicalType List() => new ListLogicalType();
     public static LogicalType Map() => new MapLogicalType();
     public static LogicalType Null() => new NullLogicalType();
+    public static LogicalType Variant(sbyte specificationVersion = VariantLogicalType.DefaultSpecificationVersion) =>
+        new VariantLogicalType(specificationVersion);
     public void Dispose() { }
 }
 
@@ -156,4 +161,18 @@ public sealed class IntLogicalType : LogicalType
     }
     public int BitWidth { get; }
     public bool IsSigned { get; }
+}
+
+public sealed class VariantLogicalType : LogicalType
+{
+    public const sbyte DefaultSpecificationVersion = 1;
+
+    internal VariantLogicalType(sbyte specificationVersion = DefaultSpecificationVersion)
+    {
+        if (specificationVersion <= 0)
+            throw new ParquetException("Specification version must be positive");
+        SpecificationVersion = specificationVersion;
+    }
+
+    public sbyte SpecificationVersion { get; }
 }

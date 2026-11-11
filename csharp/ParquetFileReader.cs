@@ -83,7 +83,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
         ThrowIfDisposed();
         var groups = _metadata.RootElement.GetProperty("rowGroups");
         if ((uint)i >= (uint)groups.GetArrayLength()) throw new ArgumentOutOfRangeException(nameof(i));
-        return new RowGroupReader(groups[i], FileMetaData.Schema, i, ReadColumn);
+        return new RowGroupReader(groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant);
     }
 
     public void Close() => Dispose();
@@ -167,6 +167,36 @@ public sealed unsafe class ParquetFileReader : IDisposable
                 var json = new byte[(int)resultLength];
                 System.Runtime.InteropServices.Marshal.Copy((IntPtr)result, json, 0, json.Length);
                 return JsonDocument.Parse(json);
+            }
+            finally
+            {
+                Methods.psr_reader_buffer_free(result, resultLength);
+            }
+        }
+    }
+
+    private VariantValue?[] ReadVariant(int rowGroupIndex, int firstColumnIndex)
+    {
+        ThrowIfDisposed();
+        var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        using var decryptionScope = new EncryptionInterop(_decryptionProperties);
+        fixed (byte* dataPointer = data)
+        {
+            var decryptionOptions = decryptionScope.Decryption;
+            var optionsPointer = _decryptionProperties == null ? null : &decryptionOptions;
+            byte* result = null;
+            nuint resultLength = 0;
+            sbyte* error = null;
+            var status = Methods.psr_reader_variant_with_decryption(
+                dataPointer, (nuint)data.Length, (uint)rowGroupIndex, (uint)firstColumnIndex,
+                optionsPointer, &result, &resultLength, &error);
+            try
+            {
+                decryptionScope.Check(status, error, "Read Parquet Variant");
+                if (result == null) throw new ParquetException("Native reader returned no Variant data.");
+                if (resultLength > int.MaxValue) throw new ParquetException("Parquet Variant snapshot exceeds the managed size limit.");
+                var span = new ReadOnlySpan<byte>(result, (int)resultLength);
+                return VariantValue.UnpackBatch(span);
             }
             finally
             {

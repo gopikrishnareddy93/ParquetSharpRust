@@ -1054,3 +1054,344 @@ fn successful_close_removes_staged_column_files() {
     writer.apply(ParquetFileWriter::close).unwrap();
     assert!(!first.exists() && !second.exists());
 }
+
+#[test]
+fn variant_json_and_validation_roundtrip() {
+    let encoded =
+        crate::variant::variant_from_json(br#"{"name":"Alice","score":42,"tags":["a","b"]}"#)
+            .unwrap();
+    let meta_len = u32::from_le_bytes(encoded[0..4].try_into().unwrap()) as usize;
+    let meta = &encoded[4..4 + meta_len];
+    let val_len =
+        u32::from_le_bytes(encoded[4 + meta_len..8 + meta_len].try_into().unwrap()) as usize;
+    let val = &encoded[8 + meta_len..8 + meta_len + val_len];
+
+    crate::variant::variant_validate(meta, val).unwrap();
+    let json = crate::variant::variant_to_json(meta, val).unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(parsed["name"], "Alice");
+    assert_eq!(parsed["score"], 42);
+    assert_eq!(parsed["tags"], serde_json::json!(["a", "b"]));
+
+    assert!(crate::variant::variant_validate(&[], &[0xFF]).is_err());
+}
+
+#[test]
+fn variant_schema_validation_accepts_non_shredded_and_shredded_and_rejects_invalid() {
+    let byte_array_col = |name: &str, nullable: bool| ColumnDefinition {
+        name: name.into(),
+        nullable,
+        field_id: -1,
+        data_type: crate::schema::PsrType {
+            physical: 5,
+            length: -1,
+            ..Default::default()
+        },
+    };
+    let int64_col = |name: &str, nullable: bool| ColumnDefinition {
+        name: name.into(),
+        nullable,
+        field_id: -1,
+        data_type: crate::schema::PsrType {
+            physical: 2,
+            length: -1,
+            logical: 1,
+            bit_width: 64,
+            signed: 1,
+            ..Default::default()
+        },
+    };
+
+    let cols2 = vec![
+        byte_array_col("metadata", false),
+        byte_array_col("value", false),
+    ];
+    let non_shredded = br#"{
+        "name": "schema",
+        "repetition": 0,
+        "fieldId": -1,
+        "children": [{
+            "name": "v",
+            "repetition": 1,
+            "fieldId": -1,
+            "logicalType": "variant",
+            "specificationVersion": 1,
+            "children": [
+                { "name": "metadata", "repetition": 0, "fieldId": -1, "columnIndex": 0 },
+                { "name": "value", "repetition": 0, "fieldId": -1, "columnIndex": 1 }
+            ]
+        }]
+    }"#;
+    assert!(crate::schema::writer_schema(&cols2, Some(non_shredded)).is_ok());
+
+    let cols4 = vec![
+        byte_array_col("metadata", false),
+        byte_array_col("value", true),
+        byte_array_col("value", true),
+        int64_col("typed_value", true),
+        byte_array_col("value", true),
+    ];
+    let shredded_object_and_untyped = br#"{
+        "name": "schema",
+        "repetition": 0,
+        "fieldId": -1,
+        "children": [{
+            "name": "v",
+            "repetition": 1,
+            "fieldId": -1,
+            "logicalType": "variant",
+            "specificationVersion": 1,
+            "children": [
+                { "name": "metadata", "repetition": 0, "fieldId": -1, "columnIndex": 0 },
+                { "name": "value", "repetition": 1, "fieldId": -1, "columnIndex": 1 },
+                {
+                    "name": "typed_value",
+                    "repetition": 1,
+                    "fieldId": -1,
+                    "children": [
+                        {
+                            "name": "a",
+                            "repetition": 0,
+                            "fieldId": -1,
+                            "children": [
+                                { "name": "value", "repetition": 1, "fieldId": -1, "columnIndex": 2 },
+                                { "name": "typed_value", "repetition": 1, "fieldId": -1, "columnIndex": 3 }
+                            ]
+                        },
+                        {
+                            "name": "untyped_b",
+                            "repetition": 0,
+                            "fieldId": -1,
+                            "children": [
+                                { "name": "value", "repetition": 1, "fieldId": -1, "columnIndex": 4 }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }]
+    }"#;
+    assert!(crate::schema::writer_schema(&cols4, Some(shredded_object_and_untyped)).is_ok());
+
+    let invalid_version = br#"{
+        "name": "schema",
+        "repetition": 0,
+        "fieldId": -1,
+        "children": [{
+            "name": "v",
+            "repetition": 1,
+            "fieldId": -1,
+            "logicalType": "variant",
+            "specificationVersion": 0,
+            "children": [
+                { "name": "metadata", "repetition": 0, "fieldId": -1, "columnIndex": 0 },
+                { "name": "value", "repetition": 0, "fieldId": -1, "columnIndex": 1 }
+            ]
+        }]
+    }"#;
+    assert!(crate::schema::writer_schema(&cols2, Some(invalid_version)).is_err());
+
+    let cols3 = vec![
+        byte_array_col("metadata", false),
+        byte_array_col("value", false),
+        int64_col("typed_value", true),
+    ];
+    let invalid_both_required = br#"{
+        "name": "schema",
+        "repetition": 0,
+        "fieldId": -1,
+        "children": [{
+            "name": "v",
+            "repetition": 1,
+            "fieldId": -1,
+            "logicalType": "variant",
+            "specificationVersion": 1,
+            "children": [
+                { "name": "metadata", "repetition": 0, "fieldId": -1, "columnIndex": 0 },
+                { "name": "value", "repetition": 0, "fieldId": -1, "columnIndex": 1 },
+                { "name": "typed_value", "repetition": 1, "fieldId": -1, "columnIndex": 2 }
+            ]
+        }]
+    }"#;
+    assert!(crate::schema::writer_schema(&cols3, Some(invalid_both_required)).is_err());
+}
+
+#[test]
+fn write_and_read_non_shredded_and_shredded_variant_columns() {
+    use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
+
+    let byte_array_col = |name: &str, nullable: bool| ColumnDefinition {
+        name: name.into(),
+        nullable,
+        field_id: -1,
+        data_type: crate::schema::PsrType {
+            physical: 5,
+            length: -1,
+            ..Default::default()
+        },
+    };
+    let int64_col = |name: &str, nullable: bool| ColumnDefinition {
+        name: name.into(),
+        nullable,
+        field_id: -1,
+        data_type: crate::schema::PsrType {
+            physical: 2,
+            length: -1,
+            logical: 1,
+            bit_width: 64,
+            signed: 1,
+            ..Default::default()
+        },
+    };
+
+    let columns = vec![
+        byte_array_col("metadata", false),
+        byte_array_col("value", false),
+        byte_array_col("metadata", false),
+        byte_array_col("value", true),
+        byte_array_col("value", true),
+        int64_col("typed_value", true),
+        byte_array_col("value", true),
+    ];
+    let schema_json = br#"{
+        "name": "schema",
+        "repetition": 0,
+        "fieldId": -1,
+        "children": [
+            {
+                "name": "plain_v",
+                "repetition": 1,
+                "fieldId": -1,
+                "logicalType": "variant",
+                "specificationVersion": 1,
+                "children": [
+                    { "name": "metadata", "repetition": 0, "fieldId": -1, "columnIndex": 0 },
+                    { "name": "value", "repetition": 0, "fieldId": -1, "columnIndex": 1 }
+                ]
+            },
+            {
+                "name": "shredded_v",
+                "repetition": 1,
+                "fieldId": -1,
+                "logicalType": "variant",
+                "specificationVersion": 1,
+                "children": [
+                    { "name": "metadata", "repetition": 0, "fieldId": -1, "columnIndex": 2 },
+                    { "name": "value", "repetition": 1, "fieldId": -1, "columnIndex": 3 },
+                    {
+                        "name": "typed_value",
+                        "repetition": 1,
+                        "fieldId": -1,
+                        "children": [
+                            {
+                                "name": "a",
+                                "repetition": 0,
+                                "fieldId": -1,
+                                "children": [
+                                    { "name": "value", "repetition": 1, "fieldId": -1, "columnIndex": 4 },
+                                    { "name": "typed_value", "repetition": 1, "fieldId": -1, "columnIndex": 5 }
+                                ]
+                            },
+                            {
+                                "name": "b",
+                                "repetition": 0,
+                                "fieldId": -1,
+                                "children": [
+                                    { "name": "value", "repetition": 1, "fieldId": -1, "columnIndex": 6 }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }"#;
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        columns,
+        PsrOptions::default(),
+        "ParquetSharpRust".into(),
+        vec![],
+        WriterAdvancedOptions {
+            schema_json: Some(schema_json.to_vec()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let v1_encoded =
+        crate::variant::variant_from_json(br#"{"a": 100, "b": true, "c": "extra"}"#).unwrap();
+    let v2_encoded =
+        crate::variant::variant_from_json(br#"{"a": "not_an_int", "b": 123}"#).unwrap();
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&3u32.to_le_bytes());
+    payload.push(1u8);
+    payload.extend_from_slice(&v1_encoded);
+    payload.push(0u8);
+    payload.push(1u8);
+    payload.extend_from_slice(&v2_encoded);
+
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    let count1 = writer.apply(|w| w.write_variant(generation, &payload)).unwrap();
+    assert_eq!(count1, 2);
+
+    let count2 = writer.apply(|w| w.write_variant(generation, &payload)).unwrap();
+    assert_eq!(count2, 5);
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let data = std::fs::read(output.path()).unwrap();
+    let reader_plain = crate::variant::read_variant(&data, 0, 0, None).unwrap();
+    let reader_shredded = crate::variant::read_variant(&data, 0, 2, None).unwrap();
+
+    for r in [reader_plain, reader_shredded] {
+        let count = u32::from_le_bytes(r[0..4].try_into().unwrap());
+        assert_eq!(count, 3);
+        let mut pos = 4usize;
+
+        // Row 0: valid
+        assert_eq!(r[pos], 1);
+        pos += 1;
+        let m0_len = u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        let r0_m = &r[pos..pos + m0_len];
+        pos += m0_len;
+        let v0_len = u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        let r0_v = &r[pos..pos + v0_len];
+        pos += v0_len;
+        let j0: serde_json::Value =
+            serde_json::from_slice(&crate::variant::variant_to_json(r0_m, r0_v).unwrap()).unwrap();
+        assert_eq!(j0, serde_json::json!({"a": 100, "b": true, "c": "extra"}));
+
+        // Row 1: null
+        assert_eq!(r[pos], 0);
+        pos += 1;
+
+        // Row 2: valid
+        assert_eq!(r[pos], 1);
+        pos += 1;
+        let m2_len = u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        let r2_m = &r[pos..pos + m2_len];
+        pos += m2_len;
+        let v2_len = u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4;
+        let r2_v = &r[pos..pos + v2_len];
+        let j2: serde_json::Value =
+            serde_json::from_slice(&crate::variant::variant_to_json(r2_m, r2_v).unwrap()).unwrap();
+        assert_eq!(j2, serde_json::json!({"a": "not_an_int", "b": 123}));
+    }
+}
+
