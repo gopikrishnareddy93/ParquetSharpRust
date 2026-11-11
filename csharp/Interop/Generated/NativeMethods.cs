@@ -258,6 +258,14 @@ namespace ParquetSharpRust.Interop.Generated
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("int32_t")]
+        public static extern int psr_writer_open_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_writer_row_group_metrics(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint8_t")] byte buffered, [NativeTypeName("uint64_t *")] ulong* bytes_written, [NativeTypeName("uint64_t *")] ulong* compressed_bytes, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
         public static extern int psr_writer_close_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("uint64_t *")] ulong* bytes_written, [NativeTypeName("char **")] sbyte** error);
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

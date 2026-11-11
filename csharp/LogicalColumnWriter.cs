@@ -103,7 +103,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                     var count = Math.Min(values.Length, BufferLength);
                     buffer.Clear();
                     var physicalCount = 0;
-                    if (typeof(TElement) == typeof(DateTime))
+                    if (typeof(TElement) == typeof(DateTime) && descriptor.Logical != 7)
                     {
                         var destination = buffer.Append(checked(count * 8));
                         var ticksPerUnit = descriptor.Unit == TimeUnit.Millis ? TimeSpan.TicksPerMillisecond : 10;

@@ -83,7 +83,8 @@ public sealed unsafe class ParquetFileReader : IDisposable
         ThrowIfDisposed();
         var groups = _metadata.RootElement.GetProperty("rowGroups");
         if ((uint)i >= (uint)groups.GetArrayLength()) throw new ArgumentOutOfRangeException(nameof(i));
-        return new RowGroupReader(groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant);
+        return new RowGroupReader(
+            groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant, _logicalTypeFactory, _logicalReadConverterFactory);
     }
 
     public void Close() => Dispose();
@@ -105,34 +106,19 @@ public sealed unsafe class ParquetFileReader : IDisposable
         _decryptionProperties = decryptionProperties?.DeepClone();
         try
         {
-            using var decryptionScope = new EncryptionInterop(_decryptionProperties);
-            fixed (byte* dataPointer = data)
-            {
-                var decryptionOptions = decryptionScope.Decryption;
-                var optionsPointer = _decryptionProperties == null ? null : &decryptionOptions;
-                byte* result = null;
-                nuint resultLength = 0;
-                sbyte* error = null;
-                var status = Methods.psr_reader_metadata_json_with_decryption(
-                    dataPointer, (nuint)data.Length, optionsPointer, &result, &resultLength, &error);
-                try
-                {
-                    decryptionScope.Check(status, error, "Read Parquet metadata");
-                    if (result == null) throw new ParquetException("Native reader returned no metadata.");
-                    if (resultLength > int.MaxValue) throw new ParquetException("Parquet metadata snapshot exceeds the managed size limit.");
-                    var json = new byte[(int)resultLength];
-                    System.Runtime.InteropServices.Marshal.Copy((IntPtr)result, json, 0, json.Length);
-                    _metadata = JsonDocument.Parse(json);
-                    var metadataSize = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(data.Length - 8, 4));
-                    if (metadataSize < 0 || metadataSize > data.Length - 8)
-                        throw new ParquetException("Parquet footer length is invalid.");
-                    _metadataSize = metadataSize;
-                }
-                finally
-                {
-                    Methods.psr_reader_buffer_free(result, resultLength);
-                }
-            }
+            var json = InvokeNativeReader(
+                data,
+                "Read Parquet metadata",
+                "metadata",
+                static (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
+                    byte** result, nuint* resultLength, sbyte** error) =>
+                    Methods.psr_reader_metadata_json_with_decryption(
+                        dataPointer, dataLength, optionsPointer, result, resultLength, error));
+            _metadata = JsonDocument.Parse(json);
+            var metadataSize = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(data.Length - 8, 4));
+            if (metadataSize < 0 || metadataSize > data.Length - 8)
+                throw new ParquetException("Parquet footer length is invalid.");
+            _metadataSize = metadataSize;
         }
         catch
         {
@@ -148,37 +134,48 @@ public sealed unsafe class ParquetFileReader : IDisposable
     {
         ThrowIfDisposed();
         var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
-        using var decryptionScope = new EncryptionInterop(_decryptionProperties);
-        fixed (byte* dataPointer = data)
-        {
-            var decryptionOptions = decryptionScope.Decryption;
-            var optionsPointer = _decryptionProperties == null ? null : &decryptionOptions;
-            byte* result = null;
-            nuint resultLength = 0;
-            sbyte* error = null;
-            var status = Methods.psr_reader_column_json_with_decryption(
-                dataPointer, (nuint)data.Length, (uint)rowGroupIndex, (uint)columnIndex,
-                optionsPointer, &result, &resultLength, &error);
-            try
-            {
-                decryptionScope.Check(status, error, "Read Parquet column");
-                if (result == null) throw new ParquetException("Native reader returned no column data.");
-                if (resultLength > int.MaxValue) throw new ParquetException("Parquet column snapshot exceeds the managed size limit.");
-                var json = new byte[(int)resultLength];
-                System.Runtime.InteropServices.Marshal.Copy((IntPtr)result, json, 0, json.Length);
-                return JsonDocument.Parse(json);
-            }
-            finally
-            {
-                Methods.psr_reader_buffer_free(result, resultLength);
-            }
-        }
+        var json = InvokeNativeReader(
+            data,
+            "Read Parquet column",
+            "column",
+            (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
+                byte** result, nuint* resultLength, sbyte** error) =>
+                Methods.psr_reader_column_json_with_decryption(
+                    dataPointer, dataLength, (uint)rowGroupIndex, (uint)columnIndex,
+                    optionsPointer, result, resultLength, error));
+        return JsonDocument.Parse(json);
     }
 
     private VariantValue?[] ReadVariant(int rowGroupIndex, int firstColumnIndex)
     {
         ThrowIfDisposed();
         var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        var bytes = InvokeNativeReader(
+            data,
+            "Read Parquet Variant",
+            "Variant",
+            (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
+                byte** result, nuint* resultLength, sbyte** error) =>
+                Methods.psr_reader_variant_with_decryption(
+                    dataPointer, dataLength, (uint)rowGroupIndex, (uint)firstColumnIndex,
+                    optionsPointer, result, resultLength, error));
+        return VariantValue.UnpackBatch(bytes);
+    }
+
+    private delegate int NativeBufferReader(
+        byte* dataPointer,
+        nuint dataLength,
+        PsrDecryptionOptions* optionsPointer,
+        byte** result,
+        nuint* resultLength,
+        sbyte** error);
+
+    private byte[] InvokeNativeReader(
+        byte[] data,
+        string operationName,
+        string payloadName,
+        NativeBufferReader call)
+    {
         using var decryptionScope = new EncryptionInterop(_decryptionProperties);
         fixed (byte* dataPointer = data)
         {
@@ -187,16 +184,15 @@ public sealed unsafe class ParquetFileReader : IDisposable
             byte* result = null;
             nuint resultLength = 0;
             sbyte* error = null;
-            var status = Methods.psr_reader_variant_with_decryption(
-                dataPointer, (nuint)data.Length, (uint)rowGroupIndex, (uint)firstColumnIndex,
-                optionsPointer, &result, &resultLength, &error);
+            var status = call(dataPointer, (nuint)data.Length, optionsPointer, &result, &resultLength, &error);
             try
             {
-                decryptionScope.Check(status, error, "Read Parquet Variant");
-                if (result == null) throw new ParquetException("Native reader returned no Variant data.");
-                if (resultLength > int.MaxValue) throw new ParquetException("Parquet Variant snapshot exceeds the managed size limit.");
-                var span = new ReadOnlySpan<byte>(result, (int)resultLength);
-                return VariantValue.UnpackBatch(span);
+                decryptionScope.Check(status, error, operationName);
+                if (result == null) throw new ParquetException($"Native reader returned no {payloadName} data.");
+                if (resultLength > int.MaxValue) throw new ParquetException($"Parquet {payloadName} snapshot exceeds the managed size limit.");
+                var buffer = new byte[(int)resultLength];
+                System.Runtime.InteropServices.Marshal.Copy((IntPtr)result, buffer, 0, buffer.Length);
+                return buffer;
             }
             finally
             {

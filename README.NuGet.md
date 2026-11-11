@@ -1,17 +1,19 @@
 # ParquetSharpRust
 
-ParquetSharpRust is a .NET library for reading and writing Apache [Parquet](https://parquet.apache.org/) files, backed by the Rust [`parquet` crate](https://crates.io/crates/parquet).
+**ParquetSharpRust** brings the official Apache Arrow Rust [`parquet`](https://crates.io/crates/parquet) and [`parquet-variant`](https://crates.io/crates/parquet-variant) crates to .NET behind a familiar, [ParquetSharp](https://github.com/G-Research/ParquetSharp)-compatible API surface.
 
-ParquetSharpRust is an independently developed library with [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs. It is not an official ParquetSharp backend. Migration requires reviewing the documented API differences.
+It is built for .NET developers who appreciate ParquetSharp's clean separation of physical and logical column readers/writers and want access to the Rust Parquet ecosystem—including shredded and unshredded `Variant`, `Float16`, page indexes, modular encryption, `Apache.Arrow` interop, and explicit nested `LIST`/`MAP` schemas—without requiring a C++ toolchain.
+
+ParquetSharpRust is an independent project that stands on the shoulders of G-Research's [ParquetSharp](https://github.com/G-Research/ParquetSharp) API design and the Apache Arrow Rust community; it is not an official ParquetSharp backend. Both ParquetSharp and [Parquet.Net](https://github.com/aloneguid/parquet-dotnet) are mature, battle-tested libraries, and ParquetSharp remains faster today in several workloads (such as multi-MB bulk binary/string reads and reading with page indexes). If you are migrating existing code or evaluating trade-offs, please review the [documented differences from ParquetSharp](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md#major-differences-from-parquetsharp).
 
 ## Features
 
-- Typed column reads and writes, including nullable values, decimals, timestamps, UUIDs, strings, and binary data.
-- Schema, file metadata, row-group metadata, and column statistics inspection.
-- Explicit nested LIST/MAP schemas, non-shredded and shredded Variant columns, flat row-object mapping, and tuple APIs.
-- A flat [Apache Arrow record-batch/table bridge](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Arrow/README.md).
-- AES-GCM encryption with explicit keys or caller-supplied KMS clients.
-- Uncompressed, Snappy, Gzip, and Zstd output.
+- Typed physical and logical column reads and writes, including nullable values, `Half` (`Float16`), decimals, timestamps (`DateTime`, `DateTimeNanos`), dates (`Date`, `DateOnly`, `DateTime`), times (`TimeSpan`, `TimeSpanNanos`, `TimeOnly`), intervals, UUIDs, strings (`UTF8`, `JSON`, `ENUM`, `BSON`), and binary data.
+- Schema, file metadata, row-group metadata, column-chunk and crypto metadata, and typed column statistics (`Statistics<TValue>`) inspection, plus global and per-column page-index writing.
+- Explicit nested `LIST`/`MAP` schemas, unshredded and shredded Parquet `Variant` columns (`LogicalType.Variant()` and `VariantValue`), flat row-object mapping, and tuple APIs.
+- In-memory and stream I/O adapters (`BufferOutputStream`, `BufferReader`, `ResizableBuffer`, `RandomAccessFile`, `OutputStream`) and a full-featured [Apache Arrow record-batch/table bridge](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Arrow/README.md) supporting scalar, temporal, decimal, dictionary, large/view binary, and nested (`List`, `LargeList`, `FixedSizeList`, `Struct`, `Map`) columns.
+- Parquet modular encryption (AES-GCM V1 with 128-bit or 256-bit keys) using explicit keys or caller-supplied KMS clients.
+- Uncompressed, Snappy, Gzip, and Zstd compression codecs bundled out of the box.
 
 Coverage varies by API. See the [API reference](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/main/docs/api) and [compatibility notes](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md#major-differences-from-parquetsharp) before choosing an API for your application.
 
@@ -23,13 +25,13 @@ Run this command in your .NET project directory:
 dotnet add package PackageTest.a74c9e2b
 ```
 
-The package ID is `PackageTest.a74c9e2b`, but C# code uses `using ParquetSharpRust;`.
+The pre-release package ID is `PackageTest.a74c9e2b`, while the assembly and root namespace are `ParquetSharpRust` (`using ParquetSharpRust;`).
 
 ## Supported platforms
 
-Managed assets target **.NET 8, .NET 10, and .NET 11**. Native libraries are included for **Windows x64** and **glibc-based Linux x64**. Support for additional platforms and architectures is planned for future releases; see [planned support](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md#planned-support).
+Managed assets target **.NET 8, .NET 10, and .NET 11**. Pre-release packages currently include native libraries for **Windows x64 (`win-x64`)** and **glibc-based Linux x64 (`linux-x64`)**. Support for additional platforms and architectures (including ARM64, macOS, and Linux musl) is planned for future releases; see [planned support](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md#planned-support).
 
-The native libraries and compression codecs are bundled with the package. You do not need Rust, Cargo, or a C++ toolchain to use it. Your application needs a supported .NET runtime, or a self-contained deployment that includes it.
+The native libraries and compression codecs are self-contained inside the NuGet package—you do not need Rust, Cargo, or a C++ toolchain installed to consume it. Your application only needs a supported .NET runtime (or a self-contained deployment).
 
 ## Quickstart
 

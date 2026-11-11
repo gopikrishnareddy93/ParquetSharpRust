@@ -34,11 +34,11 @@ public sealed class WriterPropertiesBuilder : IDisposable
     public WriterPropertiesBuilder Encoding(Encoding encoding) { DefaultEncoding = ValidateEncoding(encoding); return this; }
     public WriterPropertiesBuilder Encoding(string path, Encoding encoding) { Options(path).Encoding = ValidateEncoding(encoding); return this; }
     public WriterPropertiesBuilder Encoding(ColumnPath path, Encoding encoding) => Encoding(Key(path), encoding);
-    public WriterPropertiesBuilder DataPageVersion(ParquetDataPageVersion version)
+    public WriterPropertiesBuilder DataPageVersion(ParquetDataPageVersion dataPageVersion)
     {
-        if (version != ParquetDataPageVersion.V2)
+        if (dataPageVersion != ParquetDataPageVersion.V2)
             throw new NotSupportedException("Only Data Page V2 is supported.");
-        PageVersion = version;
+        PageVersion = dataPageVersion;
         return this;
     }
     public WriterPropertiesBuilder Version(ParquetVersion version)

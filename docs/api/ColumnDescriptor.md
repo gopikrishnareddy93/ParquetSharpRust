@@ -1,6 +1,6 @@
 # ColumnDescriptor
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -29,4 +29,4 @@ Framework base: `object` (framework-inherited members excluded).
 | `ColumnDescriptor` | `property int TypePrecision { get; }` | ✓ | ✓ |
 | `ColumnDescriptor` | `property int TypeScale { get; }` | ✓ | ✓ |
 
-Visitor/type dispatch supports required-group nested scalar leaves. With `useNesting: true`, the element type includes one `Nested<T>` wrapper per ancestor group (excluding the schema root). Optional ancestor groups and repeated/list/map values throw `NotSupportedException` rather than returning a misleading scalar type.
+`GetSystemTypes` and `Apply` support required and optional nested groups (`Nested<T>`), repeated leaves and `LIST` containers (`T[]`), and `Interval` (`byte[]`). With `useNesting: true`, the logical element type wraps each required or optional ancestor group (excluding the schema root) in `Nested<T>` and maps repeated leaves and canonical `LIST` containers to `T[]`. `MAP` key and value leaves are read and written individually at the leaf level rather than as a combined `KeyValuePair` element type.

@@ -26,6 +26,14 @@ internal static class LogicalWrite<T>
             BinaryPrimitives.WriteInt64LittleEndian(buffer.Append(8), Unsafe.As<T, long>(ref value));
         else if (typeof(T) == typeof(ulong))
             BinaryPrimitives.WriteUInt64LittleEndian(buffer.Append(8), Unsafe.As<T, ulong>(ref value));
+        else if (typeof(T) == typeof(Int96))
+        {
+            var v = Unsafe.As<T, Int96>(ref value);
+            var destination = buffer.Append(12);
+            BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(0, 4), v.A);
+            BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(4, 4), v.B);
+            BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(8, 4), v.C);
+        }
         else if (typeof(T) == typeof(float))
             BinaryPrimitives.WriteSingleLittleEndian(buffer.Append(4), Unsafe.As<T, float>(ref value));
         else if (typeof(T) == typeof(double))
@@ -69,9 +77,16 @@ internal static class LogicalWrite<T>
             }
             DecimalConverter.Write(destination, Unsafe.As<T, decimal>(ref value), descriptor);
         }
+        else if (typeof(T) == typeof(Date))
+            BinaryPrimitives.WriteInt32LittleEndian(buffer.Append(4), Unsafe.As<T, Date>(ref value).Days);
         else if (typeof(T) == typeof(DateTime))
-            BinaryPrimitives.WriteInt64LittleEndian(buffer.Append(8),
-                (Unsafe.As<T, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / (descriptor.Unit == TimeUnit.Millis ? TimeSpan.TicksPerMillisecond : 10));
+        {
+            if (descriptor.Logical == 7)
+                BinaryPrimitives.WriteInt32LittleEndian(buffer.Append(4), new Date(Unsafe.As<T, DateTime>(ref value)).Days);
+            else
+                BinaryPrimitives.WriteInt64LittleEndian(buffer.Append(8),
+                    (Unsafe.As<T, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / (descriptor.Unit == TimeUnit.Millis ? TimeSpan.TicksPerMillisecond : 10));
+        }
         else if (typeof(T) == typeof(TimeSpan))
             Time(buffer, Unsafe.As<T, TimeSpan>(ref value).Ticks, descriptor);
         else if (typeof(T) == typeof(DateTimeNanos))
@@ -91,11 +106,13 @@ internal static class LogicalWrite<T>
         else if (typeof(T) == typeof(uint?)) return Optional<uint>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(long?)) return Optional<long>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(ulong?)) return Optional<ulong>(buffer, ref value, descriptor);
+        else if (typeof(T) == typeof(Int96?)) return Optional<Int96>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(float?)) return Optional<float>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(double?)) return Optional<double>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(Half?)) return Optional<Half>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(Guid?)) return Optional<Guid>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(decimal?)) return Optional<decimal>(buffer, ref value, descriptor);
+        else if (typeof(T) == typeof(Date?)) return Optional<Date>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(DateTime?)) return Optional<DateTime>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(TimeSpan?)) return Optional<TimeSpan>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(DateTimeNanos?)) return Optional<DateTimeNanos>(buffer, ref value, descriptor);

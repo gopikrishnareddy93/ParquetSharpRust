@@ -1,6 +1,6 @@
 # PhysicalType
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -20,3 +20,5 @@ Framework base: `Enum` (framework-inherited members excluded).
 | `PhysicalType` | `const ParquetSharp.PhysicalType Int64 = 2` | ✓ | ✓ |
 | `PhysicalType` | `const ParquetSharp.PhysicalType Int96 = 3` | ✓ | ✓ |
 | `PhysicalType` | `const ParquetSharp.PhysicalType Undefined = 8` | ✓ | ✓ |
+
+All physical types (`Boolean`, `Int32`, `Int64`, `Int96`, `Float`, `Double`, `ByteArray`, and `FixedLenByteArray`) are supported for column reading and writing.

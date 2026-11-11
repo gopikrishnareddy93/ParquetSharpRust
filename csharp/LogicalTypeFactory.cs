@@ -110,7 +110,7 @@ public sealed class LogicalTypeFactory
         if (descriptor.Logical == 7) return DateAsDateOnly ? typeof(DateOnly) : typeof(DateTime);
         if (descriptor.Logical == 6) return descriptor.Unit == TimeUnit.Nanos ? typeof(TimeSpanNanos)
             : TimeAsTimeOnly ? typeof(TimeOnly) : typeof(TimeSpan);
-        if (descriptor.Logical == 2) return typeof(string);
+        if (descriptor.Logical is 2 or 8 or 9) return typeof(string);
         if (descriptor.Logical == 3) return typeof(decimal);
         if (descriptor.Logical == 4) return typeof(Guid);
         if (descriptor.Logical == 5) return descriptor.Unit == TimeUnit.Nanos ? typeof(DateTimeNanos) : typeof(DateTime);
@@ -136,12 +136,14 @@ public sealed class LogicalTypeFactory
             [typeof(uint)] = (LogicalType.Int(32, false), required, PhysicalType.Int32),
             [typeof(long)] = (LogicalType.Int(64, true), required, PhysicalType.Int64),
             [typeof(ulong)] = (LogicalType.Int(64, false), required, PhysicalType.Int64),
+            [typeof(Int96)] = (LogicalType.None(), required, PhysicalType.Int96),
             [typeof(float)] = (LogicalType.None(), required, PhysicalType.Float),
             [typeof(double)] = (LogicalType.None(), required, PhysicalType.Double),
             [typeof(Half)] = (LogicalType.Float16(), required, PhysicalType.FixedLenByteArray),
             [typeof(string)] = (LogicalType.String(), optional, PhysicalType.ByteArray),
             [typeof(byte[])] = (LogicalType.None(), optional, PhysicalType.ByteArray),
             [typeof(Guid)] = (LogicalType.Uuid(), required, PhysicalType.FixedLenByteArray),
+            [typeof(Date)] = (LogicalType.Date(), required, PhysicalType.Int32),
             [typeof(DateTime)] = (LogicalType.Timestamp(true, TimeUnit.Micros), required, PhysicalType.Int64),
             [typeof(DateTimeNanos)] = (LogicalType.Timestamp(true, TimeUnit.Nanos), required, PhysicalType.Int64),
             [typeof(TimeSpan)] = (LogicalType.Time(true, TimeUnit.Micros), required, PhysicalType.Int64),

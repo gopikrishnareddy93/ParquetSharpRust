@@ -1,6 +1,6 @@
 # VariantValue
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -14,10 +14,10 @@ Framework base: `ValueType` (framework-inherited members excluded).
 | `VariantValue` | `VariantValue(byte[] metadata, byte[] value)` | ✗ | ✓ |
 | `VariantValue` | `VariantValue(ReadOnlySpan<byte> metadata, ReadOnlySpan<byte> value)` | ✗ | ✓ |
 | `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateSchemaNode(string name, ParquetSharp.Repetition repetition, int fieldId, sbyte specificationVersion)` | ✗ | ✓ |
-| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateShreddedArrayTypedValueNode(ParquetSharp.Schema.Node elementTypedValue, bool includeElementValueColumn, int fieldId)` | ✗ | ✓ |
-| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateShreddedFieldNode(string fieldName, ParquetSharp.Schema.Node typedValue, bool includeValueColumn, int fieldId)` | ✗ | ✓ |
-| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateShreddedObjectTypedValueNode(IReadOnlyList<ParquetSharp.Schema.GroupNode> fields, int fieldId)` | ✗ | ✓ |
-| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateShreddedSchemaNode(string name, ParquetSharp.Schema.Node typedValue, bool includeValueColumn, ParquetSharp.Repetition repetition, int fieldId, sbyte specificationVersion)` | ✗ | ✓ |
+| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateShreddedSchemaNode(string name, ParquetSharp.Schema.Node typedValue, ParquetSharp.Repetition repetition, int fieldId, sbyte specificationVersion)` | ✗ | ✓ |
+| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateShreddedArraySchemaNode(string name, ParquetSharp.Schema.Node elementTypedValue, ParquetSharp.Repetition repetition, int fieldId, sbyte specificationVersion)` | ✗ | ✓ |
+| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateObjectSchemaNode(string name, System.Collections.Generic.IReadOnlyList<ParquetSharp.Schema.Node> fields, ParquetSharp.Repetition repetition, int fieldId, sbyte specificationVersion, bool includeUnshreddedValue)` | ✗ | ✓ |
+| `VariantValue` | `static ParquetSharp.Schema.GroupNode CreateObjectFieldNode(string name, ParquetSharp.Schema.Node typedValue, bool includeUnshreddedValue, int fieldId)` | ✗ | ✓ |
 | `VariantValue` | `bool Equals(object obj)` | ✗ | ✓ |
 | `VariantValue` | `bool Equals(ParquetSharp.VariantValue other)` | ✗ | ✓ |
 | `VariantValue` | `static ParquetSharp.VariantValue FromJson(string json)` | ✗ | ✓ |

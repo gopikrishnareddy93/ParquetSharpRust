@@ -61,7 +61,7 @@ public sealed class WriterProperties : IDisposable
 
     public readonly struct SortingColumn : IEquatable<SortingColumn>
     {
-        public SortingColumn(int columnIndex, bool isDescending, bool nullsFirst)
+        public SortingColumn(int columnIndex, bool isDescending = false, bool nullsFirst = false)
         {
             if (columnIndex < 0) throw new ArgumentOutOfRangeException(nameof(columnIndex));
             ColumnIndex = columnIndex;

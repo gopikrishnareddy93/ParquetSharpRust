@@ -11,6 +11,7 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
             PhysicalType.Boolean => typeof(bool),
             PhysicalType.Int32 => typeof(int),
             PhysicalType.Int64 => typeof(long),
+            PhysicalType.Int96 => typeof(Int96),
             PhysicalType.Float => typeof(float),
             PhysicalType.Double => typeof(double),
             PhysicalType.ByteArray or PhysicalType.FixedLenByteArray => typeof(byte[]),

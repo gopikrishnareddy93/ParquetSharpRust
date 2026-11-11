@@ -16,13 +16,13 @@ namespace ParquetSharpRust;
 public sealed unsafe class ParquetFileWriter : IDisposable
 {
     public ParquetFileWriter(
-        OutputStream outputStream, Column[] columns, Compression compression,
+        OutputStream outputStream, Column[] columns, Compression compression = Compression.Snappy,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(GetOutputStream(outputStream), columns, null, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
 
     public ParquetFileWriter(
         OutputStream outputStream, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
-        Compression compression, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        Compression compression = Compression.Snappy, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(GetOutputStream(outputStream), columns, logicalTypeFactory, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
 
     public ParquetFileWriter(
@@ -195,6 +195,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             Check(status, error, "Append row group");
             _generation = generation;
             _columnIndex = -1;
+            _bufferedRowGroup = buffered;
             Array.Clear(_columnRows, 0, _columnRows.Length);
             _rowGroupOpen = true;
             return new RowGroupWriter(this, generation, buffered, _columns.Length);
@@ -221,7 +222,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             var status = Methods.psr_writer_next_column(Pointer, generation, &index, &error);
             Check(status, error, "Next column");
             _columnIndex = checked((int)index);
-            return new ColumnWriter(this, generation, _columnIndex, _columns[_columnIndex],
+            return ColumnWriter.Create(this, generation, _columnIndex, _columns[_columnIndex],
                 _schema.Column(_columnIndex), LogicalTypeFactory, LogicalWriteConverterFactory);
         }
         finally
@@ -230,19 +231,20 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    internal void WriteVariant(ulong generation, ReadOnlySpan<VariantValue> values)
+    internal ColumnWriter OpenColumn(ulong generation, int index)
     {
         Enter();
         try
         {
             CheckGeneration(generation);
             if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
-            var firstColumnIndex = _columnIndex + 1;
-            if ((uint)firstColumnIndex >= (uint)_columns.Length)
-                throw new InvalidOperationException("All columns have already been requested.");
-            _ = FindVariantGroupStartingAt(firstColumnIndex);
-            var packed = VariantValue.PackBatch(values);
-            WriteVariantCore(generation, firstColumnIndex, packed, values.Length);
+            if ((uint)index >= (uint)_columns.Length) throw new ArgumentOutOfRangeException(nameof(index));
+            sbyte* error = null;
+            var status = Methods.psr_writer_open_column(Pointer, generation, (uint)index, &error);
+            Check(status, error, "Open column");
+            _columnIndex = index;
+            return ColumnWriter.Create(this, generation, index, _columns[index],
+                _schema.Column(index), LogicalTypeFactory, LogicalWriteConverterFactory);
         }
         finally
         {
@@ -250,7 +252,13 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    internal void WriteVariant(ulong generation, ReadOnlySpan<VariantValue?> values)
+    internal void WriteVariant(ulong generation, ReadOnlySpan<VariantValue> values) =>
+        WriteVariant(generation, values, static (span, _) => VariantValue.PackBatch(span));
+
+    internal void WriteVariant(ulong generation, ReadOnlySpan<VariantValue?> values) =>
+        WriteVariant(generation, values, VariantValue.PackBatch);
+
+    private void WriteVariant<T>(ulong generation, ReadOnlySpan<T> values, VariantBatchPacker<T> packBatch)
     {
         Enter();
         try
@@ -261,7 +269,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             if ((uint)firstColumnIndex >= (uint)_columns.Length)
                 throw new InvalidOperationException("All columns have already been requested.");
             var (_, allowNulls) = FindVariantGroupStartingAt(firstColumnIndex);
-            var packed = VariantValue.PackBatch(values, allowNulls);
+            var packed = packBatch(values, allowNulls);
             WriteVariantCore(generation, firstColumnIndex, packed, values.Length);
         }
         finally
@@ -269,6 +277,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             Exit();
         }
     }
+
+    private delegate byte[] VariantBatchPacker<T>(ReadOnlySpan<T> values, bool allowNulls);
 
     private (GroupNode Group, bool AllowNulls) FindVariantGroupStartingAt(int firstColumnIndex)
     {
@@ -399,6 +409,18 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         try
         {
             CheckGeneration(generation);
+            if (_bufferedRowGroup)
+            {
+                var bufferedRows = _columnRows[0];
+                for (var index = 1; index < _columns.Length; ++index)
+                {
+                    if (_columnRows[index] != bufferedRows)
+                    {
+                        throw new InvalidOperationException("Column row counts do not match.");
+                    }
+                }
+                return bufferedRows;
+            }
             if (_columnIndex < 0) return 0;
             var rows = _columnRows[_columnIndex];
             for (var index = 0; index < _columnIndex; ++index)
@@ -422,7 +444,27 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         try
         {
             CheckGeneration(generation);
-            return false;
+            return _bufferedRowGroup;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal (long TotalBytesWritten, long TotalCompressedBytes) GetRowGroupMetrics(ulong generation, bool buffered)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            ulong bytesWritten = 0;
+            ulong compressedBytes = 0;
+            sbyte* error = null;
+            var status = Methods.psr_writer_row_group_metrics(
+                Pointer, generation, buffered ? (byte)1 : (byte)0, &bytesWritten, &compressedBytes, &error);
+            Check(status, error, "Row group metrics");
+            return (checked((long)bytesWritten), checked((long)compressedBytes));
         }
         finally
         {
@@ -437,10 +479,11 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         {
             CheckGeneration(generation);
             if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
-            if (index != _columnIndex)
+            if (!_bufferedRowGroup && index != _columnIndex)
             {
                 throw new InvalidOperationException("The column writer is stale.");
             }
+            _columnIndex = index;
         }
         catch
         {
@@ -653,6 +696,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     private int _columnIndex = -1;
     private int _busy;
     private bool _rowGroupOpen;
+    private bool _bufferedRowGroup;
     private bool _closed;
     private bool _faulted;
     private bool _disposed;

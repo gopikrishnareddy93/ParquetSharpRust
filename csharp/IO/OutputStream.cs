@@ -16,7 +16,7 @@ public class OutputStream : IDisposable
     public Stream Stream { get; }
     public bool LeaveOpen { get; }
 
-    public void Dispose()
+    public virtual void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0 && !LeaveOpen) Stream.Dispose();
     }

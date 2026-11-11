@@ -220,11 +220,31 @@ public sealed class TestArrow
     }
 
     [Fact]
-    public void PropertiesAreSnapshotsAndRejectUnsupportedExecutionModes()
+    public void PropertiesAreSnapshotsAndConfigureAllSupportedOptions()
     {
-        using var builder = new ArrowWriterPropertiesBuilder().CoerceTimestamps(ArrowTimeUnit.Millisecond).AllowTruncatedTimestamps().StoreSchema();
+        using var defaultProps = ArrowWriterProperties.GetDefault();
+        Assert.False(defaultProps.CoerceTimestampsEnabled);
+        Assert.Equal(ArrowTimeUnit.Second, defaultProps.CoerceTimestampsUnit);
+        Assert.Equal(ArrowWriterProperties.WriterEngineVersion.V2, defaultProps.EngineVersion);
+        Assert.True(defaultProps.CompliantNestedTypes);
+        Assert.False(defaultProps.StoreSchema);
+        Assert.False(defaultProps.TruncatedTimestampsAllowed);
+        Assert.False(defaultProps.UseThreads);
+
+        using var builder = new ArrowWriterPropertiesBuilder()
+            .CoerceTimestamps(ArrowTimeUnit.Millisecond)
+            .AllowTruncatedTimestamps()
+            .StoreSchema()
+            .UseThreads(true)
+            .EngineVersion(ArrowWriterProperties.WriterEngineVersion.V1);
         using var first = builder.Build();
-        using var second = builder.DisallowTruncatedTimestamps().DisableCompliantNestedTypes().Build();
+        using var second = builder
+            .CoerceTimestamps(ArrowTimeUnit.Nanosecond)
+            .DisallowTruncatedTimestamps()
+            .DisableCompliantNestedTypes()
+            .UseThreads(false)
+            .EngineVersion(ArrowWriterProperties.WriterEngineVersion.V2)
+            .Build();
         Assert.True(first.TruncatedTimestampsAllowed);
         Assert.False(second.TruncatedTimestampsAllowed);
         Assert.True(first.CompliantNestedTypes);
@@ -232,25 +252,41 @@ public sealed class TestArrow
         Assert.True(first.StoreSchema);
         Assert.True(first.CoerceTimestampsEnabled);
         Assert.Equal(ArrowTimeUnit.Millisecond, first.CoerceTimestampsUnit);
-        Assert.False(first.UseThreads);
-        Assert.Equal(ArrowWriterProperties.WriterEngineVersion.V2, first.EngineVersion);
-        Assert.Throws<NotSupportedException>(() => builder.UseThreads(true));
-        Assert.Throws<NotSupportedException>(() => builder.CoerceTimestamps(ArrowTimeUnit.Nanosecond));
-        Assert.Throws<NotSupportedException>(() => builder.EngineVersion(ArrowWriterProperties.WriterEngineVersion.V1));
+        Assert.Equal(ArrowTimeUnit.Nanosecond, second.CoerceTimestampsUnit);
+        Assert.True(first.UseThreads);
+        Assert.False(second.UseThreads);
+        Assert.Equal(ArrowWriterProperties.WriterEngineVersion.V1, first.EngineVersion);
+        Assert.Equal(ArrowWriterProperties.WriterEngineVersion.V2, second.EngineVersion);
         builder.Dispose();
         Assert.Throws<ObjectDisposedException>(() => builder.Build());
+
         using var read = ArrowReaderProperties.GetDefault();
         Assert.Equal(65536, read.BatchSize);
         Assert.False(read.GetReadDictionary(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => read.BatchSize = 0);
         Assert.Throws<ArgumentOutOfRangeException>(() => read.BatchSize = (long)int.MaxValue + 1);
-        Assert.Throws<NotSupportedException>(() => read.SetReadDictionary(0, true));
-        Assert.Throws<NotSupportedException>(() => read.UseThreads = true);
-        Assert.Throws<NotSupportedException>(() => read.PreBuffer = true);
-        Assert.Throws<NotSupportedException>(() => read.ArrowExtensionEnabled = true);
-        Assert.Throws<NotSupportedException>(() => read.BinaryType = ArrowTypeId.LargeBinary);
-        Assert.Throws<NotSupportedException>(() => read.ListType = ArrowTypeId.LargeList);
-        Assert.Throws<NotSupportedException>(() => read.CacheOptions = new CacheOptions(1, 2, false, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => read.GetReadDictionary(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => read.SetReadDictionary(-1, true));
+        read.SetReadDictionary(2, true);
+        Assert.True(read.GetReadDictionary(2));
+        Assert.False(read.GetReadDictionary(0));
+        read.UseThreads = true;
+        Assert.True(read.UseThreads);
+        read.PreBuffer = true;
+        Assert.True(read.PreBuffer);
+        read.ArrowExtensionEnabled = true;
+        Assert.True(read.ArrowExtensionEnabled);
+        read.BinaryType = ArrowTypeId.LargeBinary;
+        Assert.Equal(ArrowTypeId.LargeBinary, read.BinaryType);
+        read.ListType = ArrowTypeId.LargeList;
+        Assert.Equal(ArrowTypeId.LargeList, read.ListType);
+        read.CoerceInt96TimestampUnit = ArrowTimeUnit.Millisecond;
+        Assert.Equal(ArrowTimeUnit.Millisecond, read.CoerceInt96TimestampUnit);
+        var cache = new CacheOptions(1024, 4096, false, 60);
+        read.CacheOptions = cache;
+        Assert.Equal(cache, read.CacheOptions);
+        Assert.Throws<NotSupportedException>(() => read.BinaryType = ArrowTypeId.Int32);
+        Assert.Throws<NotSupportedException>(() => read.ListType = ArrowTypeId.Struct);
         read.Dispose();
         Assert.Throws<ObjectDisposedException>(() => read.BatchSize);
     }
@@ -304,44 +340,328 @@ public sealed class TestArrow
     }
 
     [Fact]
-    public void RejectsNestedFilesAndExtensionFieldsExplicitly()
+    public async Task NestedFilesAndExtensionFieldsRoundTripAndExposeSchemaManifestHierarchy()
     {
         var listType = new ListType(Int32Type.Default);
-        var schema = new ArrowSchema(new[] { new Field("list", listType, true) }, null);
-        using var values = new Int32Array.Builder().Append(1).Append(2).Build();
-        using var offsets = new Int32Array.Builder().Append(0).Append(2).Build();
-        using var list = new ListArray(listType, 1, offsets.ValueBuffer, values, ArrowBuffer.Empty);
-        using var batch = new RecordBatch(schema, new[] { list }, 1);
-        using var output = new MemoryStream();
-        using (var reference = new ParquetSharp.Arrow.FileWriter(output, schema, leaveOpen: true))
+        var extMetadata = new Dictionary<string, string>
         {
-            reference.WriteRecordBatch(batch);
-            reference.Close();
-        }
-        Assert.Throws<NotSupportedException>(() => new ArrowReader(new MemoryStream(output.ToArray())));
-        var extensionSchema = new ArrowSchema(new[]
+            ["ARROW:extension:name"] = "custom.ext",
+            ["ARROW:extension:metadata"] = "{\"v\":1}"
+        };
+        var schema = new ArrowSchema(new[]
         {
-            new Field("extension", Int32Type.Default, true, new Dictionary<string, string> { ["ARROW:extension:name"] = "unsupported" })
+            new Field("list", listType, true),
+            new Field("extension", Int32Type.Default, true, extMetadata)
         }, null);
-        using var empty = new MemoryStream();
-        Assert.Throws<NotSupportedException>(() => new ArrowWriter(empty, extensionSchema));
-        Assert.Equal(0, empty.Length);
+        using var values = new Int32Array.Builder().Append(1).Append(2).Append(3).Build();
+        using var offsets = new Int32Array.Builder().Append(0).Append(2).Append(2).Append(3).Build();
+        var validity = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Build();
+        using var list = new ListArray(listType, 3, offsets.ValueBuffer, values, validity, 1);
+        using var extCol = new Int32Array.Builder().Append(10).AppendNull().Append(30).Build();
+        using var batch = new RecordBatch(schema, new IArrowArray[] { list, extCol }, 3);
+        using var writeProps = new ArrowWriterPropertiesBuilder().StoreSchema().Build();
+        using var output = new MemoryStream();
+        using (var writer = new ArrowWriter(output, schema, arrowProperties: writeProps, leaveOpen: true))
+        {
+            writer.WriteRecordBatch(batch);
+            writer.Close();
+        }
+
+        using var readProps = new ArrowReaderProperties { ArrowExtensionEnabled = true };
+        using var reader = new ArrowReader(new MemoryStream(output.ToArray()), arrowProperties: readProps);
+        var manifest = reader.SchemaManifest;
+        Assert.Equal(2, manifest.SchemaFields.Count);
+        Assert.Equal(-1, manifest.SchemaFields[0].ColumnIndex);
+        Assert.Single(manifest.SchemaFields[0].Children);
+        Assert.Equal(0, manifest.SchemaFields[0].Children[0].ColumnIndex);
+        Assert.Same(manifest.SchemaFields[0], manifest.GetParent(manifest.SchemaFields[0].Children[0]));
+        Assert.Null(manifest.GetParent(manifest.SchemaFields[0]));
+        Assert.Same(manifest.SchemaFields[0].Children[0], manifest.GetColumnField(0));
+        Assert.Same(manifest.SchemaFields[1], manifest.GetColumnField(1));
+        Assert.Equal("custom.ext", reader.Schema.GetFieldByIndex(1).Metadata["ARROW:extension:name"]);
+
+        using var batches = reader.GetRecordBatchReader();
+        using var read = await batches.ReadNextRecordBatchAsync();
+        var readList = Assert.IsType<ListArray>(read.Column(0));
+        Assert.False(readList.IsNull(0));
+        Assert.True(readList.IsNull(1));
+        Assert.False(readList.IsNull(2));
+        Assert.Equal(new int?[] { 1, 2 }, ((Int32Array)readList.GetSlicedValues(0)).ToArray());
+        Assert.Equal(new int?[] { 3 }, ((Int32Array)readList.GetSlicedValues(2)).ToArray());
+        Assert.Equal(new int?[] { 10, null, 30 }, ((Int32Array)read.Column(1)).ToArray());
     }
 
     [Fact]
-    public void RejectsExternalNanosecondTimestampsInsteadOfInterpretingThemAsMicroseconds()
+    public async Task ReadsAndWritesNanosecondTimestampsWithoutPrecisionLoss()
     {
         var type = new TimestampType(ArrowTimeUnit.Nanosecond, "UTC");
-        var schema = new ArrowSchema(new[] { new Field("timestamp", type, false) }, null);
-        using var batch = new RecordBatch(schema,
-            new[] { new TimestampArray.Builder(type).Append(DateTimeOffset.UnixEpoch.AddTicks(10)).Build() }, 1);
+        var schema = new ArrowSchema(new[] { new Field("timestamp", type, true) }, null);
+        using var values = new Int64Array.Builder().Append(1_000_000_123L).AppendNull().Append(-999_999_876L).Build();
+        var array = new TimestampArray(type, values.ValueBuffer, values.NullBitmapBuffer, values.Length, values.NullCount, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { array }, 3);
         using var output = new MemoryStream();
-        using (var reference = new ParquetSharp.Arrow.FileWriter(output, schema, leaveOpen: true))
+        using (var writer = new ArrowWriter(output, schema, leaveOpen: true))
         {
-            reference.WriteRecordBatch(batch);
-            reference.Close();
+            writer.WriteRecordBatch(batch);
+            writer.Close();
         }
-        Assert.Throws<NotSupportedException>(() => new ArrowReader(new MemoryStream(output.ToArray())));
+        using var reader = new ArrowReader(new MemoryStream(output.ToArray()));
+        var readType = Assert.IsType<TimestampType>(reader.Schema.GetFieldByIndex(0).DataType);
+        Assert.Equal(ArrowTimeUnit.Nanosecond, readType.Unit);
+        using var batches = reader.GetRecordBatchReader();
+        using var read = await batches.ReadNextRecordBatchAsync();
+        var readTs = Assert.IsType<TimestampArray>(read.Column(0));
+        Assert.Equal(new long?[] { 1_000_000_123L, null, -999_999_876L }, ((IEnumerable<long?>)readTs).ToArray());
+    }
+
+    [Fact]
+    public async Task NestedTypesStructMapLargeListFixedSizeListAndDictionaryRoundTrip()
+    {
+        var structFieldA = new Field("a", Int32Type.Default, true);
+        var structFieldB = new Field("b", StringType.Default, true);
+        var structType = new StructType(new[] { structFieldA, structFieldB });
+        var largeListType = new LargeListType(new Field("item", Int64Type.Default, true));
+        var fixedListType = new FixedSizeListType(new Field("item", Int32Type.Default, true), 2);
+        var mapEntriesField = new Field("entries", new StructType(new[]
+        {
+            new Field("key", StringType.Default, false),
+            new Field("value", Int32Type.Default, true)
+        }), false);
+        var mapType = new MapType(mapEntriesField, false);
+        var dictType = new DictionaryType(Int32Type.Default, StringType.Default, false);
+
+        var schema = new ArrowSchema(new[]
+        {
+            new Field("s", structType, true),
+            new Field("ll", largeListType, true),
+            new Field("fsl", fixedListType, true),
+            new Field("m", mapType, true),
+            new Field("d", dictType, true)
+        }, null);
+
+        var sChildA = new Int32Array.Builder().Append(10).Append(0).AppendNull().Build();
+        var sChildB = new StringArray.Builder().Append("x").Append("").Append("z").Build();
+        var sValid = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Build();
+        var sArr = new StructArray(structType, 3, new IArrowArray[] { sChildA, sChildB }, sValid, 1);
+
+        var llVals = new Int64Array.Builder().Append(100L).AppendNull().Append(200L).Build();
+        var llOffsets = new Int64Array.Builder().Append(0L).Append(2L).Append(2L).Append(3L).Build();
+        var llValid = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Build();
+        var llArr = new LargeListArray(largeListType, 3, llOffsets.ValueBuffer, llVals, llValid, 1);
+
+        var fslVals = new Int32Array.Builder().Append(1).Append(2).Append(0).Append(0).Append(5).AppendNull().Build();
+        var fslValid = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Build();
+        var fslArr = new FixedSizeListArray(fixedListType, 3, fslVals, fslValid, 1);
+
+        var mapKeys = new StringArray.Builder().Append("k1").Append("k2").Append("k3").Build();
+        var mapVals = new Int32Array.Builder().Append(11).AppendNull().Append(33).Build();
+        var mapKv = new StructArray(mapEntriesField.DataType, 3, new IArrowArray[] { mapKeys, mapVals }, ArrowBuffer.Empty, 0);
+        var mapOffsets = new Int32Array.Builder().Append(0).Append(2).Append(2).Append(3).Build();
+        var mapValid = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Build();
+        var mapArr = new MapArray(mapType, 3, mapOffsets.ValueBuffer, mapKv, mapValid, 1);
+
+        var dictValues = new StringArray.Builder().Append("alpha").Append("beta").Build();
+        var dictIndices = new Int32Array.Builder().Append(0).AppendNull().Append(1).Build();
+        var dictArr = new DictionaryArray(dictType, dictIndices, dictValues);
+
+        using var batch = new RecordBatch(schema, new IArrowArray[] { sArr, llArr, fslArr, mapArr, dictArr }, 3);
+        using var writeProps = new ArrowWriterPropertiesBuilder().StoreSchema().Build();
+        using var output = new MemoryStream();
+        using (var writer = new ArrowWriter(output, schema, arrowProperties: writeProps, leaveOpen: true))
+        {
+            writer.WriteRecordBatch(batch);
+            writer.Close();
+        }
+
+        using var reader = new ArrowReader(new MemoryStream(output.ToArray()));
+        using var batches = reader.GetRecordBatchReader();
+        using var read = await batches.ReadNextRecordBatchAsync();
+        Assert.Equal(3, read.Length);
+
+        var rStruct = Assert.IsType<StructArray>(read.Column(0));
+        Assert.False(rStruct.IsNull(0));
+        Assert.True(rStruct.IsNull(1));
+        Assert.False(rStruct.IsNull(2));
+        Assert.Equal(10, ((Int32Array)rStruct.Fields[0]).GetValue(0));
+        Assert.True(((Int32Array)rStruct.Fields[0]).IsNull(2));
+        Assert.Equal("x", ((StringArray)rStruct.Fields[1]).GetString(0));
+        Assert.Equal("z", ((StringArray)rStruct.Fields[1]).GetString(2));
+
+        var rLargeList = Assert.IsType<LargeListArray>(read.Column(1));
+        Assert.False(rLargeList.IsNull(0));
+        Assert.True(rLargeList.IsNull(1));
+        Assert.False(rLargeList.IsNull(2));
+        Assert.Equal(new long?[] { 100L, null }, ((Int64Array)rLargeList.GetSlicedValues(0)).ToArray());
+        Assert.Equal(new long?[] { 200L }, ((Int64Array)rLargeList.GetSlicedValues(2)).ToArray());
+
+        var rFsl = Assert.IsType<FixedSizeListArray>(read.Column(2));
+        Assert.False(rFsl.IsNull(0));
+        Assert.True(rFsl.IsNull(1));
+        Assert.False(rFsl.IsNull(2));
+        Assert.Equal(new int?[] { 1, 2 }, ((Int32Array)rFsl.GetSlicedValues(0)).ToArray());
+        Assert.Equal(new int?[] { 5, null }, ((Int32Array)rFsl.GetSlicedValues(2)).ToArray());
+
+        var rMap = Assert.IsType<MapArray>(read.Column(3));
+        Assert.False(rMap.IsNull(0));
+        Assert.True(rMap.IsNull(1));
+        Assert.False(rMap.IsNull(2));
+        Assert.Equal(0, rMap.ValueOffsets[0]);
+        Assert.Equal(2, rMap.ValueOffsets[1]);
+        Assert.Equal(2, rMap.ValueOffsets[2]);
+        Assert.Equal(3, rMap.ValueOffsets[3]);
+        Assert.Equal(new[] { "k1", "k2", "k3" }, Enumerable.Range(0, 3).Select(i => ((StringArray)rMap.Keys).GetString(i)).ToArray());
+        Assert.Equal(new int?[] { 11, null, 33 }, ((Int32Array)rMap.Values).ToArray());
+
+        var rDict = Assert.IsType<DictionaryArray>(read.Column(4));
+        var rIndices = Assert.IsType<Int32Array>(rDict.Indices);
+        var rValues = Assert.IsType<StringArray>(rDict.Dictionary);
+        Assert.False(rIndices.IsNull(0));
+        Assert.True(rIndices.IsNull(1));
+        Assert.False(rIndices.IsNull(2));
+        Assert.Equal("alpha", rValues.GetString(rIndices.GetValue(0)!.Value));
+        Assert.Equal("beta", rValues.GetString(rIndices.GetValue(2)!.Value));
+    }
+
+    [Fact]
+    public async Task LargeAndViewBinaryTypesAndInt96CoercionWorkWithReaderProperties()
+    {
+        using var stream = new MemoryStream();
+        using var pSchema = new Schema.GroupNode("schema", Repetition.Required, new Schema.Node[]
+        {
+            new Schema.PrimitiveNode("ts96", Repetition.Optional, LogicalType.None(), PhysicalType.Int96),
+            new Schema.PrimitiveNode("str", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray),
+            new Schema.PrimitiveNode("bin", Repetition.Optional, LogicalType.None(), PhysicalType.ByteArray)
+        });
+        using var pProps = new WriterPropertiesBuilder().Build();
+        // Julian day 2440588 = 1970-01-01, plus 1 second (1_000_000_000 ns)
+        var int96Val = new Int96(1_000_000_000, 0, 2440588);
+        using (var pWriter = new ParquetFileWriter(stream, pSchema, pProps, leaveOpen: true))
+        {
+            using var rg = pWriter.AppendRowGroup();
+            ((ColumnWriter<Int96>)rg.NextColumn()).WriteBatch(2, new short[] { 1, 0 }, null, new[] { int96Val });
+            rg.NextColumn().LogicalWriter<string?>().WriteBatch(new[] { "hello", null });
+            rg.NextColumn().LogicalWriter<byte[]?>().WriteBatch(new[] { new byte[] { 1, 2, 3 }, null });
+            pWriter.Close();
+        }
+
+        using var readProps = new ArrowReaderProperties
+        {
+            CoerceInt96TimestampUnit = ArrowTimeUnit.Millisecond,
+            BinaryType = ArrowTypeId.LargeBinary
+        };
+        readProps.SetReadDictionary(1, true);
+        using var reader = new ArrowReader(new MemoryStream(stream.ToArray()), arrowProperties: readProps);
+        Assert.Equal(ArrowTimeUnit.Millisecond, ((TimestampType)reader.Schema.GetFieldByIndex(0).DataType).Unit);
+        Assert.Equal(ArrowTypeId.Dictionary, reader.Schema.GetFieldByIndex(1).DataType.TypeId);
+        Assert.Equal(ArrowTypeId.LargeBinary, reader.Schema.GetFieldByIndex(2).DataType.TypeId);
+
+        using var batches = reader.GetRecordBatchReader();
+        using var read = await batches.ReadNextRecordBatchAsync();
+        var ts = Assert.IsType<TimestampArray>(read.Column(0));
+        Assert.Equal(new long?[] { 1000L, null }, ((IEnumerable<long?>)ts).ToArray());
+        var dict = Assert.IsType<DictionaryArray>(read.Column(1));
+        Assert.Equal("hello", ((LargeStringArray)dict.Dictionary).GetString(((Int32Array)dict.Indices).GetValue(0)!.Value));
+        Assert.True(dict.Indices.IsNull(1));
+        var largeBin = Assert.IsType<LargeBinaryArray>(read.Column(2));
+        Assert.Equal(new byte[] { 1, 2, 3 }, largeBin.GetBytes(0).ToArray());
+        Assert.True(largeBin.IsNull(1));
+    }
+
+    [Fact]
+    public async Task NestedListOfStructsAndViewsInteroperateWithReferenceAndSupportChunkedRowGroups()
+    {
+        var innerStructType = new StructType(new[]
+        {
+            new Field("x", Int32Type.Default, true),
+            new Field("y", StringType.Default, true)
+        });
+        var listOfStructType = new ListType(new Field("my_item", innerStructType, true));
+        var schema = new ArrowSchema(new[]
+        {
+            new Field("items", listOfStructType, true),
+            new Field("sv", StringViewType.Default, true),
+            new Field("bv", BinaryViewType.Default, true),
+            new Field("ts", new TimestampType(ArrowTimeUnit.Microsecond, "UTC"), true)
+        }, null);
+
+        var xVals = new Int32Array.Builder().Append(1).AppendNull().Append(3).Build();
+        var yVals = new StringArray.Builder().Append("a").Append("b").AppendNull().Build();
+        var structArr = new StructArray(innerStructType, 3, new IArrowArray[] { xVals, yVals }, ArrowBuffer.Empty, 0);
+        var listOffsets = new Int32Array.Builder().Append(0).Append(2).Append(2).Append(3).Build();
+        var listValid = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Build();
+        var listArr = new ListArray(listOfStructType, 3, listOffsets.ValueBuffer, structArr, listValid, 1);
+
+        var svArr = new StringViewArray.Builder().Append("short").AppendNull().Append("a much longer string view value").Build();
+        var bvArr = new BinaryViewArray.Builder().Append(new byte[] { 10, 20 }).AppendNull().Append(new byte[] { 30, 40, 50 }).Build();
+        var tsArr = new TimestampArray.Builder(new TimestampType(ArrowTimeUnit.Microsecond, "UTC"))
+            .Append(DateTimeOffset.UnixEpoch.AddMilliseconds(5))
+            .AppendNull()
+            .Append(DateTimeOffset.UnixEpoch.AddMilliseconds(10))
+            .Build();
+
+        using var batch = new RecordBatch(schema, new IArrowArray[] { listArr, svArr, bvArr, tsArr }, 3);
+        using var writeProps = new ArrowWriterPropertiesBuilder()
+            .CoerceTimestamps(ArrowTimeUnit.Nanosecond)
+            .DisableCompliantNestedTypes()
+            .Build();
+        using var output = new MemoryStream();
+        using (var writer = new ArrowWriter(output, schema, arrowProperties: writeProps, leaveOpen: true))
+        {
+            // chunkSize = 1 forces slicing of nested List<Struct>, StringView, BinaryView, and Timestamp across 3 row groups
+            writer.WriteRecordBatch(batch, chunkSize: 1);
+            writer.Close();
+        }
+
+        using var pReader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        Assert.Equal("list", pReader.FileMetaData.Schema.Column(0).Path.ToDotVector()[1]);
+        Assert.Equal("my_item", pReader.FileMetaData.Schema.Column(0).Path.ToDotVector()[2]);
+
+        using var readProps = new ArrowReaderProperties
+        {
+            ListType = ArrowTypeId.LargeList,
+            BinaryType = ArrowTypeId.StringView
+        };
+        using var reader = new ArrowReader(new MemoryStream(output.ToArray()), arrowProperties: readProps);
+        Assert.Equal(ArrowTypeId.LargeList, reader.Schema.GetFieldByIndex(0).DataType.TypeId);
+        Assert.Equal(ArrowTypeId.StringView, reader.Schema.GetFieldByIndex(1).DataType.TypeId);
+        Assert.Equal(ArrowTimeUnit.Nanosecond, ((TimestampType)reader.Schema.GetFieldByIndex(3).DataType).Unit);
+
+        using var batches = reader.GetRecordBatchReader();
+        using var r0 = await batches.ReadNextRecordBatchAsync();
+        using var r1 = await batches.ReadNextRecordBatchAsync();
+        using var r2 = await batches.ReadNextRecordBatchAsync();
+        Assert.Null(await batches.ReadNextRecordBatchAsync());
+
+        var l0 = Assert.IsType<LargeListArray>(r0.Column(0));
+        Assert.False(l0.IsNull(0));
+        var s0 = Assert.IsType<StructArray>(l0.GetSlicedValues(0));
+        Assert.Equal(2, s0.Length);
+        Assert.Equal(new int?[] { 1, null }, ((Int32Array)s0.Fields[0]).ToArray());
+        Assert.Equal("a", ((StringViewArray)s0.Fields[1]).GetString(0));
+        Assert.Equal("b", ((StringViewArray)s0.Fields[1]).GetString(1));
+        Assert.Equal("short", ((StringViewArray)r0.Column(1)).GetString(0));
+        Assert.Equal(5_000_000L, ((TimestampArray)r0.Column(3)).GetValue(0));
+
+        var l1 = Assert.IsType<LargeListArray>(r1.Column(0));
+        Assert.True(l1.IsNull(0));
+        Assert.True(r1.Column(1).IsNull(0));
+        Assert.True(r1.Column(3).IsNull(0));
+
+        var l2 = Assert.IsType<LargeListArray>(r2.Column(0));
+        var s2 = Assert.IsType<StructArray>(l2.GetSlicedValues(0));
+        Assert.Equal(1, s2.Length);
+        Assert.Equal(3, ((Int32Array)s2.Fields[0]).GetValue(0));
+        Assert.True(s2.Fields[1].IsNull(0));
+        Assert.Equal("a much longer string view value", ((StringViewArray)r2.Column(1)).GetString(0));
+        Assert.Equal(10_000_000L, ((TimestampArray)r2.Column(3)).GetValue(0));
+
+        // Verify reference ParquetSharp.Arrow.FileReader can also read the nested List<Struct> file
+        using var refReader = new ParquetSharp.Arrow.FileReader(new MemoryStream(output.ToArray()));
+        using var refBatches = refReader.GetRecordBatchReader();
+        using var ref0 = await refBatches.ReadNextRecordBatchAsync();
+        var refList0 = Assert.IsType<ListArray>(ref0.Column(0));
+        var refStruct0 = Assert.IsType<StructArray>(refList0.GetSlicedValues(0));
+        Assert.Equal(new int?[] { 1, null }, ((Int32Array)refStruct0.Fields[0]).ToArray());
     }
 
     [Fact]
@@ -381,7 +701,7 @@ public sealed class TestArrow
     {
         using var output = new MemoryStream();
         Assert.Throws<NotSupportedException>(() => new ArrowWriter(output,
-            new ArrowSchema(new[] { new Field("list", new ListType(Int32Type.Default), true) }, null), leaveOpen: true));
+            new ArrowSchema(new[] { new Field("duration", DurationType.Millisecond, true) }, null), leaveOpen: true));
         Assert.Throws<NotSupportedException>(() => new ArrowWriter(output,
             new ArrowSchema(new[] { new Field("decimal", new Decimal128Type(38, 2), true) }, null), leaveOpen: true));
         using var writer = new ArrowWriter(output, SimpleSchema(), leaveOpen: true);

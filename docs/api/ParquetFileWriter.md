@@ -1,6 +1,6 @@
 # ParquetFileWriter
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -36,6 +36,6 @@ Framework base: `object` (framework-inherited members excluded).
 | `ParquetFileWriter` | `property ParquetSharp.SchemaDescriptor Schema { get; }` | ✓ | ✓ |
 | `ParquetFileWriter` | `property ParquetSharp.WriterProperties WriterProperties { get; }` | ✓ | ✓ |
 
-Schema-node constructors support required, unannotated groups and required/optional primitive leaves. Columns are written in depth-first leaf order using the existing scalar batch APIs. Optional groups, repeated leaves/groups, LIST/MAP shapes, INT96 and unsupported primitive annotations fail explicitly before output is opened. See the [nested schema contract](../compatibility-contract.md#nested-schema-support).
+`GroupNode` constructors support required and optional groups, `LIST` and `MAP` logical containers, 12-byte `INTERVAL` leaves, `INT96` physical leaves, and unshredded or shredded `VARIANT` groups in addition to required and optional primitive leaves. Sequential row groups (`AppendRowGroup()`) write columns in depth-first leaf order via `NextColumn()`; buffered row groups (`AppendBufferedRowGroup()`) set `RowGroupWriter.Buffered = true` and allow opening and writing columns in any order via `RowGroupWriter.Column(int i)`. See [Major differences from ParquetSharp](../../README.md#major-differences-from-parquetsharp).
 
 `FileMetaData` is null until `Close()` successfully finalizes the file and flushes the managed output. Each subsequent access returns an independent snapshot of the metadata returned by the native writer, including its actual schema, row groups, creator and key/value metadata. This works for paths, write-only nonseekable streams, and encrypted output without reopening or rereading the output. As with the reference writer-created metadata, `Size` is zero (it is not a deserialized footer). Unlike the reference's writer-owned metadata handle, obtained snapshots safely survive writer disposal; querying a disposed or faulted writer throws. Failed finalization never publishes a snapshot.

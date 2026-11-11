@@ -215,6 +215,15 @@ int32_t psr_writer_append_row_group(void *handle, uint64_t *generation, char **e
 
 int32_t psr_writer_next_column(void *handle, uint64_t generation, uint32_t *index, char **error);
 
+int32_t psr_writer_open_column(void *handle, uint64_t generation, uint32_t index, char **error);
+
+int32_t psr_writer_row_group_metrics(void *handle,
+                                     uint64_t generation,
+                                     uint8_t buffered,
+                                     uint64_t *bytes_written,
+                                     uint64_t *compressed_bytes,
+                                     char **error);
+
 int32_t psr_writer_close_column(void *handle,
                                 uint64_t generation,
                                 uint32_t index,

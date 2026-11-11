@@ -15,20 +15,20 @@ public sealed class FileWriter : IDisposable
     public FileWriter(string path, ArrowSchema schema, WriterProperties? properties = null, ArrowWriterProperties? arrowProperties = null)
     {
         Schema = schema ?? throw new ArgumentNullException(nameof(schema));
-        var options = arrowProperties ?? ArrowWriterProperties.GetDefault();
-        _columns = CreateColumns(schema, options);
+        _options = arrowProperties ?? ArrowWriterProperties.GetDefault();
+        _columns = CreateColumns(schema, _options);
         _writer = new ParquetFileWriter(path, CreateSchema(properties),
-            properties ?? new WriterPropertiesBuilder().Build(), Metadata(schema, options));
+            properties ?? new WriterPropertiesBuilder().Build(), Metadata(schema, _options));
     }
 
     public FileWriter(Stream stream, ArrowSchema schema, WriterProperties? properties = null,
         ArrowWriterProperties? arrowProperties = null, bool leaveOpen = false)
     {
         Schema = schema ?? throw new ArgumentNullException(nameof(schema));
-        var options = arrowProperties ?? ArrowWriterProperties.GetDefault();
-        _columns = CreateColumns(schema, options);
+        _options = arrowProperties ?? ArrowWriterProperties.GetDefault();
+        _columns = CreateColumns(schema, _options);
         _writer = new ParquetFileWriter(stream, CreateSchema(properties),
-            properties ?? new WriterPropertiesBuilder().Build(), Metadata(schema, options), leaveOpen);
+            properties ?? new WriterPropertiesBuilder().Build(), Metadata(schema, _options), leaveOpen);
     }
 
     public FileWriter(IO.OutputStream outputStream, ArrowSchema schema, WriterProperties? properties = null,
@@ -39,7 +39,7 @@ public sealed class FileWriter : IDisposable
     public ArrowSchema Schema { get; }
 
     private GroupNode CreateSchema(WriterProperties? properties) => new GroupNode("schema", Repetition.Required,
-        _columns.Select(column => column.CreateSchemaNode(properties?.StoreDecimalAsInteger ?? false)).ToArray(), LogicalType.None());
+        _columns.Select(column => column.CreateSchemaNode(properties?.StoreDecimalAsInteger ?? false, _options)).ToArray(), LogicalType.None());
 
     public void NewRowGroup() => NewRowGroup(long.MaxValue);
     public void NewRowGroup(long chunkSize)
@@ -47,8 +47,9 @@ public sealed class FileWriter : IDisposable
         Check();
         if (chunkSize <= 0) throw new ArgumentOutOfRangeException(nameof(chunkSize));
         FinishGroup();
-        Mutate(() => _group = _writer.AppendRowGroup());
+        Mutate(() => _group = _writer.AppendBufferedRowGroup());
         _chunkSize = chunkSize;
+        _leafIndex = 0;
     }
 
     public void NewBufferedRowGroup()
@@ -73,13 +74,24 @@ public sealed class FileWriter : IDisposable
         if (array.Length > _chunkSize) throw new ArgumentException("Column exceeds the row group's chunk size.", nameof(array));
         if (_columnIndex > 0 && array.Length != _groupRows) throw new ArgumentException("Column row counts must match.", nameof(array));
         var adapter = _columns[_columnIndex];
-        for (var chunk = 0; chunk < array.ArrayCount; ++chunk)
-            adapter.Validate(array.ArrowArray(chunk), 0, array.ArrowArray(chunk).Length);
+        ValidateChunkedArray(adapter, array);
         Mutate(() =>
         {
-            using var column = _group.NextColumn();
-            WriteRange(column, adapter, array, 0, array.Length);
-            column.Close();
+            var writers = new ColumnWriter[adapter.LeafCount];
+            try
+            {
+                for (var k = 0; k < writers.Length; ++k)
+                    writers[k] = _group.Column(_leafIndex + k);
+                WriteRange(writers, adapter, array, 0, array.Length);
+                for (var k = 0; k < writers.Length; ++k)
+                    writers[k].Close();
+            }
+            finally
+            {
+                for (var k = 0; k < writers.Length; ++k)
+                    writers[k]?.Dispose();
+            }
+            _leafIndex += writers.Length;
             _groupRows = array.Length;
             ++_columnIndex;
         });
@@ -95,17 +107,7 @@ public sealed class FileWriter : IDisposable
         {
             var count = (int)Math.Min(chunkSize, recordBatch.Length - offset);
             var start = offset;
-            Mutate(() =>
-            {
-                using var group = _writer.AppendRowGroup();
-                for (var index = 0; index < _columns.Length; ++index)
-                {
-                    using var column = group.NextColumn();
-                    _columns[index].Write(column, recordBatch.Column(index), start, count);
-                    column.Close();
-                }
-                group.Close();
-            });
+            WriteRowGroup((index, writers) => _columns[index].Write(writers, recordBatch.Column(index), start, count));
             offset += count;
         }
     }
@@ -130,40 +132,26 @@ public sealed class FileWriter : IDisposable
         {
             var column = table.Column(index);
             if (column.Length != table.RowCount) throw new ArgumentException("Table column row counts must match.", nameof(table));
-            for (var chunk = 0; chunk < column.Data.ArrayCount; ++chunk)
-            {
-                var array = column.Data.ArrowArray(chunk);
-                _columns[index].Validate(array, 0, array.Length);
-            }
+            ValidateChunkedArray(_columns[index], column.Data);
         }
         FinishGroup();
         for (long offset = 0; offset < table.RowCount;)
         {
             var count = Math.Min(chunkSize, table.RowCount - offset);
             var start = offset;
-            Mutate(() =>
-            {
-                using var group = _writer.AppendRowGroup();
-                for (var index = 0; index < _columns.Length; ++index)
-                {
-                    using var column = group.NextColumn();
-                    WriteRange(column, _columns[index], table.Column(index).Data, start, count);
-                    column.Close();
-                }
-                group.Close();
-            });
+            WriteRowGroup((index, writers) => WriteRange(writers, _columns[index], table.Column(index).Data, start, count));
             offset += count;
         }
     }
 
-    private static void WriteRange(ColumnWriter writer, ArrowColumn adapter, ChunkedArray array, long offset, long length)
+    private static void WriteRange(ReadOnlySpan<ColumnWriter> writers, ArrowColumn adapter, ChunkedArray array, long offset, long length)
     {
         for (var chunk = 0; chunk < array.ArrayCount && length > 0; ++chunk)
         {
             var data = array.ArrowArray(chunk);
             if (offset >= data.Length) { offset -= data.Length; continue; }
             var count = (int)Math.Min(length, data.Length - offset);
-            adapter.Write(writer, data, (int)offset, count);
+            adapter.Write(writers, data, (int)offset, count);
             length -= count;
             offset = 0;
         }
@@ -231,16 +219,9 @@ public sealed class FileWriter : IDisposable
         if (_buffered)
         {
             if (_batches.Count > 0)
-                Mutate(() =>
+                WriteRowGroup((index, writers) =>
                 {
-                    using var group = _writer.AppendRowGroup();
-                    for (var index = 0; index < _columns.Length; ++index)
-                    {
-                        using var column = group.NextColumn();
-                        foreach (var batch in _batches) _columns[index].Write(column, batch.Column(index), 0, batch.Length);
-                        column.Close();
-                    }
-                    group.Close();
+                    foreach (var batch in _batches) _columns[index].Write(writers, batch.Column(index), 0, batch.Length);
                 });
             foreach (var batch in _batches) batch.Dispose();
             _batches.Clear();
@@ -253,6 +234,42 @@ public sealed class FileWriter : IDisposable
             _group.Dispose();
             _group = null;
             _columnIndex = 0;
+            _leafIndex = 0;
+        }
+    }
+
+    private void WriteRowGroup(Action<int, ColumnWriter[]> writeColumn) =>
+        Mutate(() =>
+        {
+            using var group = _writer.AppendBufferedRowGroup();
+            var leafOffset = 0;
+            for (var index = 0; index < _columns.Length; ++index)
+            {
+                var writers = new ColumnWriter[_columns[index].LeafCount];
+                try
+                {
+                    for (var k = 0; k < writers.Length; ++k)
+                        writers[k] = group.Column(leafOffset + k);
+                    writeColumn(index, writers);
+                    for (var k = 0; k < writers.Length; ++k)
+                        writers[k].Close();
+                }
+                finally
+                {
+                    for (var k = 0; k < writers.Length; ++k)
+                        writers[k]?.Dispose();
+                }
+                leafOffset += writers.Length;
+            }
+            group.Close();
+        });
+
+    private static void ValidateChunkedArray(ArrowColumn adapter, ChunkedArray array)
+    {
+        for (var chunk = 0; chunk < array.ArrayCount; ++chunk)
+        {
+            var chunkArray = array.ArrowArray(chunk);
+            adapter.Validate(chunkArray, 0, chunkArray.Length);
         }
     }
 
@@ -270,7 +287,7 @@ public sealed class FileWriter : IDisposable
 
     private static ArrowColumn[] CreateColumns(ArrowSchema schema, ArrowWriterProperties options)
     {
-        if (schema.FieldsList.Count == 0) throw new NotSupportedException("At least one flat Arrow column is required.");
+        if (schema.FieldsList.Count == 0) throw new NotSupportedException("At least one Arrow column is required.");
         return schema.FieldsList.Select(field => ArrowColumn.Create(field, options)).ToArray();
     }
 
@@ -289,9 +306,11 @@ public sealed class FileWriter : IDisposable
 
     private readonly ParquetFileWriter _writer;
     private readonly ArrowColumn[] _columns;
+    private readonly ArrowWriterProperties _options;
     private readonly List<RecordBatch> _batches = new List<RecordBatch>();
     private RowGroupWriter? _group;
     private int _columnIndex;
+    private int _leafIndex;
     private long _groupRows;
     private long _chunkSize = long.MaxValue;
     private bool _buffered;

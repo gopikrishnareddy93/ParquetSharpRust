@@ -63,27 +63,7 @@ public abstract class Node : IDisposable, IEquatable<Node>
         Parent = parent;
     }
 
-    protected static LogicalType CloneLogicalType(LogicalType type) => type switch
-    {
-        DecimalLogicalType number => LogicalType.Decimal(number.Precision, number.Scale),
-        IntLogicalType integer => LogicalType.Int(integer.BitWidth, integer.IsSigned),
-        TimestampLogicalType timestamp => LogicalType.Timestamp(
-            timestamp.IsAdjustedToUtc, timestamp.TimeUnit, timestamp.ForceSetConvertedType),
-        TimeLogicalType time => LogicalType.Time(time.IsAdjustedToUtc, time.TimeUnit),
-        DateLogicalType => LogicalType.Date(),
-        StringLogicalType => LogicalType.String(),
-        UuidLogicalType => LogicalType.Uuid(),
-        EnumLogicalType => LogicalType.Enum(),
-        JsonLogicalType => LogicalType.Json(),
-        BsonLogicalType => LogicalType.Bson(),
-        Float16LogicalType => LogicalType.Float16(),
-        IntervalLogicalType => LogicalType.Interval(),
-        ListLogicalType => LogicalType.List(),
-        MapLogicalType => LogicalType.Map(),
-        NullLogicalType => LogicalType.Null(),
-        VariantLogicalType variant => LogicalType.Variant(variant.SpecificationVersion),
-        _ => LogicalType.None()
-    };
+    protected static LogicalType CloneLogicalType(LogicalType type) => type.Clone();
 
     protected bool BaseEquals(Node other) =>
         Name == other.Name && Repetition == other.Repetition && FieldId == other.FieldId &&

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json;
 
 namespace ParquetSharpRust;
@@ -18,7 +19,16 @@ public sealed class ColumnChunkMetaData : IDisposable
         "ZSTD" => Compression.Zstd,
         _ => throw new NotSupportedException("The column uses a compression codec not represented by this facade.")
     };
-    public ColumnCryptoMetaData? CryptoMetadata => null;
+    public ColumnCryptoMetaData? CryptoMetadata =>
+        _metadata.TryGetProperty("cryptoMetadata", out var crypto) && crypto.ValueKind == JsonValueKind.Object
+            ? new ColumnCryptoMetaData
+            {
+                EncryptedWithFooterKey = crypto.GetProperty("encryptedWithFooterKey").GetBoolean(),
+                KeyMetadata = crypto.GetProperty("keyMetadata").GetString() ?? string.Empty,
+                ColumnPath = new Schema.ColumnPath(
+                    crypto.GetProperty("path").EnumerateArray().Select(part => part.GetString()!).ToArray())
+            }
+            : null;
     public Encoding[] Encodings
     {
         get
@@ -48,7 +58,7 @@ public sealed class ColumnChunkMetaData : IDisposable
     public long FileOffset => _metadata.GetProperty("fileOffset").GetInt64();
     public bool IsStatsSet => _metadata.GetProperty("statistics").ValueKind != JsonValueKind.Null;
     public long NumValues => _metadata.GetProperty("numValues").GetInt64();
-    public Statistics? Statistics => IsStatsSet ? new Statistics(_metadata.GetProperty("statistics")) : null;
+    public Statistics? Statistics => IsStatsSet ? Statistics.Create(_metadata.GetProperty("statistics")) : null;
     public long TotalCompressedSize => _metadata.GetProperty("totalCompressedSize").GetInt64();
     public long TotalUncompressedSize => _metadata.GetProperty("totalUncompressedSize").GetInt64();
     public PhysicalType Type => _metadata.GetProperty("physicalType").GetString() switch
@@ -60,6 +70,7 @@ public sealed class ColumnChunkMetaData : IDisposable
         "DOUBLE" => PhysicalType.Double,
         "BYTE_ARRAY" => PhysicalType.ByteArray,
         "FIXED_LEN_BYTE_ARRAY" => PhysicalType.FixedLenByteArray,
+        "INT96" => PhysicalType.Int96,
         _ => throw new ParquetException("Reader returned an unsupported physical type.")
     };
 

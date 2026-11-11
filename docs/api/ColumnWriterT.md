@@ -1,6 +1,6 @@
 # ColumnWriter<TValue>
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -17,4 +17,4 @@ Inherited members: [ParquetSharp.ColumnWriter](ColumnWriter.md).
 | `ColumnWriter<TValue>` | `void WriteBatch(ReadOnlySpan<TValue> values)` | ✓ | ✓ |
 | `ColumnWriter<TValue>` | `property Type ElementType { get; }` | ✓ | ✓ |
 
-The typed facade supports Boolean, Int32, Int64, Float, Double, ByteArray, and FixedLenByteArray physical columns. Repeated/nested columns are not supported.
+The typed facade supports Boolean, Int32, Int64, Float, Double, ByteArray, and FixedLenByteArray physical columns. `WriteBatch` supports flat, optional-group, and repeated (`maxRepetitionLevel > 0`) columns when explicit definition and repetition levels are provided, while `WriteBatchSpaced` is supported for flat and optional-group (`maxRepetitionLevel == 0`) columns.

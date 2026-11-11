@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Apache.Arrow;
@@ -20,16 +21,24 @@ public sealed class FileReader : IDisposable
     public FileReader(IO.RandomAccessFile file, ReaderProperties? properties = null, ArrowReaderProperties? arrowProperties = null)
         : this(Open(() => new ParquetFileReader(file, properties ?? ReaderProperties.GetDefaultReaderProperties()), arrowProperties)) { }
 
-    private FileReader((ParquetFileReader Reader, int BatchSize) input)
+    private FileReader((ParquetFileReader Reader, ArrowReaderProperties Options) input)
     {
         ParquetReader = input.Reader;
-        _batchSize = input.BatchSize;
+        _options = input.Options;
+        _batchSize = checked((int)_options.BatchSize);
         try
         {
             using var metadata = ParquetReader.FileMetaData;
-            var fields = Enumerable.Range(0, metadata.NumColumns).Select(i => ArrowColumn.FromDescriptor(metadata.Schema.Column(i))).ToArray();
-            Schema = RestoreSchema(fields, metadata.KeyValueMetadata);
-            _columns = Schema.FieldsList.Select(ArrowColumn.ForRead).ToArray();
+            var fields = ArrowColumn.FromParquetSchema(metadata.Schema, _options);
+            Schema = RestoreSchema(fields, metadata.KeyValueMetadata, _options);
+            _columns = ArrowColumn.ForReadSchema(Schema, metadata.Schema);
+            _leafStarts = new int[_columns.Length];
+            var leafOffset = 0;
+            for (var i = 0; i < _columns.Length; ++i)
+            {
+                _leafStarts[i] = leafOffset;
+                leafOffset += _columns[i].LeafCount;
+            }
             SchemaManifest = new SchemaManifest(Schema);
             _numRowGroups = metadata.NumRowGroups;
         }
@@ -60,13 +69,13 @@ public sealed class FileReader : IDisposable
         ParquetReader.Dispose();
     }
 
-    private static (ParquetFileReader, int) Open(Func<ParquetFileReader> open, ArrowReaderProperties? options)
+    private static (ParquetFileReader, ArrowReaderProperties) Open(Func<ParquetFileReader> open, ArrowReaderProperties? options)
     {
-        var batchSize = checked((int)(options ?? ArrowReaderProperties.GetDefault()).BatchSize);
-        return (open(), batchSize);
+        var cloned = (options ?? ArrowReaderProperties.GetDefault()).Clone();
+        return (open(), cloned);
     }
 
-    private static ArrowSchema RestoreSchema(Field[] fields, IReadOnlyDictionary<string, string> metadata)
+    private static ArrowSchema RestoreSchema(Field[] fields, IReadOnlyDictionary<string, string> metadata, ArrowReaderProperties options)
     {
         if (!metadata.TryGetValue("ARROW:schema", out var encoded))
             return new ArrowSchema(fields, metadata);
@@ -75,30 +84,110 @@ public sealed class FileReader : IDisposable
         if (stored.FieldsList.Count != fields.Length) throw new ParquetException("Stored Arrow schema does not match the Parquet column count.");
         var restored = new Field[fields.Length];
         for (var index = 0; index < fields.Length; ++index)
-        {
-            var actual = stored.GetFieldByIndex(index);
-            var expected = fields[index];
-            var matchingType = ArrowColumn.SameType(actual.DataType, expected.DataType);
-            if (actual.DataType is TimestampType timestamp && expected.DataType is TimestampType parquetTimestamp)
-            {
-                matchingType = string.IsNullOrEmpty(timestamp.Timezone) == string.IsNullOrEmpty(parquetTimestamp.Timezone);
-                actual = new Field(actual.Name, new TimestampType(parquetTimestamp.Unit, timestamp.Timezone), actual.IsNullable, actual.Metadata);
-            }
-            else if (actual.DataType is Decimal32Type or Decimal64Type or Decimal128Type or Decimal256Type &&
-                     expected.DataType is Decimal128Type)
-                matchingType = ArrowColumn.DecimalParameters(actual.DataType) == ArrowColumn.DecimalParameters(expected.DataType);
-            else if (actual.DataType is Date64Type && expected.DataType is Date32Type)
-                matchingType = true;
-            else if (actual.DataType is Time32Type { Unit: Apache.Arrow.Types.TimeUnit.Second } &&
-                     expected.DataType is Time32Type { Unit: Apache.Arrow.Types.TimeUnit.Millisecond })
-                matchingType = true;
-            else if (actual.DataType is DurationType && expected.DataType is Int64Type)
-                matchingType = true;
-            if (actual.Name != expected.Name || actual.IsNullable != expected.IsNullable || !matchingType)
-                throw new ParquetException($"Stored Arrow field {index} does not match the Parquet schema.");
-            restored[index] = actual;
-        }
+            restored[index] = RestoreField(stored.GetFieldByIndex(index), fields[index], options, allowRename: false, index);
         return new ArrowSchema(restored, stored.Metadata);
+    }
+
+    private static Field RestoreField(Field actual, Field expected, ArrowReaderProperties options, bool allowRename, int index)
+    {
+        if ((!allowRename && actual.Name != expected.Name) || actual.IsNullable != expected.IsNullable)
+            throw new ParquetException($"Stored Arrow field {index} does not match the Parquet schema.");
+
+        if (expected.DataType is DictionaryType expectedDict && actual.DataType is not DictionaryType)
+        {
+            var innerExpected = new Field(expected.Name, expectedDict.ValueType, expected.IsNullable, expected.Metadata);
+            var restoredInner = RestoreField(actual, innerExpected, options, allowRename, index);
+            return new Field(actual.Name, new DictionaryType(expectedDict.IndexType, restoredInner.DataType, expectedDict.Ordered),
+                actual.IsNullable, actual.Metadata);
+        }
+
+        if (actual.DataType is DictionaryType actualDict)
+        {
+            var expValueType = expected.DataType is DictionaryType expDict ? expDict.ValueType : expected.DataType;
+            var actualInner = new Field(actual.Name, actualDict.ValueType, actual.IsNullable, actual.Metadata);
+            var expectedInner = new Field(expected.Name, expValueType, expected.IsNullable, expected.Metadata);
+            var restoredInner = RestoreField(actualInner, expectedInner, options, allowRename, index);
+            return new Field(actual.Name, new DictionaryType(actualDict.IndexType, restoredInner.DataType, actualDict.Ordered),
+                actual.IsNullable, actual.Metadata);
+        }
+
+        if (actual.DataType is ListType actualList && expected.DataType is (ListType or LargeListType))
+        {
+            var expChild = expected.DataType is ListType l ? l.ValueField : ((LargeListType)expected.DataType).ValueField;
+            var restoredChild = RestoreField(actualList.ValueField, expChild, options, allowRename: true, index);
+            IArrowType listType = options.ListType == ArrowTypeId.LargeList
+                ? new LargeListType(restoredChild)
+                : new ListType(restoredChild);
+            return new Field(actual.Name, listType, actual.IsNullable, actual.Metadata);
+        }
+
+        if (actual.DataType is LargeListType actualLargeList && expected.DataType is (ListType or LargeListType))
+        {
+            var expChild = expected.DataType is ListType l ? l.ValueField : ((LargeListType)expected.DataType).ValueField;
+            var restoredChild = RestoreField(actualLargeList.ValueField, expChild, options, allowRename: true, index);
+            return new Field(actual.Name, new LargeListType(restoredChild), actual.IsNullable, actual.Metadata);
+        }
+
+        if (actual.DataType is FixedSizeListType actualFixedList && expected.DataType is (ListType or LargeListType))
+        {
+            var expChild = expected.DataType is ListType l ? l.ValueField : ((LargeListType)expected.DataType).ValueField;
+            var restoredChild = RestoreField(actualFixedList.ValueField, expChild, options, allowRename: true, index);
+            return new Field(actual.Name, new FixedSizeListType(restoredChild, actualFixedList.ListSize), actual.IsNullable, actual.Metadata);
+        }
+
+        if (actual.DataType is StructType actualStruct && expected.DataType is StructType expectedStruct)
+        {
+            if (actualStruct.Fields.Count != expectedStruct.Fields.Count)
+                throw new ParquetException($"Stored Arrow field {index} does not match the Parquet schema.");
+            var children = new Field[actualStruct.Fields.Count];
+            for (var i = 0; i < children.Length; ++i)
+                children[i] = RestoreField(actualStruct.Fields[i], expectedStruct.Fields[i], options, allowRename: false, index);
+            return new Field(actual.Name, new StructType(children), actual.IsNullable, actual.Metadata);
+        }
+
+        if (actual.DataType is MapType actualMap && expected.DataType is MapType expectedMap)
+        {
+            var restoredKey = RestoreField(actualMap.KeyField, expectedMap.KeyField, options, allowRename: true, index);
+            var restoredVal = RestoreField(actualMap.ValueField, expectedMap.ValueField, options, allowRename: true, index);
+            var kvActual = actualMap.Fields[0];
+            var kvField = new Field(kvActual.Name, new StructType(new[] { restoredKey, restoredVal }),
+                kvActual.IsNullable, kvActual.Metadata);
+            return new Field(actual.Name, new MapType(kvField, actualMap.KeySorted), actual.IsNullable, actual.Metadata);
+        }
+
+        var matchingType = ArrowColumn.SameType(actual.DataType, expected.DataType);
+        IArrowType resolvedType = actual.DataType;
+        if (actual.DataType is TimestampType timestamp && expected.DataType is TimestampType parquetTimestamp)
+        {
+            matchingType = string.IsNullOrEmpty(timestamp.Timezone) == string.IsNullOrEmpty(parquetTimestamp.Timezone);
+            resolvedType = new TimestampType(parquetTimestamp.Unit, timestamp.Timezone);
+        }
+        else if (actual.DataType is Decimal32Type or Decimal64Type or Decimal128Type or Decimal256Type &&
+                 expected.DataType is Decimal128Type)
+            matchingType = ArrowColumn.DecimalParameters(actual.DataType) == ArrowColumn.DecimalParameters(expected.DataType);
+        else if (actual.DataType is Date64Type && expected.DataType is Date32Type)
+            matchingType = true;
+        else if (actual.DataType is Time32Type { Unit: Apache.Arrow.Types.TimeUnit.Second } &&
+                 expected.DataType is Time32Type { Unit: Apache.Arrow.Types.TimeUnit.Millisecond })
+            matchingType = true;
+        else if (actual.DataType is DurationType && expected.DataType is Int64Type)
+            matchingType = true;
+        else if (actual.DataType is (StringType or LargeStringType or StringViewType) &&
+                 expected.DataType is (StringType or LargeStringType or StringViewType))
+        {
+            matchingType = true;
+            if (options.BinaryType != ArrowTypeId.Binary) resolvedType = expected.DataType;
+        }
+        else if (actual.DataType is (BinaryType or LargeBinaryType or BinaryViewType) &&
+                 expected.DataType is (BinaryType or LargeBinaryType or BinaryViewType))
+        {
+            matchingType = true;
+            if (options.BinaryType != ArrowTypeId.Binary) resolvedType = expected.DataType;
+        }
+
+        if (!matchingType)
+            throw new ParquetException($"Stored Arrow field {index} does not match the Parquet schema.");
+        return new Field(actual.Name, resolvedType, actual.IsNullable, actual.Metadata);
     }
 
     private void Check()
@@ -131,11 +220,24 @@ public sealed class FileReader : IDisposable
                     if (_groupIndex == _groups.Length) return new ValueTask<RecordBatch>((RecordBatch)null!);
                     _group = _owner.ParquetReader.RowGroup(_groups[_groupIndex++]);
                     _remaining = _group.MetaData.NumRows;
-                    foreach (var index in _selected) _readers.Add(_group.Column(index));
+                    foreach (var fieldIdx in _selected)
+                    {
+                        var start = _owner._leafStarts[fieldIdx];
+                        var leafCount = _owner._columns[fieldIdx].LeafCount;
+                        for (var k = 0; k < leafCount; ++k)
+                            _readers.Add(_group.Column(start + k));
+                    }
                 }
                 var count = (int)Math.Min(_remaining, _owner._batchSize);
+                var readerOffset = 0;
+                var readerSpan = CollectionsMarshal.AsSpan(_readers);
                 for (var index = 0; index < _selected.Length; ++index)
-                    arrays.Add(_owner._columns[_selected[index]].Read(_readers[index], count));
+                {
+                    var column = _owner._columns[_selected[index]];
+                    var leafCount = column.LeafCount;
+                    arrays.Add(column.Read(readerSpan.Slice(readerOffset, leafCount), count));
+                    readerOffset += leafCount;
+                }
                 var batch = new RecordBatch(Schema, arrays, count);
                 _remaining -= count;
                 return new ValueTask<RecordBatch>(batch);
@@ -173,6 +275,8 @@ public sealed class FileReader : IDisposable
     }
 
     private readonly ArrowColumn[] _columns;
+    private readonly int[] _leafStarts;
+    private readonly ArrowReaderProperties _options;
     private readonly int _batchSize;
     private readonly int _numRowGroups;
     private bool _disposed;

@@ -208,6 +208,42 @@ unsafe fn with_writer<T>(
     writer.apply(operation)
 }
 
+unsafe fn inspect_writer<T>(
+    handle: *mut c_void,
+    operation: impl FnOnce(&ParquetFileWriter) -> Result<T>,
+) -> Result<T> {
+    if handle.is_null() {
+        return Err(Error::Argument("writer handle is null".into()));
+    }
+    let mutex = unsafe { &*handle.cast::<Mutex<ParquetFileWriter>>() };
+    let writer = mutex
+        .try_lock()
+        .map_err(|_| Error::State("writer is busy or poisoned".into()))?;
+    writer.inspect(operation)
+}
+
+unsafe fn write_output_buffer(
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    operation: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<()> {
+    if result.is_null() || result_length.is_null() {
+        return Err(Error::Argument(
+            "output buffer pointers must not be null".into(),
+        ));
+    }
+    unsafe {
+        *result = std::ptr::null_mut();
+        *result_length = 0;
+    }
+    let boxed = operation()?.into_boxed_slice();
+    unsafe {
+        *result_length = boxed.len();
+        *result = Box::into_raw(boxed).cast::<u8>();
+    }
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn psr_writer_create(
     columns: *const PsrColumn,
@@ -567,6 +603,47 @@ pub unsafe extern "C" fn psr_writer_next_column(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_writer_open_column(
+    handle: *mut c_void,
+    generation: u64,
+    index: u32,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            with_writer(handle, |writer| writer.open_column(generation, index))
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_writer_row_group_metrics(
+    handle: *mut c_void,
+    generation: u64,
+    buffered: u8,
+    bytes_written: *mut u64,
+    compressed_bytes: *mut u64,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if bytes_written.is_null() || compressed_bytes.is_null() {
+                return Err(Error::Argument("metrics output pointers must not be null".into()));
+            }
+            if buffered > 1 {
+                return Err(Error::Argument("buffered flag must be 0 or 1".into()));
+            }
+            let (written, compressed) = inspect_writer(handle, |writer| {
+                writer.row_group_metrics(generation, buffered != 0)
+            })?;
+            *bytes_written = written;
+            *compressed_bytes = compressed;
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn psr_writer_close_column(
     handle: *mut c_void,
     generation: u64,
@@ -685,16 +762,9 @@ pub unsafe extern "C" fn psr_writer_close_with_metadata(
 ) -> i32 {
     unsafe {
         boundary(error, || {
-            if result.is_null() || result_length.is_null() {
-                return Err(Error::Argument("metadata output is null".into()));
-            }
-            *result = std::ptr::null_mut();
-            *result_length = 0;
-            let bytes = with_writer(handle, ParquetFileWriter::close_with_metadata)?;
-            let bytes = bytes.into_boxed_slice();
-            *result_length = bytes.len();
-            *result = Box::into_raw(bytes).cast();
-            Ok(())
+            write_output_buffer(result, result_length, || {
+                with_writer(handle, ParquetFileWriter::close_with_metadata)
+            })
         })
     }
 }
@@ -745,21 +815,12 @@ pub unsafe extern "C" fn psr_reader_metadata_json_with_decryption(
 ) -> i32 {
     unsafe {
         boundary(error, || {
-            if result.is_null() || result_length.is_null() {
-                return Err(Error::Argument(
-                    "reader result pointers must not be null".into(),
-                ));
-            }
-            *result = std::ptr::null_mut();
-            *result_length = 0;
-            let data = slice(data, data_length)?;
-            parquet_reader::validate_input(data)?;
-            let decryption = decryption_properties(decryption_options)?;
-            let bytes = parquet_reader::metadata_json(data, decryption)?;
-            let boxed = bytes.into_boxed_slice();
-            *result_length = boxed.len();
-            *result = Box::into_raw(boxed).cast::<u8>();
-            Ok(())
+            write_output_buffer(result, result_length, || {
+                let data = slice(data, data_length)?;
+                parquet_reader::validate_input(data)?;
+                let decryption = decryption_properties(decryption_options)?;
+                parquet_reader::metadata_json(data, decryption)
+            })
         })
     }
 }
@@ -801,26 +862,17 @@ pub unsafe extern "C" fn psr_reader_column_json_with_decryption(
 ) -> i32 {
     unsafe {
         boundary(error, || {
-            if result.is_null() || result_length.is_null() {
-                return Err(Error::Argument(
-                    "reader result pointers must not be null".into(),
-                ));
-            }
-            *result = std::ptr::null_mut();
-            *result_length = 0;
-            let data = slice(data, data_length)?;
-            parquet_reader::validate_input(data)?;
-            let decryption = decryption_properties(decryption_options)?;
-            let bytes = parquet_reader::column_json(
-                data,
-                row_group_index as usize,
-                column_index as usize,
-                decryption,
-            )?;
-            let boxed = bytes.into_boxed_slice();
-            *result_length = boxed.len();
-            *result = Box::into_raw(boxed).cast::<u8>();
-            Ok(())
+            write_output_buffer(result, result_length, || {
+                let data = slice(data, data_length)?;
+                parquet_reader::validate_input(data)?;
+                let decryption = decryption_properties(decryption_options)?;
+                parquet_reader::column_json(
+                    data,
+                    row_group_index as usize,
+                    column_index as usize,
+                    decryption,
+                )
+            })
         })
     }
 }
@@ -951,25 +1003,16 @@ pub unsafe extern "C" fn psr_reader_variant_with_decryption(
 ) -> i32 {
     unsafe {
         boundary(error, || {
-            if result.is_null() || result_length.is_null() {
-                return Err(Error::Argument(
-                    "reader result pointers must not be null".into(),
-                ));
-            }
-            *result = std::ptr::null_mut();
-            *result_length = 0;
-            let data = slice(data, data_length)?;
-            let decryption = decryption_properties(decryption_options)?;
-            let bytes = crate::variant::read_variant(
-                data,
-                row_group_index as usize,
-                first_column_index as usize,
-                decryption,
-            )?;
-            let boxed = bytes.into_boxed_slice();
-            *result_length = boxed.len();
-            *result = Box::into_raw(boxed).cast::<u8>();
-            Ok(())
+            write_output_buffer(result, result_length, || {
+                let data = slice(data, data_length)?;
+                let decryption = decryption_properties(decryption_options)?;
+                crate::variant::read_variant(
+                    data,
+                    row_group_index as usize,
+                    first_column_index as usize,
+                    decryption,
+                )
+            })
         })
     }
 }
@@ -984,19 +1027,10 @@ pub unsafe extern "C" fn psr_variant_from_json(
 ) -> i32 {
     unsafe {
         boundary(error, || {
-            if result.is_null() || result_length.is_null() {
-                return Err(Error::Argument(
-                    "variant result pointers must not be null".into(),
-                ));
-            }
-            *result = std::ptr::null_mut();
-            *result_length = 0;
-            let json = slice(json, json_length)?;
-            let bytes = crate::variant::variant_from_json(json)?;
-            let boxed = bytes.into_boxed_slice();
-            *result_length = boxed.len();
-            *result = Box::into_raw(boxed).cast::<u8>();
-            Ok(())
+            write_output_buffer(result, result_length, || {
+                let json = slice(json, json_length)?;
+                crate::variant::variant_from_json(json)
+            })
         })
     }
 }
@@ -1013,20 +1047,11 @@ pub unsafe extern "C" fn psr_variant_to_json(
 ) -> i32 {
     unsafe {
         boundary(error, || {
-            if result.is_null() || result_length.is_null() {
-                return Err(Error::Argument(
-                    "variant result pointers must not be null".into(),
-                ));
-            }
-            *result = std::ptr::null_mut();
-            *result_length = 0;
-            let metadata = slice(metadata, metadata_length)?;
-            let value = slice(value, value_length)?;
-            let bytes = crate::variant::variant_to_json(metadata, value)?;
-            let boxed = bytes.into_boxed_slice();
-            *result_length = boxed.len();
-            *result = Box::into_raw(boxed).cast::<u8>();
-            Ok(())
+            write_output_buffer(result, result_length, || {
+                let metadata = slice(metadata, metadata_length)?;
+                let value = slice(value, value_length)?;
+                crate::variant::variant_to_json(metadata, value)
+            })
         })
     }
 }

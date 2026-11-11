@@ -20,11 +20,27 @@ public class Statistics : IDisposable
     public long NullCount => _metadata.GetProperty("nullCount").ValueKind == JsonValueKind.Null
         ? -1 : _metadata.GetProperty("nullCount").GetInt64();
     public long NumValues => _metadata.GetProperty("numValues").GetInt64();
-    public PhysicalType PhysicalType => _metadata.GetProperty("physicalType").GetString() switch
+    public PhysicalType PhysicalType => ParsePhysicalType(_metadata.GetProperty("physicalType").GetString());
+
+    internal static Statistics Create(JsonElement metadata) =>
+        ParsePhysicalType(metadata.GetProperty("physicalType").GetString()) switch
+        {
+            PhysicalType.Boolean => new Statistics<bool>(metadata),
+            PhysicalType.Int32 => new Statistics<int>(metadata),
+            PhysicalType.Int64 => new Statistics<long>(metadata),
+            PhysicalType.Int96 => new Statistics<Int96>(metadata),
+            PhysicalType.Float => new Statistics<float>(metadata),
+            PhysicalType.Double => new Statistics<double>(metadata),
+            PhysicalType.ByteArray or PhysicalType.FixedLenByteArray => new Statistics<byte[]>(metadata),
+            _ => new Statistics(metadata)
+        };
+
+    private static PhysicalType ParsePhysicalType(string? physicalType) => physicalType switch
     {
         "BOOLEAN" => PhysicalType.Boolean,
         "INT32" => PhysicalType.Int32,
         "INT64" => PhysicalType.Int64,
+        "INT96" => PhysicalType.Int96,
         "FLOAT" => PhysicalType.Float,
         "DOUBLE" => PhysicalType.Double,
         "BYTE_ARRAY" => PhysicalType.ByteArray,
@@ -46,6 +62,10 @@ public class Statistics : IDisposable
             PhysicalType.Boolean when bytes.Length >= 1 => bytes[0] != 0,
             PhysicalType.Int32 when bytes.Length >= 4 => BinaryPrimitives.ReadInt32LittleEndian(bytes),
             PhysicalType.Int64 when bytes.Length >= 8 => BinaryPrimitives.ReadInt64LittleEndian(bytes),
+            PhysicalType.Int96 when bytes.Length >= 12 => new Int96(
+                BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0, 4)),
+                BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4, 4)),
+                BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8, 4))),
             PhysicalType.Float when bytes.Length >= 4 => BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(bytes)),
             PhysicalType.Double when bytes.Length >= 8 => BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(bytes)),
             PhysicalType.ByteArray => bytes,

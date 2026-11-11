@@ -43,14 +43,4 @@ public sealed class TestUnimplementedApiPlaceholders
         Assert.Throws<NotImplementedException>(() => properties.MemoryPool);
         Assert.Throws<NotImplementedException>(() => properties.SizeStatisticsLevel);
     }
-
-    [Fact]
-    public void RowGroupCounterPlaceholdersFailExplicitly()
-    {
-        using var output = new MemoryStream();
-        using var writer = new ParquetFileWriter(output, new[] { new Column<int>("value") }, leaveOpen: true);
-        using var group = writer.AppendRowGroup();
-        Assert.Throws<NotImplementedException>(() => group.TotalBytesWritten);
-        Assert.Throws<NotImplementedException>(() => group.TotalCompressedBytes);
-    }
 }

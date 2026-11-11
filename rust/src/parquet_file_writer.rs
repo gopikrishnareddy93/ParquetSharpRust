@@ -18,8 +18,6 @@ use parquet::schema::types::{SchemaDescriptor, Type};
 use crate::column_writer::{ColumnWriter, EncodedColumn, EncodedColumnData};
 use crate::error::{Error, Result};
 use crate::schema::PsrType;
-#[cfg(test)]
-use crate::writer_properties::ColumnEncoding;
 use crate::writer_properties::{ColumnOptions, PsrOptions, WriterAdvancedOptions};
 
 pub type WriteCallback = Option<
@@ -63,6 +61,15 @@ pub(crate) struct ColumnDefinition {
 enum OutputBackend {
     Serialized(SerializedFileWriter<CallbackSink>),
     Encrypted(ArrowWriter<CallbackSink>),
+}
+
+impl OutputBackend {
+    fn disable_sink(&mut self) {
+        match self {
+            Self::Serialized(file) => file.inner_mut().enabled = false,
+            Self::Encrypted(file) => file.inner_mut().enabled = false,
+        }
+    }
 }
 
 fn arrow_schema_for(
@@ -171,6 +178,12 @@ fn encrypted_array(array: &ArrayRef, field: &Field) -> Result<ArrayRef> {
     Ok(Arc::clone(array))
 }
 
+enum ColumnSlot {
+    Unopened,
+    Active(ColumnWriter),
+    Closed(EncodedColumn),
+}
+
 pub(crate) struct ParquetFileWriter {
     file: Option<OutputBackend>,
     schema: Arc<Type>,
@@ -179,13 +192,13 @@ pub(crate) struct ParquetFileWriter {
     page_indexes: Vec<bool>,
     in_memory_staging: bool,
     encrypted_schema: Option<Arc<Schema>>,
-    pub(crate) active: Option<ColumnWriter>,
-    chunks: Vec<EncodedColumn>,
-    column_bytes: Vec<u64>,
+    slots: Vec<ColumnSlot>,
+    closed_row_group_bytes: std::collections::HashMap<u64, u64>,
     generation: u64,
     row_group_open: bool,
     faulted: bool,
     column_index: usize,
+    current_column: Option<usize>,
 }
 
 impl ParquetFileWriter {
@@ -195,7 +208,7 @@ impl ParquetFileWriter {
         columns: Vec<ColumnDefinition>,
         compression: u32,
     ) -> Result<Self> {
-        Self::with_options(
+        Self::with_advanced_options(
             sink,
             columns,
             PsrOptions {
@@ -203,59 +216,8 @@ impl ParquetFileWriter {
                 ..Default::default()
             },
             "ParquetSharpRust".into(),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_options(
-        sink: CallbackSink,
-        columns: Vec<ColumnDefinition>,
-        options: PsrOptions,
-        created_by: String,
-    ) -> Result<Self> {
-        Self::with_column_options(sink, columns, options, created_by, vec![])
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_column_options(
-        sink: CallbackSink,
-        columns: Vec<ColumnDefinition>,
-        options: PsrOptions,
-        created_by: String,
-        column_options: Vec<ColumnOptions>,
-    ) -> Result<Self> {
-        Self::with_encoding_options(
-            sink,
-            columns,
-            options,
-            created_by,
-            column_options,
-            0,
             vec![],
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_encoding_options(
-        sink: CallbackSink,
-        columns: Vec<ColumnDefinition>,
-        options: PsrOptions,
-        created_by: String,
-        column_options: Vec<ColumnOptions>,
-        default_encoding: u32,
-        column_encodings: Vec<ColumnEncoding>,
-    ) -> Result<Self> {
-        Self::with_advanced_options(
-            sink,
-            columns,
-            options,
-            created_by,
-            column_options,
-            WriterAdvancedOptions {
-                default_encoding,
-                column_encodings,
-                ..Default::default()
-            },
+            WriterAdvancedOptions::default(),
         )
     }
 
@@ -404,13 +366,13 @@ impl ParquetFileWriter {
             page_indexes,
             in_memory_staging: encryption.is_some(),
             encrypted_schema,
-            active: None,
-            chunks: Vec::new(),
-            column_bytes: Vec::new(),
+            slots: Vec::new(),
+            closed_row_group_bytes: std::collections::HashMap::new(),
             generation: 0,
             row_group_open: false,
             faulted: false,
             column_index: 0,
+            current_column: None,
         })
     }
 
@@ -426,10 +388,56 @@ impl ParquetFileWriter {
         let result = operation(self);
         if result.is_err() {
             self.faulted = true;
-            self.active = None;
-            self.chunks.clear();
+            self.slots.clear();
         }
         result
+    }
+
+    pub(crate) fn inspect<T>(&self, operation: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        if self.faulted {
+            return Err(Error::State("writer is closed or faulted".into()));
+        }
+        operation(self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_column(&self, index: usize) -> Option<&ColumnWriter> {
+        match self.slots.get(index) {
+            Some(ColumnSlot::Active(writer)) => Some(writer),
+            _ => None,
+        }
+    }
+
+    fn active_column_mut(&mut self, index: usize) -> Result<&mut ColumnWriter> {
+        match self.slots.get_mut(index) {
+            Some(ColumnSlot::Active(writer)) => Ok(writer),
+            _ => Err(Error::State("no active column".into())),
+        }
+    }
+
+    fn open_slot(&mut self, index: usize) -> Result<()> {
+        let descriptor = self.schema_descriptor.column(index);
+        let properties = Arc::clone(&self.column_properties);
+        let writer = ColumnWriter::new(descriptor, properties, self.in_memory_staging)?;
+        self.slots[index] = ColumnSlot::Active(writer);
+        Ok(())
+    }
+
+    fn close_slot(&mut self, index: usize) -> Result<u64> {
+        match &self.slots[index] {
+            ColumnSlot::Closed(encoded) => return Ok(encoded.result.bytes_written),
+            ColumnSlot::Unopened => return Err(Error::State("column writer is stale".into())),
+            ColumnSlot::Active(_) => {}
+        }
+        let ColumnSlot::Active(writer) =
+            std::mem::replace(&mut self.slots[index], ColumnSlot::Unopened)
+        else {
+            unreachable!();
+        };
+        let encoded = self.finish_column(index, writer)?;
+        let bytes_written = encoded.result.bytes_written;
+        self.slots[index] = ColumnSlot::Closed(encoded);
+        Ok(bytes_written)
     }
 
     pub(crate) fn append_row_group(&mut self) -> Result<u64> {
@@ -440,30 +448,45 @@ impl ParquetFileWriter {
             .ok_or_else(|| Error::State("row group generation overflow".into()))?;
         self.row_group_open = true;
         self.column_index = 0;
-        self.column_bytes.clear();
+        self.current_column = None;
+        self.slots = (0..self.schema_descriptor.num_columns())
+            .map(|_| ColumnSlot::Unopened)
+            .collect();
         Ok(self.generation)
     }
 
     pub(crate) fn next_column(&mut self, generation: u64) -> Result<u32> {
         self.check_generation(generation)?;
-        let index = self.chunks.len() + usize::from(self.active.is_some());
-        if index >= self.schema_descriptor.num_columns() {
+        let index = self.column_index;
+        if index >= self.schema_descriptor.num_columns()
+            || !matches!(self.slots.get(index), Some(ColumnSlot::Unopened))
+        {
             return Err(Error::State(
                 "all columns have already been requested".into(),
             ));
         }
-        let descriptor = self.schema_descriptor.column(index);
-        let properties = Arc::clone(&self.column_properties);
-        if let Some(column) = self.active.take() {
-            self.finish_column(column)?;
+        if let Some(current) = self.current_column {
+            if matches!(self.slots.get(current), Some(ColumnSlot::Active(_))) {
+                self.close_slot(current)?;
+            }
         }
-        self.active = Some(ColumnWriter::new(
-            descriptor,
-            properties,
-            self.in_memory_staging,
-        )?);
-        self.column_index = index;
+        self.open_slot(index)?;
+        self.current_column = Some(index);
+        self.column_index = index + 1;
         Ok(index as u32)
+    }
+
+    pub(crate) fn open_column(&mut self, generation: u64, index: u32) -> Result<()> {
+        self.check_generation(generation)?;
+        let index = index as usize;
+        if index >= self.schema_descriptor.num_columns() {
+            return Err(Error::Argument("column index is out of range".into()));
+        }
+        if matches!(self.slots[index], ColumnSlot::Unopened) {
+            self.open_slot(index)?;
+        }
+        self.current_column = Some(index);
+        Ok(())
     }
 
     pub(crate) fn close_column(&mut self, generation: u64, index: u32) -> Result<u64> {
@@ -471,22 +494,47 @@ impl ParquetFileWriter {
             return Err(Error::State("row group writer is stale".into()));
         }
         let index = index as usize;
-        if let Some(&bytes_written) = self.column_bytes.get(index) {
-            return Ok(bytes_written);
+        if let Some(ColumnSlot::Closed(encoded)) = self.slots.get(index) {
+            return Ok(encoded.result.bytes_written);
         }
         self.check_generation(generation)?;
-        if index != self.column_index || self.active.is_none() {
+        if index >= self.slots.len() {
             return Err(Error::State("column writer is stale".into()));
         }
-        let column = self
-            .active
-            .take()
-            .ok_or_else(|| Error::State("no active column".into()))?;
-        self.finish_column(column)?;
-        self.column_bytes
-            .last()
-            .copied()
-            .ok_or_else(|| Error::State("column close result is missing".into()))
+        self.close_slot(index)
+    }
+
+    pub(crate) fn row_group_metrics(&self, generation: u64, buffered: bool) -> Result<(u64, u64)> {
+        if self.row_group_open && generation == self.generation {
+            if buffered {
+                let mut bytes_written = 0u64;
+                let mut compressed_bytes = 0u64;
+                for slot in &self.slots {
+                    match slot {
+                        ColumnSlot::Unopened => {}
+                        ColumnSlot::Active(writer) => {
+                            bytes_written += writer.total_bytes_written();
+                            compressed_bytes += writer.total_compressed_bytes();
+                        }
+                        ColumnSlot::Closed(encoded) => {
+                            bytes_written += encoded.result.bytes_written;
+                        }
+                    }
+                }
+                return Ok((bytes_written, compressed_bytes));
+            }
+            return match self.current_column.and_then(|index| self.slots.get(index)) {
+                None | Some(ColumnSlot::Unopened) => Ok((0, 0)),
+                Some(ColumnSlot::Active(writer)) => {
+                    Ok((writer.total_bytes_written(), writer.total_compressed_bytes()))
+                }
+                Some(ColumnSlot::Closed(encoded)) => Ok((encoded.result.bytes_written, 0)),
+            };
+        }
+        if let Some(&bytes_written) = self.closed_row_group_bytes.get(&generation) {
+            return Ok((bytes_written, 0));
+        }
+        Err(Error::State("row group writer is stale".into()))
     }
 
     pub(crate) fn close_row_group(&mut self, generation: u64) -> Result<()> {
@@ -510,9 +558,7 @@ impl ParquetFileWriter {
             .column(index as usize)
             .max_def_level()
             > 0;
-        self.active
-            .as_mut()
-            .ok_or_else(|| Error::State("no active column".into()))?
+        self.active_column_mut(index as usize)?
             .write_batch(values, nullable.then_some(levels))?;
         Ok(())
     }
@@ -587,21 +633,18 @@ impl ParquetFileWriter {
                 "non-repeated columns cannot have repetition levels".into(),
             ));
         }
-        self.active
-            .as_mut()
-            .ok_or_else(|| Error::State("no active column".into()))?
-            .write_encoded(
-                bytes,
-                count,
-                nullable.then_some(levels),
-                repeated.then_some(repetitions),
-            )?;
+        self.active_column_mut(index as usize)?.write_encoded(
+            bytes,
+            count,
+            nullable.then_some(levels),
+            repeated.then_some(repetitions),
+        )?;
         Ok(())
     }
 
     pub(crate) fn write_variant(&mut self, generation: u64, bytes: &[u8]) -> Result<u32> {
         self.check_generation(generation)?;
-        let first_column_index = self.chunks.len() + usize::from(self.active.is_some());
+        let first_column_index = self.column_index;
         if first_column_index >= self.schema_descriptor.num_columns() {
             return Err(Error::State(
                 "all columns have already been requested".into(),
@@ -621,15 +664,12 @@ impl ParquetFileWriter {
                 let col_idx = self.next_column(generation)?;
                 let descriptor = self.schema_descriptor.column(col_idx as usize);
                 let col_reader = row_group.get_column_reader(local_idx)?;
-                self.active
-                    .as_mut()
-                    .ok_or_else(|| Error::State("no active column".into()))?
-                    .write_from_reader(
-                        col_reader,
-                        num_rows as u64,
-                        descriptor.max_def_level() > 0,
-                        descriptor.max_rep_level() > 0,
-                    )?;
+                self.active_column_mut(col_idx as usize)?.write_from_reader(
+                    col_reader,
+                    num_rows as u64,
+                    descriptor.max_def_level() > 0,
+                    descriptor.max_rep_level() > 0,
+                )?;
                 self.close_column(generation, col_idx)?;
             }
         } else {
@@ -644,13 +684,11 @@ impl ParquetFileWriter {
 
     fn check_batch(&self, generation: u64, index: u32, count: usize, levels: &[i16]) -> Result<()> {
         self.check_generation(generation)?;
-        if index as usize != self.column_index || self.active.is_none() {
+        let index = index as usize;
+        if !matches!(self.slots.get(index), Some(ColumnSlot::Active(_))) {
             return Err(Error::State("column writer is stale".into()));
         }
-        let max_definition = self
-            .schema_descriptor
-            .column(index as usize)
-            .max_def_level();
+        let max_definition = self.schema_descriptor.column(index).max_def_level();
         if max_definition > 0 {
             if levels
                 .iter()
@@ -684,21 +722,31 @@ impl ParquetFileWriter {
         if !self.row_group_open {
             return Ok(());
         }
-        if let Some(column) = self.active.take() {
-            self.finish_column(column)?;
-        }
-        if self.chunks.len() != self.schema_descriptor.num_columns() {
+        if self.slots.len() != self.schema_descriptor.num_columns()
+            || self.slots.iter().any(|slot| matches!(slot, ColumnSlot::Unopened))
+        {
             return Err(Error::State("row group is missing columns".into()));
         }
-        let rows = self.chunks[0].result.rows_written;
-        if self
-            .chunks
+        for index in 0..self.slots.len() {
+            if matches!(self.slots[index], ColumnSlot::Active(_)) {
+                self.close_slot(index)?;
+            }
+        }
+        let mut chunks = Vec::with_capacity(self.slots.len());
+        for slot in std::mem::take(&mut self.slots) {
+            match slot {
+                ColumnSlot::Closed(chunk) => chunks.push(chunk),
+                _ => return Err(Error::State("row group is missing columns".into())),
+            }
+        }
+        let rows = chunks[0].result.rows_written;
+        if chunks
             .iter()
             .any(|chunk| chunk.result.rows_written != rows)
         {
             return Err(Error::State("column row counts do not match".into()));
         }
-        let chunks = std::mem::take(&mut self.chunks);
+        let total_bytes: u64 = chunks.iter().map(|chunk| chunk.result.bytes_written).sum();
         match self
             .file
             .as_mut()
@@ -773,20 +821,20 @@ impl ParquetFileWriter {
                 file.flush()?;
             }
         }
+        self.closed_row_group_bytes
+            .insert(self.generation, total_bytes);
         self.row_group_open = false;
         Ok(())
     }
 
-    fn finish_column(&mut self, column: ColumnWriter) -> Result<()> {
+    fn finish_column(&self, index: usize, column: ColumnWriter) -> Result<EncodedColumn> {
         let mut encoded = column.close()?;
-        if !self.page_indexes[self.chunks.len()] {
+        if !self.page_indexes[index] {
             // parquet-rs enables offset indexes globally; suppress both indexes here.
             encoded.result.column_index = None;
             encoded.result.offset_index = None;
         }
-        self.column_bytes.push(encoded.result.bytes_written);
-        self.chunks.push(encoded);
-        Ok(())
+        Ok(encoded)
     }
 
     pub(crate) fn metadata(&mut self, key: String, value: String) -> Result<()> {
@@ -821,17 +869,10 @@ impl ParquetFileWriter {
             .as_mut()
             .ok_or_else(|| Error::State("writer is closed".into()))?;
         let metadata = match file {
-            OutputBackend::Serialized(file) => {
-                let metadata = file.finish()?;
-                file.inner_mut().enabled = false;
-                metadata
-            }
-            OutputBackend::Encrypted(file) => {
-                let metadata = file.finish()?;
-                file.inner_mut().enabled = false;
-                metadata
-            }
+            OutputBackend::Serialized(file) => file.finish()?,
+            OutputBackend::Encrypted(file) => file.finish()?,
         };
+        file.disable_sink();
         self.file = None;
         Ok(metadata)
     }
@@ -842,10 +883,7 @@ impl Drop for ParquetFileWriter {
         // TrackedWrite contains a BufWriter that attempts to flush on drop.
         // Disarm the sink before that can call into managed code on a finalizer.
         if let Some(file) = self.file.as_mut() {
-            match file {
-                OutputBackend::Serialized(file) => file.inner_mut().enabled = false,
-                OutputBackend::Encrypted(file) => file.inner_mut().enabled = false,
-            }
+            file.disable_sink();
         }
     }
 }

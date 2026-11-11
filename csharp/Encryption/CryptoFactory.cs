@@ -76,7 +76,7 @@ public sealed class CryptoFactory : IDisposable
     }
 
     public void RotateMasterKeys(KmsConnectionConfig connectionConfig, string parquetFilePath,
-        bool doubleWrapping, double cacheLifetimeSeconds) => throw new NotImplementedException();
+        bool doubleWrapping, double cacheLifetimeSeconds = 600) => throw new NotImplementedException();
 
     public void Dispose()
     {

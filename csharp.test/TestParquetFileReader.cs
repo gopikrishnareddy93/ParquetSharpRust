@@ -294,7 +294,7 @@ public sealed class TestParquetFileReader
     }
 
     [Fact]
-    public void WriterSupportsBufferedRowGroupsAndIndexedColumnAccessInOrder()
+    public void WriterSupportsBufferedRowGroupsAndIndexedColumnAccessInAnyOrder()
     {
         using var output = new MemoryStream();
         using (var writer = new ParquetFileWriter(
@@ -302,19 +302,27 @@ public sealed class TestParquetFileReader
         {
             using var group = writer.AppendBufferedRowGroup();
             Assert.True(group.Buffered);
+            Assert.Throws<ArgumentOutOfRangeException>(() => group.Column(-1));
             Assert.Throws<ArgumentOutOfRangeException>(() => group.Column(2));
-            Assert.Throws<InvalidOperationException>(() => group.Column(1));
+            Assert.Throws<ParquetException>(() => group.NextColumn());
 
+            group.Column(1).LogicalWriter<string>().WriteBatch(new[] { "a" });
             group.Column(0).LogicalWriter<int>().WriteBatch(new[] { 11, 12 });
-            group.Column(1).LogicalWriter<string>().WriteBatch(new[] { "a", "b" });
+            group.Column(1).LogicalWriter<string>().WriteBatch(new[] { "b" });
             Assert.Equal(2, group.NumRows);
+            Assert.True(group.TotalBytesWritten >= 0);
+            Assert.True(group.TotalCompressedBytes >= 0);
+            group.Close();
+            Assert.True(group.TotalBytesWritten > 0);
             writer.Close();
         }
 
         using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
         using var rowGroup = reader.RowGroup(0);
-        using var values = rowGroup.Column(0).LogicalReader<int>();
-        Assert.Equal(new[] { 11, 12 }, values.ReadAll(2));
+        using var ids = rowGroup.Column(0).LogicalReader<int>();
+        using var labels = rowGroup.Column(1).LogicalReader<string>();
+        Assert.Equal(new[] { 11, 12 }, ids.ReadAll(2));
+        Assert.Equal(new[] { "a", "b" }, labels.ReadAll(2));
     }
 
     [Fact]

@@ -132,6 +132,29 @@ fn finalized_metadata_export_owns_snapshot_and_resets_outputs_on_failure() {
             snapshot,
             crate::parquet_reader::metadata_json(&bytes, None).unwrap()
         );
+        let parsed: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        assert_eq!(parsed["rowGroups"][0]["columns"][0]["numValues"], 2);
+        assert_eq!(
+            parsed["rowGroups"][0]["columns"][0]["statistics"]["numValues"],
+            2
+        );
+        assert_eq!(
+            parsed["rowGroups"][0]["columns"][0]["cryptoMetadata"],
+            serde_json::Value::Null
+        );
+        assert_eq!(parsed["rowGroups"][0]["columns"][1]["numValues"], 2);
+        assert_eq!(
+            parsed["rowGroups"][0]["columns"][1]["statistics"]["nullCount"],
+            1
+        );
+        assert_eq!(
+            parsed["rowGroups"][0]["columns"][1]["statistics"]["numValues"],
+            1
+        );
+        assert_eq!(
+            parsed["rowGroups"][0]["columns"][1]["cryptoMetadata"],
+            serde_json::Value::Null
+        );
         result = std::ptr::dangling_mut();
         length = usize::MAX;
         assert_ne!(
@@ -947,7 +970,7 @@ fn failure_removes_temporary_chunks_and_faults_writer() {
     let mut writer = create(&sink, 1);
     let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
     writer.apply(|w| w.next_column(generation)).unwrap();
-    let path = writer.active.as_ref().unwrap().temporary_path();
+    let path = writer.active_column(0).unwrap().temporary_path();
     writer
         .apply(|w| w.write_batch(generation, 0, &[1], &[]))
         .unwrap();
@@ -1044,9 +1067,9 @@ fn successful_close_removes_staged_column_files() {
     writer
         .apply(|w| w.write_batch(generation, 0, &[1], &[]))
         .unwrap();
-    let first = writer.active.as_ref().unwrap().temporary_path();
+    let first = writer.active_column(0).unwrap().temporary_path();
     writer.apply(|w| w.next_column(generation)).unwrap();
-    let second = writer.active.as_ref().unwrap().temporary_path();
+    let second = writer.active_column(1).unwrap().temporary_path();
     writer
         .apply(|w| w.write_batch(generation, 1, &[], &[0]))
         .unwrap();
@@ -1397,4 +1420,97 @@ fn write_and_read_non_shredded_and_shredded_variant_columns() {
             serde_json::from_slice(&crate::variant::variant_to_json(r2_m, r2_v).unwrap()).unwrap();
         assert_eq!(j2, serde_json::json!({"a": "not_an_int", "b": 123}));
     }
+}
+
+#[test]
+fn encrypted_columns_serialize_crypto_metadata_in_metadata_json() {
+    use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
+    use parquet::encryption::decrypt::FileDecryptionProperties;
+    use parquet::encryption::encrypt::FileEncryptionProperties;
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let footer_key = vec![1u8; 16];
+    let column_key = vec![2u8; 16];
+    let encryption = FileEncryptionProperties::builder(footer_key.clone())
+        .with_plaintext_footer(true)
+        .with_column_key_and_metadata(
+            "optional value",
+            column_key.clone(),
+            b"col-key-meta".to_vec(),
+        )
+        .build()
+        .unwrap();
+    let mut writer = ParquetFileWriter::with_advanced_options_and_encryption(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "id".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "optional value".into(),
+                nullable: true,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ],
+        PsrOptions::default(),
+        "ParquetSharpRust".into(),
+        vec![],
+        WriterAdvancedOptions::default(),
+        Some(encryption),
+    )
+    .unwrap();
+
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    let first = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, first, &[10, 20], &[]))
+        .unwrap();
+    let second = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, second, &[30], &[1, 0]))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let bytes = std::fs::read(output.path()).unwrap();
+    let decryption = FileDecryptionProperties::builder(footer_key)
+        .with_column_key("optional value", column_key)
+        .build()
+        .unwrap();
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &crate::parquet_reader::metadata_json(&bytes, Some(decryption)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        metadata["rowGroups"][0]["columns"][0]["cryptoMetadata"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        metadata["rowGroups"][0]["columns"][1]["cryptoMetadata"],
+        serde_json::json!({
+            "encryptedWithFooterKey": false,
+            "path": ["optional value"],
+            "keyMetadata": "col-key-meta"
+        })
+    );
 }

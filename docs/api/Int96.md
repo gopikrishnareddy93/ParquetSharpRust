@@ -1,6 +1,6 @@
 # Int96
 
-[Scope and compatibility](../compatibility-contract.md)
+[Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Declared public members only; optional defaults and nullable-reference annotations are omitted.
@@ -20,5 +20,4 @@ Framework base: `ValueType` (framework-inherited members excluded).
 | `Int96` | `readonly int B` | ✓ | ✓ |
 | `Int96` | `readonly int C` | ✓ | ✓ |
 
-The three-word scalar layout matches the reference. INT96 column IO and logical
-timestamp conversion remain unsupported; this wrapper does not enable them.
+The three-word scalar layout matches the reference. `PhysicalType.Int96` columns can be read and written through `ColumnReader<Int96>`, `ColumnWriter<Int96>`, `LogicalColumnReader<Int96>`, and `LogicalColumnWriter<Int96>`, and `Arrow.FileReader` coerces `INT96` columns to `TimestampArray` using `ArrowReaderProperties.CoerceInt96TimestampUnit`.

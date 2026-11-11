@@ -24,7 +24,7 @@ public class RandomAccessFile : IDisposable
 
     public Stream Stream { get; }
     public bool LeaveOpen { get; }
-    public long Length
+    public virtual long Length
     {
         get
         {
@@ -36,7 +36,7 @@ public class RandomAccessFile : IDisposable
         }
     }
 
-    public int ReadAt(long position, Span<byte> destination)
+    public virtual int ReadAt(long position, Span<byte> destination)
     {
         if (position < 0) throw new ArgumentOutOfRangeException(nameof(position));
         lock (_gate)
@@ -47,7 +47,7 @@ public class RandomAccessFile : IDisposable
         }
     }
 
-    public void Dispose()
+    public virtual void Dispose()
     {
         lock (_gate)
         {

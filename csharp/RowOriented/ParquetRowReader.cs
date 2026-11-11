@@ -54,10 +54,10 @@ public sealed class ParquetRowReader<TTuple> : IDisposable
     /// <summary>
     /// Reads all rows in the selected row group. Repeated calls read the group again.
     /// </summary>
-    public TTuple[] ReadRows(int rowGroupIndex)
+    public TTuple[] ReadRows(int rowGroup)
     {
         ThrowIfDisposed();
-        using var group = _fileReader.RowGroup(rowGroupIndex);
+        using var group = _fileReader.RowGroup(rowGroup);
         var metadata = group.MetaData;
         var count = GetArrayLength(metadata.NumRows);
         var columns = new Array[_readColumns.Length];
@@ -115,8 +115,9 @@ public sealed class ParquetRowReader<TTuple> : IDisposable
             4 => scalar == typeof(Guid),
             5 => scalar == typeof(DateTime),
             6 => scalar == typeof(TimeSpan) || scalar == typeof(TimeOnly),
-            7 => scalar == typeof(DateOnly),
-            8 or 9 or 10 or 12 => scalar == typeof(byte[]),
+            7 => scalar == typeof(DateOnly) || scalar == typeof(Date) || scalar == typeof(DateTime),
+            8 or 9 or 10 => scalar == typeof(string) || scalar == typeof(byte[]),
+            12 => scalar == typeof(byte[]),
             11 => scalar == typeof(Half),
             0 or 13 => descriptor.PhysicalType switch
             {
@@ -125,7 +126,8 @@ public sealed class ParquetRowReader<TTuple> : IDisposable
                 PhysicalType.Int64 => scalar == typeof(long),
                 PhysicalType.Float => scalar == typeof(float),
                 PhysicalType.Double => scalar == typeof(double),
-                PhysicalType.ByteArray or PhysicalType.FixedLenByteArray => scalar == typeof(byte[]),
+                PhysicalType.ByteArray => scalar == typeof(byte[]) || (descriptor.Logical == 0 && scalar == typeof(string)),
+                PhysicalType.FixedLenByteArray => scalar == typeof(byte[]),
                 _ => false
             },
             _ => false

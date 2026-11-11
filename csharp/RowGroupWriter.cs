@@ -21,16 +21,35 @@ public sealed class RowGroupWriter : IDisposable
     public int NumColumns => ParquetFileWriter.GetNumColumns(_generation);
 
     public long NumRows => ParquetFileWriter.GetNumRows(_generation);
-    public long TotalBytesWritten => throw new NotImplementedException();
-    public long TotalCompressedBytes => throw new NotImplementedException();
+
+    public long TotalBytesWritten
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+            return ParquetFileWriter.GetRowGroupMetrics(_generation, _buffered).TotalBytesWritten;
+        }
+    }
+
+    public long TotalCompressedBytes
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+            return ParquetFileWriter.GetRowGroupMetrics(_generation, _buffered).TotalCompressedBytes;
+        }
+    }
 
     public ColumnWriter NextColumn()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
         if (_closed) throw new InvalidOperationException("The row group writer is closed.");
+        if (_buffered)
+            throw new ParquetException("NextColumn() is not supported on a buffered RowGroupWriter; use Column(i) instead.");
         var index = ParquetFileWriter.GetCurrentColumn(_generation) + 1;
         if ((uint)index >= (uint)_columns.Length)
             throw new InvalidOperationException("All columns have already been requested.");
+        if (_columns[index] != null) return _columns[index]!;
         var column = ParquetFileWriter.NextColumn(_generation);
         _columns[index] = column;
         return column;
@@ -42,6 +61,12 @@ public sealed class RowGroupWriter : IDisposable
         if (_closed) throw new InvalidOperationException("The row group writer is closed.");
         if ((uint)i >= (uint)_columns.Length) throw new ArgumentOutOfRangeException(nameof(i));
         if (_columns[i] != null) return _columns[i]!;
+        if (_buffered)
+        {
+            var bufferedColumn = ParquetFileWriter.OpenColumn(_generation, i);
+            _columns[i] = bufferedColumn;
+            return bufferedColumn;
+        }
         if (i != ParquetFileWriter.GetCurrentColumn(_generation) + 1)
             throw new InvalidOperationException("Columns must be requested in schema order.");
         var column = ParquetFileWriter.NextColumn(_generation);

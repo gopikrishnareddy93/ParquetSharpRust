@@ -41,7 +41,23 @@ public sealed class TestAdvancedEncryption
         using var labels = group.Column(2).LogicalReader<string>();
         Assert.Equal(new[] { 7, 11 }, ids.ReadAll(2));
         Assert.Equal(new string?[] { "hidden", null }, secrets.ReadAll(2));
-        Assert.Equal(new[] { "public-one", "public-two" }, labels.ReadAll(2));
+        Assert.Equal( new[] { "public-one", "public-two" }, labels.ReadAll(2));
+        for (var colIndex = 0; colIndex < 3; ++colIndex)
+        {
+            var actualCrypto = reader.RowGroup(0).MetaData.GetColumnChunkMetaData(colIndex).CryptoMetadata;
+            var expectedCrypto = group.MetaData.GetColumnChunkMetaData(colIndex).CryptoMetadata;
+            if (expectedCrypto == null)
+            {
+                Assert.Null(actualCrypto);
+            }
+            else
+            {
+                Assert.NotNull(actualCrypto);
+                Assert.Equal(expectedCrypto.EncryptedWithFooterKey, actualCrypto!.EncryptedWithFooterKey);
+                Assert.Equal(expectedCrypto.KeyMetadata, actualCrypto.KeyMetadata);
+                Assert.Equal(expectedCrypto.ColumnPath.ToDotVector(), actualCrypto.ColumnPath.ToDotVector());
+            }
+        }
         if (plaintextFooter)
         {
             using var publicAccess = new ParquetSharp.IO.ManagedRandomAccessFile(new MemoryStream(bytes));
