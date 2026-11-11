@@ -108,7 +108,10 @@ public sealed class SchemaDescriptor
         if (node is GroupNode group)
         {
             writer.WriteString("logicalType", group.LogicalType is ListLogicalType ? "list"
-                : group.LogicalType is MapLogicalType ? "map" : "none");
+                : group.LogicalType is MapLogicalType ? "map"
+                : group.LogicalType is VariantLogicalType ? "variant" : "none");
+            if (group.LogicalType is VariantLogicalType variant)
+                writer.WriteNumber("specificationVersion", variant.SpecificationVersion);
             writer.WriteStartArray("children");
             foreach (var field in group.Fields) WriteNode(writer, field, ref index);
             writer.WriteEndArray();
@@ -132,6 +135,10 @@ public sealed class SchemaDescriptor
                 "none" => LogicalType.None(),
                 "list" => LogicalType.List(),
                 "map" => LogicalType.Map(),
+                "variant" => LogicalType.Variant(
+                    node.TryGetProperty("specificationVersion", out var version) && version.ValueKind == JsonValueKind.Number
+                        ? version.GetSByte()
+                        : VariantLogicalType.DefaultSpecificationVersion),
                 var type => throw new NotSupportedException($"Unsupported schema group annotation '{type}'.")
             };
             return new GroupNode(name, repetition, fields, logicalType, fieldId);
@@ -146,6 +153,8 @@ public sealed class SchemaDescriptor
         if (group.Parent == null && (group.Repetition != Repetition.Required || group.LogicalType is not NoneLogicalType))
             throw new NotSupportedException("The schema root must be required and unannotated.");
         if (group.FieldCount == 0) throw new ArgumentException($"Group '{group.Name}' must contain fields.");
+        if (group.LogicalType is VariantLogicalType)
+            ColumnDescriptor.ValidateVariantGroup(group);
         foreach (var field in group.Fields)
         {
             if (field is GroupNode child) AddColumns(child, columns);

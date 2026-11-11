@@ -8,7 +8,7 @@
 
 ParquetSharpRust connects C# to the Rust [`parquet` crate](https://crates.io/crates/parquet) through a native FFI (Foreign Function Interface) layer. It offers [ParquetSharp](https://github.com/G-Research/ParquetSharp)-style APIs backed by Rust rather than Apache Parquet C++.
 
-The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [API reference](docs/api) and [planned support](#planned-support). ParquetSharpRust is independently developed. It is not an official ParquetSharp backend. Migration requires reviewing the documented API differences.
+The current API includes typed column reads and writes, schema and metadata inspection, explicit nested LIST/MAP schemas, non-shredded and shredded Variant columns, flat row-object and tuple mapping, a flat Arrow record-batch/table bridge, and AES-GCM encryption with explicit keys or caller-supplied KMS clients. Coverage varies across these APIs; see the [API reference](docs/api) and [planned support](#planned-support). ParquetSharpRust is independently developed. It is not an official ParquetSharp backend. Migration requires reviewing the documented API differences.
 
 Supported platforms:
 
@@ -214,7 +214,7 @@ Current releases include Windows x64 and glibc-based Linux x64 native libraries 
 
 ### Backend and API coverage
 
-The backend is the Rust `parquet` crate, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas support required/optional groups and canonical three-level LIST/MAP values. Flat class/struct rows and tuple arities 1–7 are supported.
+The backend is the Rust `parquet` crate, not Apache Parquet C++. Replace `using ParquetSharp;` with `using ParquetSharpRust;` only for supported APIs. Explicit schemas support required/optional groups, canonical three-level LIST/MAP values, and non-shredded or shredded Variant groups (`LogicalType.Variant()`). Flat class/struct rows and tuple arities 1–7 are supported.
 
 ### Writer defaults
 
@@ -226,7 +226,7 @@ Readers buffer input and materialize each requested column chunk. Unencrypted wr
 
 ### Logical types and encryption
 
-Nanosecond wrappers preserve exact values without implicit DateTime/TimeSpan truncation. Decimal precision is limited to 29 digits; rescaling truncates toward zero. `Float16` (`Half`) and optional `Null` (`LogicalType.Null()`) follow ParquetSharp's mappings, while `IntervalLogicalType` maps directly to 12-byte `byte[]` in default logical and row/tuple APIs. AES-GCM V1 supports explicit keys and KMS internal key material. External sidecars, master-key rotation, and AES-GCM-CTR are unsupported.
+Nanosecond wrappers preserve exact values without implicit DateTime/TimeSpan truncation. Decimal precision is limited to 29 digits; rescaling truncates toward zero. `Float16` (`Half`) and optional `Null` (`LogicalType.Null()`) follow ParquetSharp's mappings, while `IntervalLogicalType` maps directly to 12-byte `byte[]` in default logical and row/tuple APIs. `LogicalType.Variant()` and `VariantLogicalType` match ParquetSharp's Variant logical type API, and `VariantValue` plus `RowGroupWriter.WriteVariant` / `RowGroupReader.ReadVariant` provide JSON conversion and automatic shredding/unshredding in addition to direct leaf-column access. AES-GCM V1 supports explicit keys and KMS internal key material. External sidecars, master-key rotation, and AES-GCM-CTR are unsupported.
 
 ## Building
 

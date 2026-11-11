@@ -86,9 +86,14 @@ fn schema_tree_json(node: &Type, column_index: &mut usize, output: &mut String) 
         *column_index += 1;
     } else {
         output.push_str(",\"logicalType\":");
+        let mut specification_version = None;
         let logical = match info.logical_type_ref() {
             Some(LogicalType::List) => "list",
             Some(LogicalType::Map) => "map",
+            Some(LogicalType::Variant(variant)) => {
+                specification_version = Some(variant.specification_version.unwrap_or(1));
+                "variant"
+            }
             Some(_) => "unsupported",
             None => match info.converted_type() {
                 ConvertedType::NONE => "none",
@@ -98,6 +103,10 @@ fn schema_tree_json(node: &Type, column_index: &mut usize, output: &mut String) 
             },
         };
         string(logical, output);
+        if let Some(version) = specification_version {
+            output.push_str(",\"specificationVersion\":");
+            output.push_str(&version.to_string());
+        }
         output.push_str(",\"children\":[");
         for (index, child) in node.get_fields().iter().enumerate() {
             if index != 0 {

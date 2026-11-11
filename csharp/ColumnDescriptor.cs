@@ -283,6 +283,10 @@ public sealed class ColumnDescriptor
                         || repeated.Field(1).Name != "value"))
                     throw new NotSupportedException("Invalid canonical LIST or MAP children.");
             }
+            else if (parent.LogicalType is VariantLogicalType)
+            {
+                ValidateVariantGroup(parent as GroupNode);
+            }
             else if (parent.LogicalType is not NoneLogicalType
                 || parent.Repetition == Repetition.Repeated
                     && parent.Parent?.LogicalType is not (ListLogicalType or MapLogicalType))
@@ -290,12 +294,101 @@ public sealed class ColumnDescriptor
         }
     }
 
+    internal static void ValidateVariantGroup(GroupNode? group)
+    {
+        if (group == null || group.Repetition == Repetition.Repeated || group.LogicalType is not VariantLogicalType)
+            throw new NotSupportedException("Variant logical type requires a non-repeated group node.");
+        ValidateVariantFields(group, requireMetadata: true);
+    }
+
+    private static void ValidateVariantFields(GroupNode parent, bool requireMetadata)
+    {
+        PrimitiveNode? metadataField = null;
+        PrimitiveNode? valueField = null;
+        Node? typedValueField = null;
+
+        for (var i = 0; i < parent.FieldCount; ++i)
+        {
+            var field = parent.Field(i);
+            switch (field.Name)
+            {
+                case "metadata" when requireMetadata && metadataField == null:
+                    if (field is not PrimitiveNode metaPrimitive || metaPrimitive.Repetition != Repetition.Required
+                        || metaPrimitive.PhysicalType != PhysicalType.ByteArray || metaPrimitive.LogicalType is not NoneLogicalType)
+                        throw new NotSupportedException($"Variant 'metadata' field in '{parent.Name}' must be a required unannotated BYTE_ARRAY.");
+                    metadataField = metaPrimitive;
+                    break;
+                case "value" when valueField == null:
+                    if (field is not PrimitiveNode valPrimitive || valPrimitive.Repetition == Repetition.Repeated
+                        || valPrimitive.PhysicalType != PhysicalType.ByteArray || valPrimitive.LogicalType is not NoneLogicalType)
+                        throw new NotSupportedException($"Variant 'value' field in '{parent.Name}' must be a non-repeated unannotated BYTE_ARRAY.");
+                    valueField = valPrimitive;
+                    break;
+                case "typed_value" when typedValueField == null:
+                    if (field.Repetition == Repetition.Repeated)
+                        throw new NotSupportedException($"Variant 'typed_value' field in '{parent.Name}' must not be repeated.");
+                    typedValueField = field;
+                    break;
+                default:
+                    throw new NotSupportedException($"Unexpected field '{field.Name}' in Variant group '{parent.Name}'.");
+            }
+        }
+
+        if (requireMetadata && metadataField == null)
+            throw new NotSupportedException($"Variant group '{parent.Name}' is missing required 'metadata' field.");
+        if (valueField == null && typedValueField == null)
+            throw new NotSupportedException($"Variant group '{parent.Name}' must contain 'value' and/or 'typed_value'.");
+        if (valueField != null && typedValueField != null
+            && (valueField.Repetition != Repetition.Optional || typedValueField.Repetition != Repetition.Optional))
+            throw new NotSupportedException($"Variant group '{parent.Name}' must make both 'value' and 'typed_value' optional when both are present.");
+        if (typedValueField != null)
+            ValidateShreddedTypedValue(typedValueField, parent.Name);
+    }
+
+    private static void ValidateShreddedTypedValue(Node typedValue, string parentName)
+    {
+        if (typedValue is PrimitiveNode primitive)
+        {
+            if (primitive.LogicalType is Float16LogicalType or IntervalLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType or NullLogicalType
+                || primitive.PhysicalType == PhysicalType.FixedLenByteArray && primitive.LogicalType is NoneLogicalType)
+                throw new NotSupportedException($"Unsupported primitive type for Variant 'typed_value' in '{parentName}'.");
+            return;
+        }
+        if (typedValue is GroupNode group)
+        {
+            if (group.LogicalType is ListLogicalType)
+            {
+                if (group.FieldCount != 1 || group.Field(0) is not GroupNode listGroup
+                    || listGroup.Repetition != Repetition.Repeated || listGroup.LogicalType is not NoneLogicalType
+                    || listGroup.FieldCount != 1 || listGroup.Field(0) is not GroupNode elementGroup
+                    || elementGroup.Repetition != Repetition.Required || elementGroup.LogicalType is not NoneLogicalType)
+                    throw new NotSupportedException($"Variant shredded array 'typed_value' in '{parentName}' must be a canonical 3-level LIST of required element groups.");
+                ValidateVariantFields(elementGroup, requireMetadata: false);
+                return;
+            }
+            if (group.LogicalType is NoneLogicalType)
+            {
+                if (group.FieldCount == 0)
+                    throw new NotSupportedException($"Variant shredded object 'typed_value' in '{parentName}' must contain at least one field.");
+                for (var i = 0; i < group.FieldCount; ++i)
+                {
+                    if (group.Field(i) is not GroupNode fieldGroup
+                        || fieldGroup.Repetition != Repetition.Required || fieldGroup.LogicalType is not NoneLogicalType)
+                        throw new NotSupportedException($"Variant shredded object field in '{parentName}' must be a required unannotated group.");
+                    ValidateVariantFields(fieldGroup, requireMetadata: false);
+                }
+                return;
+            }
+        }
+        throw new NotSupportedException($"Variant 'typed_value' in '{parentName}' must be a supported primitive, shredded object group, or shredded LIST group.");
+    }
+
     internal bool HasOptionalGroups
     {
         get
         {
             for (var parent = SchemaNode?.Parent; parent?.Parent != null; parent = parent.Parent)
-                if (parent.Repetition == Repetition.Optional && parent.LogicalType is NoneLogicalType)
+                if (parent.Repetition == Repetition.Optional && parent.LogicalType is NoneLogicalType or VariantLogicalType)
                     return true;
             return false;
         }

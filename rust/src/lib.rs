@@ -6,6 +6,7 @@ mod ffi;
 mod parquet_file_writer;
 mod parquet_reader;
 mod schema;
+mod variant;
 mod writer_properties;
 
 #[cfg(test)]

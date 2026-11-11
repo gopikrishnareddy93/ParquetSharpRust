@@ -13,4 +13,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowGroupReader` | Type declaration (class) | ✓ | ✓ |
 | `RowGroupReader` | `ParquetSharp.ColumnReader Column(int i)` | ✓ | ✓ |
 | `RowGroupReader` | `void Dispose()` | ✓ | ✓ |
+| `RowGroupReader` | `ParquetSharp.VariantValue?[] ReadVariant(ParquetSharp.Schema.GroupNode variantNode)` | ✗ | ✓ |
+| `RowGroupReader` | `ParquetSharp.VariantValue?[] ReadVariant(int fieldIndex)` | ✗ | ✓ |
+| `RowGroupReader` | `ParquetSharp.VariantValue?[] ReadVariant(string name)` | ✗ | ✓ |
 | `RowGroupReader` | `property ParquetSharp.RowGroupMetaData MetaData { get; }` | ✓ | ✓ |
+
+`ReadVariant` reads both non-shredded and shredded Variant `GroupNode`s (`LogicalType.Variant(...)`) and unshreds any `typed_value` subtrees into logical `VariantValue?[]` rows. Individual leaf columns (`metadata`, `value`, and shredded `typed_value` leaves) remain readable directly through `Column(int i)`.

@@ -165,4 +165,27 @@ public sealed class TestLogicalType
         using var afterDisposal = descriptor.LogicalType;
         Assert.True(second.Equals(afterDisposal));
     }
+
+    [Fact]
+    public void VariantLogicalTypeMatchesReference()
+    {
+        using var defaultVariant = LogicalType.Variant();
+        var typedDefault = Assert.IsType<VariantLogicalType>(defaultVariant);
+        Assert.Equal(1, VariantLogicalType.DefaultSpecificationVersion);
+        Assert.Equal(1, typedDefault.SpecificationVersion);
+        Assert.Equal(LogicalTypeEnum.Variant, defaultVariant.Type);
+        Assert.Equal("Variant(1)", defaultVariant.ToString());
+        Assert.True(defaultVariant.Equals(LogicalType.Variant(1)));
+
+        using var customVariant = LogicalType.Variant(2);
+        var typedCustom = Assert.IsType<VariantLogicalType>(customVariant);
+        Assert.Equal(2, typedCustom.SpecificationVersion);
+        Assert.Equal("Variant(2)", customVariant.ToString());
+        Assert.False(defaultVariant.Equals(customVariant));
+
+        var exZero = Assert.Throws<ParquetException>(() => LogicalType.Variant(0));
+        Assert.Contains("Specification version must be positive", exZero.Message);
+        var exNegative = Assert.Throws<ParquetException>(() => LogicalType.Variant(-1));
+        Assert.Contains("Specification version must be positive", exNegative.Message);
+    }
 }

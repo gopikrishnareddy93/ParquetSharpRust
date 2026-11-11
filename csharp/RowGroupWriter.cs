@@ -49,6 +49,32 @@ public sealed class RowGroupWriter : IDisposable
         return column;
     }
 
+    public void WriteVariant(VariantValue[] values)
+    {
+        if (values == null) throw new ArgumentNullException(nameof(values));
+        WriteVariant(values.AsSpan());
+    }
+
+    public void WriteVariant(ReadOnlySpan<VariantValue> values)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+        if (_closed) throw new InvalidOperationException("The row group writer is closed.");
+        ParquetFileWriter.WriteVariant(_generation, values);
+    }
+
+    public void WriteVariant(VariantValue?[] values)
+    {
+        if (values == null) throw new ArgumentNullException(nameof(values));
+        WriteVariant(values.AsSpan());
+    }
+
+    public void WriteVariant(ReadOnlySpan<VariantValue?> values)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+        if (_closed) throw new InvalidOperationException("The row group writer is closed.");
+        ParquetFileWriter.WriteVariant(_generation, values);
+    }
+
     public void Close()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));

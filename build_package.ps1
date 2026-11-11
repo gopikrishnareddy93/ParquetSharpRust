@@ -45,11 +45,20 @@ $inventory = foreach ($package in $metadata.packages | Sort-Object name, version
             -or $_.FullName.Substring($packageRoot.Length) -match '[/\\](LICENSES?|LICENCES?)[/\\]'
     })
     if ($files.Count -eq 0) {
-        if ($package.name -ne "flatbuffers" -or $package.version -ne "25.12.19" -or $package.license -ne "Apache-2.0") {
+        $sharedApacheCrates = @(
+            @{ name = "flatbuffers"; version = "25.12.19" },
+            @{ name = "parquet-variant"; version = "60.0.0" },
+            @{ name = "parquet-variant-compute"; version = "60.0.0" },
+            @{ name = "parquet-variant-json"; version = "60.0.0" }
+        )
+        $matched = $sharedApacheCrates | Where-Object {
+            $_.name -eq $package.name -and $_.version -eq $package.version -and $package.license -eq "Apache-2.0"
+        }
+        if (-not $matched) {
             throw "No license files found for $($package.name) $($package.version)."
         }
         if (-not (Test-Path (Join-Path $root "LICENSE.txt") -PathType Leaf)) {
-            throw "The shared Apache-2.0 license for FlatBuffers is missing: LICENSE.txt."
+            throw "The shared Apache-2.0 license for $($package.name) is missing: LICENSE.txt."
         }
     }
     foreach ($file in $files) {

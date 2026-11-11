@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use parquet::basic::{
     DecimalType, IntType, LogicalType, Repetition, TimeType, TimeUnit, TimestampType,
-    Type as PhysicalType,
+    Type as PhysicalType, VariantType,
 };
 use parquet::schema::types::{SchemaDescriptor, Type, TypePtr};
 use serde::Deserialize;
@@ -19,6 +19,7 @@ struct SchemaNode {
     children: Option<Vec<SchemaNode>>,
     column_index: Option<usize>,
     logical_type: Option<String>,
+    specification_version: Option<i8>,
 }
 
 pub(crate) fn writer_schema(
@@ -77,9 +78,41 @@ impl SchemaNode {
         match (&self.children, self.column_index) {
             (Some(children), None) => {
                 let logical = match self.logical_type.as_deref().unwrap_or("none") {
-                    "none" => None,
-                    "list" => Some(LogicalType::List),
-                    "map" => Some(LogicalType::Map),
+                    "none" => {
+                        if self.specification_version.is_some() {
+                            return Err(Error::Argument(
+                                "specificationVersion is only valid for variant groups".into(),
+                            ));
+                        }
+                        None
+                    }
+                    "list" => {
+                        if self.specification_version.is_some() {
+                            return Err(Error::Argument(
+                                "specificationVersion is only valid for variant groups".into(),
+                            ));
+                        }
+                        Some(LogicalType::List)
+                    }
+                    "map" => {
+                        if self.specification_version.is_some() {
+                            return Err(Error::Argument(
+                                "specificationVersion is only valid for variant groups".into(),
+                            ));
+                        }
+                        Some(LogicalType::Map)
+                    }
+                    "variant" => {
+                        let version = self.specification_version.unwrap_or(1);
+                        if version <= 0 {
+                            return Err(Error::Argument(
+                                "Variant specification version must be positive".into(),
+                            ));
+                        }
+                        Some(LogicalType::Variant(VariantType {
+                            specification_version: Some(version),
+                        }))
+                    }
                     _ => return Err(Error::Argument("unsupported group annotation".into())),
                 };
                 if root && logical.is_some() {
@@ -120,7 +153,7 @@ impl SchemaNode {
                 Ok(Arc::new(builder.build()?))
             }
             (None, Some(index)) => {
-                if self.logical_type.is_some() {
+                if self.logical_type.is_some() || self.specification_version.is_some() {
                     return Err(Error::Argument(
                         "leaf types must be supplied by column definitions".into(),
                     ));
@@ -173,7 +206,10 @@ pub(crate) fn validate_value_column(schema: &SchemaDescriptor, index: usize) -> 
         if node.is_group() {
             let info = node.get_basic_info();
             let annotation = info.logical_type_ref();
-            if matches!(annotation, Some(LogicalType::List | LogicalType::Map)) {
+            if matches!(annotation, Some(LogicalType::Variant { .. })) {
+                validate_variant_group_node(node)?;
+                return Ok(());
+            } else if matches!(annotation, Some(LogicalType::List | LogicalType::Map)) {
                 let fields = node.get_fields();
                 if info.repetition() == Repetition::REPEATED
                     || fields.len() != 1
@@ -217,6 +253,293 @@ pub(crate) fn validate_value_column(schema: &SchemaDescriptor, index: usize) -> 
                 "legacy repeated primitive leaves are not supported".into(),
             ));
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_variant_group_node(node: &Type) -> Result<()> {
+    if !node.is_group() {
+        return Err(Error::Argument(
+            "Variant logical type requires a group node".into(),
+        ));
+    }
+    let info = node.get_basic_info();
+    match info.logical_type_ref() {
+        Some(LogicalType::Variant(VariantType {
+            specification_version: Some(version),
+        })) if *version <= 0 => {
+            return Err(Error::Argument(
+                "Variant specification version must be positive".into(),
+            ));
+        }
+        Some(LogicalType::Variant(_)) => {}
+        _ => {
+            return Err(Error::Argument(
+                "expected a group node with Variant logical type".into(),
+            ));
+        }
+    }
+    if info.repetition() == Repetition::REPEATED {
+        return Err(Error::Argument(
+            "Variant group cannot be repeated directly".into(),
+        ));
+    }
+    validate_variant_fields(node, true)
+}
+
+fn validate_variant_fields(node: &Type, is_top_level_variant: bool) -> Result<()> {
+    let fields = node.get_fields();
+    let mut metadata_field = None;
+    let mut value_field = None;
+    let mut typed_value_field = None;
+
+    for field in fields {
+        match field.name() {
+            "metadata" if is_top_level_variant && metadata_field.is_none() => {
+                metadata_field = Some(field.as_ref());
+            }
+            "value" if value_field.is_none() => {
+                value_field = Some(field.as_ref());
+            }
+            "typed_value" if typed_value_field.is_none() => {
+                typed_value_field = Some(field.as_ref());
+            }
+            other => {
+                return Err(Error::Argument(format!(
+                    "unexpected field '{other}' in Variant group '{}'",
+                    node.name()
+                )));
+            }
+        }
+    }
+
+    if is_top_level_variant {
+        let Some(metadata) = metadata_field else {
+            return Err(Error::Argument(format!(
+                "Variant group '{}' must contain a 'metadata' field",
+                node.name()
+            )));
+        };
+        let meta_info = metadata.get_basic_info();
+        if !metadata.is_primitive()
+            || meta_info.repetition() != Repetition::REQUIRED
+            || metadata.get_physical_type() != PhysicalType::BYTE_ARRAY
+            || meta_info.logical_type_ref().is_some()
+            || meta_info.converted_type() != parquet::basic::ConvertedType::NONE
+        {
+            return Err(Error::Argument(format!(
+                "Variant 'metadata' field in '{}' must be a required unannotated BYTE_ARRAY primitive",
+                node.name()
+            )));
+        }
+    }
+
+    if value_field.is_none() && typed_value_field.is_none() {
+        return Err(Error::Argument(format!(
+            "Variant group '{}' must contain at least one of 'value' or 'typed_value'",
+            node.name()
+        )));
+    }
+
+    if let Some(value) = value_field {
+        let val_info = value.get_basic_info();
+        let require_optional = !is_top_level_variant || typed_value_field.is_some();
+        if !value.is_primitive()
+            || val_info.repetition() == Repetition::REPEATED
+            || (require_optional && val_info.repetition() != Repetition::OPTIONAL)
+            || value.get_physical_type() != PhysicalType::BYTE_ARRAY
+            || val_info.logical_type_ref().is_some()
+            || val_info.converted_type() != parquet::basic::ConvertedType::NONE
+        {
+            return Err(Error::Argument(format!(
+                "Variant 'value' field in '{}' must be a {} unannotated BYTE_ARRAY primitive",
+                node.name(),
+                if require_optional {
+                    "optional"
+                } else {
+                    "non-repeated"
+                }
+            )));
+        }
+    }
+
+    if let Some(typed_value) = typed_value_field {
+        validate_shredded_typed_value(typed_value, node.name())?;
+    }
+
+    Ok(())
+}
+
+fn validate_shredded_typed_value(typed_value: &Type, parent_name: &str) -> Result<()> {
+    let info = typed_value.get_basic_info();
+    if info.repetition() != Repetition::OPTIONAL {
+        return Err(Error::Argument(format!(
+            "Variant 'typed_value' field in '{parent_name}' must be optional"
+        )));
+    }
+    if typed_value.is_primitive() {
+        validate_shredded_primitive_type(typed_value, parent_name)
+    } else if matches!(info.logical_type_ref(), Some(LogicalType::List))
+        || info.logical_type_ref().is_none()
+            && info.converted_type() == parquet::basic::ConvertedType::LIST
+    {
+        let fields = typed_value.get_fields();
+        if fields.len() != 1 || !fields[0].is_group() {
+            return Err(Error::Argument(format!(
+                "shredded Variant LIST 'typed_value' in '{parent_name}' must have a single repeated group child"
+            )));
+        }
+        let repeated = fields[0].as_ref();
+        let rep_info = repeated.get_basic_info();
+        if rep_info.repetition() != Repetition::REPEATED
+            || rep_info.logical_type_ref().is_some()
+            || rep_info.converted_type() != parquet::basic::ConvertedType::NONE
+            || repeated.get_fields().len() != 1
+        {
+            return Err(Error::Argument(format!(
+                "shredded Variant LIST repeated group in '{parent_name}' must have a single element group child"
+            )));
+        }
+        let element = repeated.get_fields()[0].as_ref();
+        let elem_info = element.get_basic_info();
+        if !element.is_group()
+            || elem_info.repetition() == Repetition::REPEATED
+            || elem_info.logical_type_ref().is_some()
+            || elem_info.converted_type() != parquet::basic::ConvertedType::NONE
+        {
+            return Err(Error::Argument(format!(
+                "shredded Variant LIST element in '{parent_name}' must be a non-repeated unannotated group"
+            )));
+        }
+        validate_variant_fields(element, false)
+    } else if info.logical_type_ref().is_none()
+        && info.converted_type() == parquet::basic::ConvertedType::NONE
+    {
+        let fields = typed_value.get_fields();
+        if fields.is_empty() {
+            return Err(Error::Argument(format!(
+                "shredded Variant object 'typed_value' in '{parent_name}' must contain at least one field"
+            )));
+        }
+        for field in fields {
+            let field_info = field.get_basic_info();
+            if !field.is_group()
+                || field_info.repetition() == Repetition::REPEATED
+                || field_info.logical_type_ref().is_some()
+                || field_info.converted_type() != parquet::basic::ConvertedType::NONE
+            {
+                return Err(Error::Argument(format!(
+                    "shredded Variant object field '{}' in '{parent_name}' must be a non-repeated unannotated group",
+                    field.name()
+                )));
+            }
+            validate_variant_fields(field, false)?;
+        }
+        Ok(())
+    } else {
+        Err(Error::Argument(format!(
+            "unsupported group annotation on Variant 'typed_value' in '{parent_name}'"
+        )))
+    }
+}
+
+fn validate_shredded_primitive_type(primitive: &Type, parent_name: &str) -> Result<()> {
+    use parquet::basic::ConvertedType;
+    let info = primitive.get_basic_info();
+    let physical = primitive.get_physical_type();
+    let valid = match (physical, info.logical_type_ref(), info.converted_type()) {
+        (PhysicalType::BOOLEAN, None, ConvertedType::NONE) => true,
+        (
+            PhysicalType::INT32,
+            None,
+            ConvertedType::NONE
+            | ConvertedType::INT_8
+            | ConvertedType::INT_16
+            | ConvertedType::INT_32
+            | ConvertedType::DATE
+            | ConvertedType::DECIMAL,
+        ) => true,
+        (
+            PhysicalType::INT32,
+            Some(LogicalType::Integer(IntType {
+                bit_width: 8 | 16 | 32,
+                is_signed: true,
+            })),
+            _,
+        ) => true,
+        (PhysicalType::INT32, Some(LogicalType::Date), _) => true,
+        (PhysicalType::INT32, Some(LogicalType::Decimal(d)), _) => {
+            (1..=9).contains(&d.precision) && (0..=d.precision).contains(&d.scale)
+        }
+        (
+            PhysicalType::INT64,
+            None,
+            ConvertedType::NONE
+            | ConvertedType::INT_64
+            | ConvertedType::DECIMAL
+            | ConvertedType::TIME_MICROS
+            | ConvertedType::TIMESTAMP_MICROS,
+        ) => true,
+        (
+            PhysicalType::INT64,
+            Some(LogicalType::Integer(IntType {
+                bit_width: 64,
+                is_signed: true,
+            })),
+            _,
+        ) => true,
+        (PhysicalType::INT64, Some(LogicalType::Decimal(d)), _) => {
+            (1..=18).contains(&d.precision) && (0..=d.precision).contains(&d.scale)
+        }
+        (
+            PhysicalType::INT64,
+            Some(LogicalType::Time(TimeType {
+                unit: TimeUnit::MICROS,
+                is_adjusted_to_u_t_c: false,
+            })),
+            _,
+        ) => true,
+        (
+            PhysicalType::INT64,
+            Some(LogicalType::Timestamp(TimestampType {
+                unit: TimeUnit::MICROS | TimeUnit::NANOS,
+                ..
+            })),
+            _,
+        ) => true,
+        (PhysicalType::FLOAT, None, ConvertedType::NONE) => true,
+        (PhysicalType::DOUBLE, None, ConvertedType::NONE) => true,
+        (PhysicalType::BYTE_ARRAY, None, ConvertedType::NONE | ConvertedType::UTF8) => true,
+        (PhysicalType::BYTE_ARRAY, Some(LogicalType::String), _) => true,
+        (PhysicalType::FIXED_LEN_BYTE_ARRAY, Some(LogicalType::Uuid), _) => {
+            matches!(primitive, Type::PrimitiveType { type_length: 16, .. })
+        }
+        (PhysicalType::FIXED_LEN_BYTE_ARRAY, Some(LogicalType::Decimal(d)), _) => {
+            let valid_len = matches!(
+                primitive,
+                Type::PrimitiveType {
+                    type_length: 1..=16,
+                    ..
+                }
+            );
+            valid_len && (1..=38).contains(&d.precision) && (0..=d.precision).contains(&d.scale)
+        }
+        (PhysicalType::FIXED_LEN_BYTE_ARRAY, None, ConvertedType::DECIMAL) => {
+            matches!(
+                primitive,
+                Type::PrimitiveType {
+                    type_length: 1..=16,
+                    precision: 1..=38,
+                    ..
+                }
+            )
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(Error::Argument(format!(
+            "unsupported primitive type for Variant 'typed_value' in '{parent_name}'"
+        )));
     }
     Ok(())
 }

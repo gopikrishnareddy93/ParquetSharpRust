@@ -81,6 +81,7 @@ public abstract class Node : IDisposable, IEquatable<Node>
         ListLogicalType => LogicalType.List(),
         MapLogicalType => LogicalType.Map(),
         NullLogicalType => LogicalType.Null(),
+        VariantLogicalType variant => LogicalType.Variant(variant.SpecificationVersion),
         _ => LogicalType.None()
     };
 

@@ -1,6 +1,6 @@
 [package]
 name = "parquet_sharp_rust_ffi"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -12,7 +12,11 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 bytes = "=1.12.1"
 parquet = { version = "=60.0.0", default-features = false, features = ["arrow", "encryption", "snap", "zstd", "flate2-zlib-rs"] }
+parquet-variant = { version = "=60.0.0", default-features = false }
+parquet-variant-compute = { version = "=60.0.0", default-features = false }
+parquet-variant-json = { version = "=60.0.0", default-features = false }
 arrow-array = { version = "=60.0.0", default-features = false }
+arrow-cast = { version = "=60.0.0", default-features = false }
 arrow-schema = { version = "=60.0.0", default-features = false }
 tempfile = "=3.20.0"
 serde = { version = "=1.0.229", features = ["derive"] }

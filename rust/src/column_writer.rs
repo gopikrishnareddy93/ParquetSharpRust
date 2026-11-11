@@ -192,6 +192,82 @@ impl ColumnWriter {
         Ok(())
     }
 
+    pub(crate) fn write_from_reader(
+        &mut self,
+        reader: parquet::column::reader::ColumnReader,
+        num_rows: u64,
+        has_def_levels: bool,
+        has_rep_levels: bool,
+    ) -> Result<()> {
+        if self
+            .rows
+            .checked_add(num_rows)
+            .is_none_or(|rows| rows > self.max_rows)
+        {
+            return Err(ParquetError::General(
+                "maximum row group length exceeded".into(),
+            ));
+        }
+        if num_rows == 0 {
+            return Ok(());
+        }
+        macro_rules! copy_records {
+            ($writer:expr, $reader:expr, $val_ty:ty) => {{
+                let mut def_levels = has_def_levels.then(Vec::new);
+                let mut rep_levels = has_rep_levels.then(Vec::new);
+                let mut values: Vec<$val_ty> = Vec::new();
+                let (_, num_values, _) = $reader.read_records(
+                    usize::MAX,
+                    def_levels.as_mut(),
+                    rep_levels.as_mut(),
+                    &mut values,
+                )?;
+                $writer.write_batch(
+                    &values[..num_values],
+                    def_levels.as_deref(),
+                    rep_levels.as_deref(),
+                )?;
+            }};
+        }
+        match (&mut self.writer, reader) {
+            (
+                PhysicalWriter::BoolColumnWriter(w),
+                parquet::column::reader::ColumnReader::BoolColumnReader(mut r),
+            ) => copy_records!(w, r, bool),
+            (
+                PhysicalWriter::Int32ColumnWriter(w),
+                parquet::column::reader::ColumnReader::Int32ColumnReader(mut r),
+            ) => copy_records!(w, r, i32),
+            (
+                PhysicalWriter::Int64ColumnWriter(w),
+                parquet::column::reader::ColumnReader::Int64ColumnReader(mut r),
+            ) => copy_records!(w, r, i64),
+            (
+                PhysicalWriter::FloatColumnWriter(w),
+                parquet::column::reader::ColumnReader::FloatColumnReader(mut r),
+            ) => copy_records!(w, r, f32),
+            (
+                PhysicalWriter::DoubleColumnWriter(w),
+                parquet::column::reader::ColumnReader::DoubleColumnReader(mut r),
+            ) => copy_records!(w, r, f64),
+            (
+                PhysicalWriter::ByteArrayColumnWriter(w),
+                parquet::column::reader::ColumnReader::ByteArrayColumnReader(mut r),
+            ) => copy_records!(w, r, ByteArray),
+            (
+                PhysicalWriter::FixedLenByteArrayColumnWriter(w),
+                parquet::column::reader::ColumnReader::FixedLenByteArrayColumnReader(mut r),
+            ) => copy_records!(w, r, FixedLenByteArray),
+            _ => {
+                return Err(ParquetError::General(
+                    "mismatched column reader and writer physical types".into(),
+                ));
+            }
+        }
+        self.rows += num_rows;
+        Ok(())
+    }
+
     pub(crate) fn close(self) -> Result<EncodedColumn> {
         let result = self.writer.close()?;
         let storage = Arc::try_unwrap(self.storage)

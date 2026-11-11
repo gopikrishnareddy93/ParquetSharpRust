@@ -1,6 +1,6 @@
 # Schema.GroupNode
 
-Schema trees are usable for construction and metadata traversal, not just signature inspection. Writer support is bounded to required, unannotated groups with supported required/optional scalar leaves; see the [nested schema contract](../../compatibility-contract.md#nested-schema-support).
+Schema trees are usable for construction and metadata traversal, not just signature inspection. Writer support covers required/optional groups, canonical three-level LIST/MAP groups, and non-shredded or shredded Variant groups (`LogicalType.Variant(...)`).
 
 [Scope and compatibility](../../compatibility-contract.md)
 
