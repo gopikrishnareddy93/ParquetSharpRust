@@ -281,6 +281,30 @@ impl PsrType {
             8 => Some(LogicalType::Enum),
             9 => Some(LogicalType::Json),
             10 => Some(LogicalType::Bson),
+            11 => {
+                if physical != PhysicalType::FIXED_LEN_BYTE_ARRAY || self.length != 2 {
+                    return Err(Error::Argument(
+                        "Float16 logical type requires a 2-byte fixed-length byte array".into(),
+                    ));
+                }
+                Some(LogicalType::Float16)
+            }
+            12 => {
+                if physical != PhysicalType::FIXED_LEN_BYTE_ARRAY || self.length != 12 {
+                    return Err(Error::Argument(
+                        "Interval logical type requires a 12-byte fixed-length byte array".into(),
+                    ));
+                }
+                None
+            }
+            13 => {
+                if physical == PhysicalType::FIXED_LEN_BYTE_ARRAY && self.length <= 0 {
+                    return Err(Error::Argument(
+                        "Fixed-length byte array requires a positive length".into(),
+                    ));
+                }
+                Some(LogicalType::Unknown)
+            }
             _ => return Err(Error::Argument("unsupported logical type".into())),
         };
         let mut builder = Type::primitive_type_builder(name, physical)
@@ -296,7 +320,136 @@ impl PsrType {
             builder = builder
                 .with_precision(self.precision)
                 .with_scale(self.scale);
+        } else if self.logical == 12 {
+            builder = builder.with_converted_type(parquet::basic::ConvertedType::INTERVAL);
         }
         Ok(Arc::new(builder.build()?))
+    }
+}
+
+pub(crate) fn strip_non_arrow_leaf_annotations(node: &TypePtr) -> Result<TypePtr> {
+    let info = node.get_basic_info();
+    if node.is_primitive() {
+        if matches!(
+            info.logical_type_ref(),
+            Some(LogicalType::Float16 | LogicalType::Unknown)
+        ) || info.converted_type() == parquet::basic::ConvertedType::INTERVAL
+        {
+            let mut builder = Type::primitive_type_builder(node.name(), node.get_physical_type())
+                .with_repetition(info.repetition())
+                .with_id(info.has_id().then(|| info.id()))
+                .with_length(
+                    if let Type::PrimitiveType { type_length, .. } = node.as_ref() {
+                        *type_length
+                    } else {
+                        -1
+                    },
+                );
+            if let Type::PrimitiveType {
+                precision, scale, ..
+            } = node.as_ref()
+                && *precision >= 0
+            {
+                builder = builder.with_precision(*precision).with_scale(*scale);
+            }
+            return Ok(Arc::new(builder.build()?));
+        }
+        return Ok(Arc::clone(node));
+    }
+
+    let fields = node
+        .get_fields()
+        .iter()
+        .map(strip_non_arrow_leaf_annotations)
+        .collect::<Result<Vec<_>>>()?;
+    let mut builder = Type::group_type_builder(node.name())
+        .with_logical_type(info.logical_type_ref().cloned())
+        .with_converted_type(info.converted_type())
+        .with_id(info.has_id().then(|| info.id()))
+        .with_fields(fields);
+    if info.has_repetition() {
+        builder = builder.with_repetition(info.repetition());
+    }
+    Ok(Arc::new(builder.build()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parquet::basic::ConvertedType;
+
+    #[test]
+    fn float16_interval_and_null_fields_validate_and_strip_for_arrow() {
+        let float16 = PsrType {
+            physical: 6,
+            logical: 11,
+            length: 2,
+            ..Default::default()
+        }
+        .field("half", true, -1)
+        .unwrap();
+        assert_eq!(
+            float16.get_basic_info().logical_type_ref(),
+            Some(&LogicalType::Float16)
+        );
+
+        assert!(
+            PsrType {
+                physical: 6,
+                logical: 11,
+                length: 4,
+                ..Default::default()
+            }
+            .field("bad_half", true, -1)
+            .is_err()
+        );
+
+        let interval = PsrType {
+            physical: 6,
+            logical: 12,
+            length: 12,
+            ..Default::default()
+        }
+        .field("interval", true, -1)
+        .unwrap();
+        assert_eq!(
+            interval.get_basic_info().converted_type(),
+            ConvertedType::INTERVAL
+        );
+
+        assert!(
+            PsrType {
+                physical: 6,
+                logical: 12,
+                length: 8,
+                ..Default::default()
+            }
+            .field("bad_interval", true, -1)
+            .is_err()
+        );
+
+        let null_field = PsrType {
+            physical: 1,
+            logical: 13,
+            ..Default::default()
+        }
+        .field("nil", true, -1)
+        .unwrap();
+        assert_eq!(
+            null_field.get_basic_info().logical_type_ref(),
+            Some(&LogicalType::Unknown)
+        );
+
+        let root = Arc::new(
+            Type::group_type_builder("schema")
+                .with_fields(vec![float16, interval, null_field])
+                .build()
+                .unwrap(),
+        );
+        let stripped = strip_non_arrow_leaf_annotations(&root).unwrap();
+        for field in stripped.get_fields() {
+            assert_eq!(field.get_basic_info().logical_type_ref(), None);
+            assert_eq!(field.get_basic_info().converted_type(), ConvertedType::NONE);
+        }
     }
 }

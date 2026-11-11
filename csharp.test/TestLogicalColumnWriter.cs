@@ -14,7 +14,8 @@ public sealed class TestLogicalColumnWriter
             Values(short.MinValue, short.MaxValue), Values(ushort.MinValue, ushort.MaxValue),
             Values(int.MinValue, int.MaxValue), Values(uint.MinValue, uint.MaxValue),
             Values(long.MinValue, long.MaxValue), Values(ulong.MinValue, ulong.MaxValue),
-            Values(-1.5f, 2.5f), Values(-1.5, 2.5), Values(Guid.Empty, new Guid("01234567-89ab-cdef-0123-456789abcdef")),
+            Values((Half)(-1.5f), (Half)2.5f), Values(-1.5f, 2.5f), Values(-1.5, 2.5),
+            Values(Guid.Empty, new Guid("01234567-89ab-cdef-0123-456789abcdef")),
             Values(-123.45m, 678.90m), Values(DateTime.UnixEpoch.AddDays(-1), DateTime.UnixEpoch.AddDays(1)),
             Values(TimeSpan.Zero, TimeSpan.FromHours(12)), Values(new DateOnly(1969, 1, 1), new DateOnly(2026, 1, 1)),
             Values(TimeOnly.MinValue, new TimeOnly(12, 34, 56))

@@ -31,11 +31,13 @@ public sealed class TestArrow
             new UInt32Array.Builder().Append(uint.MinValue).AppendNull().Append(uint.MaxValue).Append(0).Build(),
             new Int64Array.Builder().Append(long.MinValue).AppendNull().Append(long.MaxValue).Append(0).Build(),
             new UInt64Array.Builder().Append(ulong.MinValue).AppendNull().Append(ulong.MaxValue).Append(0).Build(),
+            new HalfFloatArray.Builder().Append((Half)(-1.5f)).AppendNull().Append(Half.NaN).Append((Half)2.25f).Build(),
             new FloatArray.Builder().Append(float.NegativeInfinity).AppendNull().Append(float.NaN).Append(1.5f).Build(),
             new DoubleArray.Builder().Append(double.NegativeInfinity).AppendNull().Append(double.NaN).Append(1.5).Build(),
             new StringArray.Builder().Append("zero").AppendNull().Append("").Append("last").Build(),
             new BinaryArray.Builder().Append(new byte[] { 0, 255 }.AsSpan()).AppendNull().Append(ReadOnlySpan<byte>.Empty).Append(new byte[] { 5 }.AsSpan()).Build(),
-            new Date32Array.Builder().Append(new DateOnly(1960, 1, 1)).AppendNull().Append(new DateOnly(1970, 1, 1)).Append(new DateOnly(2026, 10, 25)).Build()
+            new Date32Array.Builder().Append(new DateOnly(1960, 1, 1)).AppendNull().Append(new DateOnly(1970, 1, 1)).Append(new DateOnly(2026, 10, 25)).Build(),
+            new NullArray(4)
         };
         var schema = new ArrowSchema(arrays.Select((a, i) => new Field("column" + i, a.Data.DataType, true)), null);
         using var batch = new RecordBatch(schema, arrays, 4);
@@ -488,7 +490,7 @@ public sealed class TestArrow
             BooleanArray a => a.GetValue(i), Int8Array a => a.GetValue(i), UInt8Array a => a.GetValue(i),
             Int16Array a => a.GetValue(i), UInt16Array a => a.GetValue(i), Int32Array a => a.GetValue(i),
             UInt32Array a => a.GetValue(i), Int64Array a => a.GetValue(i), UInt64Array a => a.GetValue(i),
-            FloatArray a => a.GetValue(i), DoubleArray a => a.GetValue(i), StringArray a => a.GetString(i),
+            HalfFloatArray a => a.GetValue(i), FloatArray a => a.GetValue(i), DoubleArray a => a.GetValue(i), StringArray a => a.GetString(i),
             BinaryArray a => a.GetBytes(i).ToArray(), Date32Array a => a.GetValue(i),
             _ => throw new NotSupportedException()
         };

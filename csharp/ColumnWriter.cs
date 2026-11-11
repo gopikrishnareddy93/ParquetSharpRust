@@ -82,6 +82,7 @@ public class ColumnWriter : IDisposable
         if (type == typeof(ulong)) return Value<ulong>();
         if (type == typeof(float)) return Value<float>();
         if (type == typeof(double)) return Value<double>();
+        if (type == typeof(Half)) return Value<Half>();
         if (type == typeof(Guid)) return Value<Guid>();
         if (type == typeof(decimal)) return Value<decimal>();
         if (type == typeof(DateTime)) return Value<DateTime>();

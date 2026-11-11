@@ -36,12 +36,18 @@ public sealed class ColumnDescriptor
             StringLogicalType => typeof(string),
             DecimalLogicalType => typeof(decimal),
             UuidLogicalType => typeof(Guid),
+            Float16LogicalType => node.PhysicalType == PhysicalType.FixedLenByteArray && node.TypeLength == 2
+                ? typeof(Half)
+                : throw new NotSupportedException($"Unsupported physical/logical combination for schema leaf '{node.Name}'."),
+            IntervalLogicalType => node.PhysicalType == PhysicalType.FixedLenByteArray && node.TypeLength == 12
+                ? typeof(byte[])
+                : throw new NotSupportedException($"Unsupported physical/logical combination for schema leaf '{node.Name}'."),
             TimestampLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(DateTimeNanos),
             TimestampLogicalType => typeof(DateTime),
             TimeLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(TimeSpanNanos),
             TimeLogicalType => typeof(TimeSpan),
             DateLogicalType => typeof(DateOnly),
-            NoneLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType => node.PhysicalType switch
+            NoneLogicalType or NullLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType => node.PhysicalType switch
             {
                 PhysicalType.Boolean => typeof(bool),
                 PhysicalType.Int32 => typeof(int),
@@ -49,6 +55,7 @@ public sealed class ColumnDescriptor
                 PhysicalType.Float => typeof(float),
                 PhysicalType.Double => typeof(double),
                 PhysicalType.ByteArray => typeof(byte[]),
+                PhysicalType.FixedLenByteArray when node.LogicalType is NoneLogicalType or NullLogicalType && node.TypeLength > 0 => typeof(byte[]),
                 _ => throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}.")
             },
             _ => throw new NotSupportedException($"Unsupported leaf annotation {node.LogicalType.Type}.")
@@ -78,6 +85,7 @@ public sealed class ColumnDescriptor
         else if (Type == typeof(long) || Type == typeof(ulong)) { Physical = 2; Logical = 1; BitWidth = 64; Signed = Type == typeof(long); }
         else if (Type == typeof(float)) Physical = 3;
         else if (Type == typeof(double)) Physical = 4;
+        else if (Type == typeof(Half)) { Physical = 6; Logical = 11; Length = column.Length == -1 ? 2 : column.Length; }
         else if (Type == typeof(string)) { Physical = 5; Logical = 2; }
         else if (Type == typeof(byte[])) Physical = 5;
         else if (Type == typeof(Guid)) { Physical = 6; Logical = 4; Length = column.Length == -1 ? 16 : column.Length; }
@@ -106,14 +114,40 @@ public sealed class ColumnDescriptor
         else if (Type == typeof(TimeOnly)) { Physical = 2; Logical = 6; Unit = TimeUnit.Micros; Adjusted = true; }
         else throw new NotSupportedException($"Unsupported logical type {Type}.");
 
-        if (column.Length != -1 && Type != typeof(decimal) && Type != typeof(Guid))
-            throw new ArgumentException("Length can only be set for decimal or Guid.");
+        if (column.Length != -1 && Type != typeof(decimal) && Type != typeof(Guid) && Type != typeof(Half) && Type != typeof(byte[]))
+            throw new ArgumentException("Length can only be set for fixed-length columns.");
         if (Type == typeof(Guid) && Length != 16) throw new ArgumentException("Guid requires length 16.");
+        if (Type == typeof(Half) && Length != 2) throw new ArgumentException("Half requires length 2.");
+        if (Type == typeof(byte[]) && column.Length != -1 && logical is not IntervalLogicalType)
+        {
+            if (column.Length <= 0)
+                throw new ArgumentOutOfRangeException(nameof(column), "Fixed-length byte array length must be positive.");
+            if (logical is not (null or NoneLogicalType or NullLogicalType))
+                throw new ArgumentException("Length can only be set for fixed-length columns.");
+            Physical = 6;
+            Length = column.Length;
+        }
         if (logical is NoneLogicalType)
         {
             if (Logical >= 3)
                 throw new NotSupportedException("Removing the logical annotation for this type is not supported.");
             Logical = 0;
+        }
+        else if (logical is NullLogicalType && (
+            Type == typeof(bool) || Type == typeof(int) || Type == typeof(long) ||
+            Type == typeof(float) || Type == typeof(double) || Type == typeof(string) || Type == typeof(byte[])))
+        {
+            Logical = 13;
+            BitWidth = 0;
+            Signed = false;
+        }
+        else if (logical is IntervalLogicalType && Type == typeof(byte[]))
+        {
+            if (column.Length is not (-1 or 12))
+                throw new ArgumentException("Interval requires length 12.");
+            Physical = 6;
+            Logical = 12;
+            Length = 12;
         }
         else if (logical is TimestampLogicalType timestamp && (Type == typeof(DateTime) || Type == typeof(DateTimeNanos)))
         { Unit = timestamp.TimeUnit; Adjusted = timestamp.IsAdjustedToUtc; }
@@ -123,13 +157,14 @@ public sealed class ColumnDescriptor
         {
             if (integer.BitWidth != BitWidth || integer.IsSigned != Signed) throw new NotSupportedException("Integer overrides must match the managed integer type.");
         }
-        else if (logical is EnumLogicalType && Type == typeof(byte[])) Logical = 8;
-        else if (logical is JsonLogicalType && Type == typeof(byte[])) Logical = 9;
-        else if (logical is BsonLogicalType && Type == typeof(byte[])) Logical = 10;
+        else if (logical is EnumLogicalType && Type == typeof(byte[]) && Physical == 5) Logical = 8;
+        else if (logical is JsonLogicalType && Type == typeof(byte[]) && Physical == 5) Logical = 9;
+        else if (logical is BsonLogicalType && Type == typeof(byte[]) && Physical == 5) Logical = 10;
         else if (logical != null && !(
             logical is DecimalLogicalType && Type == typeof(decimal) ||
             logical is StringLogicalType && Type == typeof(string) ||
             logical is UuidLogicalType && Type == typeof(Guid) ||
+            logical is Float16LogicalType && Type == typeof(Half) ||
             logical is DateLogicalType && Logical == 7))
             throw new NotSupportedException($"Logical override {logical.GetType().Name} is not supported for {Type}.");
 
@@ -173,6 +208,9 @@ public sealed class ColumnDescriptor
             "enum" => 8,
             "json" => 9,
             "bson" => 10,
+            "float16" => 11,
+            "interval" => 12,
+            "null" => 13,
             "unsupported" => uint.MaxValue,
             _ => 0
         };
@@ -196,7 +234,8 @@ public sealed class ColumnDescriptor
     public int TypeLength => Length;
     public int TypePrecision => Logical == 3 ? Precision : -1;
     public int TypeScale => Logical == 3 ? Scale : -1;
-    public SortOrder SortOrder => Logical == 3 ? SortOrder.Signed
+    public SortOrder SortOrder => Logical is 12 or 13 ? SortOrder.Unknown
+        : Logical is 3 or 11 ? SortOrder.Signed
         : Physical == 5 || Physical == 6 || Logical == 1 && !Signed ? SortOrder.Unsigned : SortOrder.Signed;
     public ColumnOrder ColumnOrder => ParquetSharpRust.ColumnOrder.TypeDefinedOrder;
     public Schema.Node SchemaNode { get; internal set; } = null!;
@@ -351,6 +390,9 @@ public sealed class ColumnDescriptor
         8 => LogicalType.Enum(),
         9 => LogicalType.Json(),
         10 => LogicalType.Bson(),
+        11 => LogicalType.Float16(),
+        12 => LogicalType.Interval(),
+        13 => LogicalType.Null(),
         _ => throw new InvalidOperationException("Unsupported logical type.")
     };
 

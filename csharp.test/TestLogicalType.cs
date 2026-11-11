@@ -10,9 +10,14 @@ public sealed class TestLogicalType
     [Fact]
     public void TypeDescriptionsAndEqualityMatchReference()
     {
-        var values = new List<LogicalType> { LogicalType.None(), LogicalType.String(), LogicalType.Uuid(), LogicalType.Date() };
+        var values = new List<LogicalType>
+        {
+            LogicalType.None(), LogicalType.String(), LogicalType.Uuid(), LogicalType.Date(),
+            LogicalType.Interval(), LogicalType.Null(), LogicalType.Float16()
+        };
         var reference = new List<ParquetSharp.LogicalType> {
-            ParquetSharp.LogicalType.None(), ParquetSharp.LogicalType.String(), ParquetSharp.LogicalType.Uuid(), ParquetSharp.LogicalType.Date()
+            ParquetSharp.LogicalType.None(), ParquetSharp.LogicalType.String(), ParquetSharp.LogicalType.Uuid(), ParquetSharp.LogicalType.Date(),
+            ParquetSharp.LogicalType.Interval(), ParquetSharp.LogicalType.Null(), ParquetSharp.LogicalType.Float16()
         };
         foreach (var width in new[] { 8, 16, 32, 64 })
         {
@@ -119,7 +124,7 @@ public sealed class TestLogicalType
         var types = new[]
         {
             typeof(bool), typeof(sbyte), typeof(byte), typeof(short), typeof(ushort),
-            typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(float),
+            typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(Half), typeof(float),
             typeof(double), typeof(string), typeof(byte[]), typeof(Guid),
             typeof(DateTime), typeof(TimeSpan)
         };
@@ -131,7 +136,7 @@ public sealed class TestLogicalType
             Assert.True(ParquetSharp.LogicalTypeFactory.Default.TryGetParquetTypes(type, out var expected));
             Assert.Equal((int)expected.Item2, (int)actual.Item2);
             Assert.Equal((int)expected.Item3, (int)actual.Item3);
-            Assert.Equal((int)expected.Item1.Type, (int)actual.Item1.Type);
+            Assert.Equal((int)expected.Item1!.Type, (int)actual.Item1!.Type);
         }
         Assert.True(ours.IsSupported(typeof(int?)));
         Assert.True(ours.TryGetParquetTypes(typeof(int?), out var nullable));

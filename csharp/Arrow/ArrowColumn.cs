@@ -29,6 +29,7 @@ internal abstract class ArrowColumn
         CheckExtension(field);
         return field.DataType.TypeId switch
         {
+            ArrowTypeId.Null => new NullColumn(field),
             ArrowTypeId.Boolean => Scalar<bool, BooleanArray, BooleanArray.Builder>(field, (a, i) => ((BooleanArray)a).GetValue(i)),
             ArrowTypeId.Int8 => Scalar<sbyte, Int8Array, Int8Array.Builder>(field, (a, i) => ((Int8Array)a).GetValue(i)),
             ArrowTypeId.UInt8 => Scalar<byte, UInt8Array, UInt8Array.Builder>(field, (a, i) => ((UInt8Array)a).GetValue(i)),
@@ -38,6 +39,7 @@ internal abstract class ArrowColumn
             ArrowTypeId.UInt32 => Scalar<uint, UInt32Array, UInt32Array.Builder>(field, (a, i) => ((UInt32Array)a).GetValue(i)),
             ArrowTypeId.Int64 => Scalar<long, Int64Array, Int64Array.Builder>(field, (a, i) => ((Int64Array)a).GetValue(i)),
             ArrowTypeId.UInt64 => Scalar<ulong, UInt64Array, UInt64Array.Builder>(field, (a, i) => ((UInt64Array)a).GetValue(i)),
+            ArrowTypeId.HalfFloat => Scalar<Half, HalfFloatArray, HalfFloatArray.Builder>(field, (a, i) => ((HalfFloatArray)a).GetValue(i)),
             ArrowTypeId.Float => Scalar<float, FloatArray, FloatArray.Builder>(field, (a, i) => ((FloatArray)a).GetValue(i)),
             ArrowTypeId.Double => Scalar<double, DoubleArray, DoubleArray.Builder>(field, (a, i) => ((DoubleArray)a).GetValue(i)),
             ArrowTypeId.String => new ReferenceColumn<string>(field,
@@ -77,6 +79,8 @@ internal abstract class ArrowColumn
             },
             StringLogicalType => StringType.Default,
             DateLogicalType => Date32Type.Default,
+            NullLogicalType => NullType.Default,
+            Float16LogicalType => HalfFloatType.Default,
             DecimalLogicalType number => new Decimal128Type(number.Precision, number.Scale),
             TimeLogicalType time => time.TimeUnit == ParquetSharpRust.TimeUnit.Millis
                 ? new Time32Type(ArrowTimeUnit.Millisecond) : new Time64Type(ArrowTimeUnit.Microsecond),
@@ -372,5 +376,31 @@ internal abstract class ArrowColumn
         }
         private readonly Func<IArrowArray, int, T?> _get;
         private readonly Func<T?[], IArrowArray> _build;
+    }
+
+    private sealed class NullColumn : ArrowColumn
+    {
+        internal NullColumn(Field field) : base(field) =>
+            Column = new Column(field.IsNullable ? typeof(int?) : typeof(int), field.Name, LogicalType.Null());
+        internal override Column Column { get; }
+        internal override void Validate(IArrowArray array, int offset, int length) => CheckArray(array, offset, length);
+        internal override void Write(ColumnWriter writer, IArrowArray array, int offset, int length)
+        {
+            if (Field.IsNullable)
+            {
+                using var logical = writer.LogicalWriter<int?>();
+                logical.WriteBatch(new int?[length]);
+            }
+            else
+            {
+                using var logical = writer.LogicalWriter<int>();
+                logical.WriteBatch(System.Array.Empty<int>());
+            }
+        }
+        internal override IArrowArray Read(ColumnReader reader, int length)
+        {
+            if (reader.Skip(length) != length) throw new ParquetException("Column ended before the declared row count.");
+            return new NullArray(length);
+        }
     }
 }

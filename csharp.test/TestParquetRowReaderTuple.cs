@@ -103,6 +103,7 @@ public sealed class TestParquetRowReaderTuple
         RoundTrip(new[] { uint.MinValue, uint.MaxValue });
         RoundTrip(new[] { long.MinValue, long.MaxValue });
         RoundTrip(new[] { ulong.MinValue, ulong.MaxValue });
+        RoundTrip(new[] { (Half)(-1.25f), (Half)2.5f });
         RoundTrip(new[] { -1.25f, 2.5f });
         RoundTrip(new[] { -1.25, 2.5 });
         RoundTrip(new[] { -123.45m, 6.78m }, LogicalType.Decimal(12, 2));
@@ -127,6 +128,7 @@ public sealed class TestParquetRowReaderTuple
         RoundTrip(new uint?[] { uint.MaxValue, null });
         RoundTrip(new long?[] { long.MinValue, null });
         RoundTrip(new ulong?[] { ulong.MaxValue, null });
+        RoundTrip(new Half?[] { (Half)1.25f, null });
         RoundTrip(new float?[] { 1.25f, null });
         RoundTrip(new double?[] { 2.5, null });
         RoundTrip(new decimal?[] { 12.34m, null }, LogicalType.Decimal(12, 2));

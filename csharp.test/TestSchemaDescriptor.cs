@@ -11,7 +11,8 @@ public sealed class TestSchemaDescriptor
     {
         var types = new[] {
             typeof(bool), typeof(bool?), typeof(sbyte), typeof(byte?), typeof(short), typeof(ushort?),
-            typeof(int), typeof(uint?), typeof(long), typeof(ulong?), typeof(float), typeof(double?),
+            typeof(int), typeof(uint?), typeof(long), typeof(ulong?), typeof(Half), typeof(Half?),
+            typeof(float), typeof(double?),
             typeof(string), typeof(byte[]), typeof(Guid), typeof(Guid?), typeof(DateTime),
             typeof(DateTime?), typeof(TimeSpan), typeof(TimeSpan?), typeof(DateOnly), typeof(DateOnly?),
             typeof(TimeOnly), typeof(TimeOnly?)
@@ -96,6 +97,86 @@ public sealed class TestSchemaDescriptor
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Float16IntervalAndNullSchemasMatchReferenceAndRoundTrip(bool encrypted)
+    {
+        using var halfNode = new Schema.PrimitiveNode("half", Repetition.Optional, LogicalType.Float16(), PhysicalType.FixedLenByteArray, 2);
+        using var intervalNode = new Schema.PrimitiveNode("interval", Repetition.Optional, LogicalType.Interval(), PhysicalType.FixedLenByteArray, 12);
+        using var nullNode = new Schema.PrimitiveNode("nil", Repetition.Optional, LogicalType.Null(), PhysicalType.Int32);
+        using var root = new Schema.GroupNode("schema", Repetition.Required, new Schema.Node[] { halfNode, intervalNode, nullNode });
+
+        using var refHalfNode = new ParquetSharp.Schema.PrimitiveNode("half", ParquetSharp.Repetition.Optional, ParquetSharp.LogicalType.Float16(), ParquetSharp.PhysicalType.FixedLenByteArray, 2);
+        using var refIntervalNode = new ParquetSharp.Schema.PrimitiveNode("interval", ParquetSharp.Repetition.Optional, ParquetSharp.LogicalType.Interval(), ParquetSharp.PhysicalType.FixedLenByteArray, 12);
+        using var refNullNode = new ParquetSharp.Schema.PrimitiveNode("nil", ParquetSharp.Repetition.Optional, ParquetSharp.LogicalType.Null(), ParquetSharp.PhysicalType.Int32);
+        using var refRoot = new ParquetSharp.Schema.GroupNode("schema", ParquetSharp.Repetition.Required, new ParquetSharp.Schema.Node[] { refHalfNode, refIntervalNode, refNullNode });
+
+        var key = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        using var encryption = new FileEncryptionPropertiesBuilder(key).Build();
+        using var writerPropsBuilder = new WriterPropertiesBuilder();
+        if (encrypted) writerPropsBuilder.Encryption(encryption);
+        using var writerProps = writerPropsBuilder.Build();
+
+        using var refEncryption = new ParquetSharp.FileEncryptionPropertiesBuilder(key).Build();
+        using var refPropsBuilder = new ParquetSharp.WriterPropertiesBuilder();
+        if (encrypted) refPropsBuilder.Encryption(refEncryption);
+        using var refProps = refPropsBuilder.Build();
+
+        var intervalBytes = new byte[] { 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0 };
+        using var stream = new MemoryStream();
+        using var refStream = new MemoryStream();
+        using (var writer = new ParquetFileWriter(stream, root, writerProps, leaveOpen: true))
+        using (var reference = new ParquetSharp.ParquetFileWriter(refStream, refRoot, refProps, leaveOpen: true))
+        {
+            for (var index = 0; index < 3; ++index)
+            {
+                AssertDescriptor(reference.ColumnDescriptor(index), writer.ColumnDescriptor(index));
+                var actualTypes = writer.ColumnDescriptor(index).GetSystemTypes(LogicalTypeFactory.Default, null, false);
+                if (index == 1)
+                {
+                    Assert.Equal(typeof(byte[]), actualTypes.Item3);
+                    Assert.Throws<ArgumentOutOfRangeException>(() =>
+                        reference.ColumnDescriptor(index).GetSystemTypes(ParquetSharp.LogicalTypeFactory.Default, null, false));
+                }
+                else
+                {
+                    var expectedTypes = reference.ColumnDescriptor(index).GetSystemTypes(ParquetSharp.LogicalTypeFactory.Default, null, false);
+                    Assert.Equal(expectedTypes.Item3, actualTypes.Item3);
+                }
+            }
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<Half?>().WriteBatch(new Half?[] { (Half)(-1.5f), null, (Half)2.25f });
+            group.NextColumn().LogicalWriter<byte[]?>().WriteBatch(new byte[]?[] { intervalBytes, null, new byte[12] });
+            group.NextColumn().LogicalWriter<int?>().WriteBatch(new int?[] { null, null, null });
+            writer.Close();
+        }
+
+        using var decryption = new FileDecryptionPropertiesBuilder().FooterKey(key).Build();
+        using var readerProps = ReaderProperties.GetDefaultReaderProperties();
+        if (encrypted) readerProps.FileDecryptionProperties = decryption;
+
+        using var refDecryption = new ParquetSharp.FileDecryptionPropertiesBuilder().FooterKey(key).Build();
+        using var refReaderProps = ParquetSharp.ReaderProperties.GetDefaultReaderProperties();
+        if (encrypted) refReaderProps.FileDecryptionProperties = refDecryption;
+
+        using var reader = new ParquetFileReader(new MemoryStream(stream.ToArray()), readerProps);
+        using var refReader = new ParquetSharp.ParquetFileReader(new ParquetSharp.IO.ManagedRandomAccessFile(new MemoryStream(stream.ToArray())), refReaderProps);
+        for (var index = 0; index < 3; ++index)
+            AssertDescriptor(refReader.FileMetaData.Schema.Column(index), reader.FileMetaData.Schema.Column(index), parsedMetadata: true);
+
+        using var rowGroup = reader.RowGroup(0);
+        Assert.Equal(new Half?[] { (Half)(-1.5f), null, (Half)2.25f }, rowGroup.Column(0).LogicalReader<Half?>().ReadAll(3));
+        var readIntervals = rowGroup.Column(1).LogicalReader<byte[]?>().ReadAll(3);
+        Assert.Equal(intervalBytes, readIntervals[0]);
+        Assert.Null(readIntervals[1]);
+        Assert.Equal(new byte[12], readIntervals[2]);
+        Assert.Equal(new int?[] { null, null, null }, rowGroup.Column(2).LogicalReader<int?>().ReadAll(3));
+
+        using var refRowGroup = refReader.RowGroup(0);
+        Assert.Equal(new Half?[] { (Half)(-1.5f), null, (Half)2.25f }, refRowGroup.Column(0).LogicalReader<Half?>().ReadAll(3));
+    }
+
     private static void AssertDescriptorSame(ColumnDescriptor expected, ColumnDescriptor actual)
     {
         Assert.Equal(expected.Name, actual.Name);
@@ -119,13 +200,24 @@ public sealed class TestSchemaDescriptor
             Assert.Equal(-1, actual.TypeLength);
         }
         else Assert.Equal(expected.TypeLength, actual.TypeLength);
-        Assert.Equal(expected.TypePrecision, actual.TypePrecision);
-        Assert.Equal(expected.TypeScale, actual.TypeScale);
+        using var expectedLogical = expected.LogicalType;
+        using var actualLogical = actual.LogicalType;
+        if (parsedMetadata && expectedLogical is ParquetSharp.IntervalLogicalType)
+        {
+            // ParquetSharp also reads absent precision/scale on legacy ConvertedType-only fields as 0.
+            Assert.Equal(0, expected.TypePrecision);
+            Assert.Equal(-1, actual.TypePrecision);
+            Assert.Equal(0, expected.TypeScale);
+            Assert.Equal(-1, actual.TypeScale);
+        }
+        else
+        {
+            Assert.Equal(expected.TypePrecision, actual.TypePrecision);
+            Assert.Equal(expected.TypeScale, actual.TypeScale);
+        }
         using var expectedPath = expected.Path;
         using var actualPath = actual.Path;
         Assert.Equal(expectedPath.ToDotVector(), actualPath.ToDotVector());
-        using var expectedLogical = expected.LogicalType;
-        using var actualLogical = actual.LogicalType;
         Assert.Equal(expectedLogical.GetType().Name, actualLogical.GetType().Name);
         if (expectedLogical is ParquetSharp.IntLogicalType integer)
         {

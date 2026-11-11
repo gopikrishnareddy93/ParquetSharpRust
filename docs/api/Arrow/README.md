@@ -6,8 +6,8 @@ The API matrices in this directory document **signature availability**. Supporte
 
 ## Supported data
 
-The reader and writer support Boolean, signed/unsigned 8/16/32/64-bit integers,
-Float, Double, String, Binary, Date32/Date64, Decimal32/64/128/256,
+The reader and writer support Null, Boolean, signed/unsigned 8/16/32/64-bit integers,
+HalfFloat, Float, Double, String, Binary, Date32/Date64, Decimal32/64/128/256,
 Time32 (seconds/milliseconds), Time64 (microseconds), Duration, and
 millisecond/microsecond Timestamp arrays.
 Nulls, sliced arrays, and independently chunked table columns are supported.
@@ -19,6 +19,8 @@ writing a row group.
 
 | Arrow type | Exact supported mapping and limits |
 |---|---|
+| Null | Optional Parquet NULL (`LogicalType.Null()` on `INT32`). Arrow `Null` fields must be nullable; required `Null` fields are rejected. |
+| HalfFloat | Parquet FLOAT16 (`LogicalType.Float16()` on 2-byte `FIXED_LEN_BYTE_ARRAY`). |
 | Decimal32/64/128/256 | Parquet DECIMAL with unchanged precision/scale; precision 1..29, scale 0..min(precision, 28), and each unscaled magnitude at most `2^96 - 1`. Narrow Arrow decimal types retain their own precision limits. Out-of-precision or out-of-range values fail, never truncate. |
 | Date64 | Parquet DATE. Raw millisecond values must be exact whole days, including negative/pre-epoch values; sub-day values fail. |
 | Time32 second/millisecond | Parquet TIME(MILLIS), with exact seconds-to-milliseconds expansion. Values must be nonnegative and less than one day. |

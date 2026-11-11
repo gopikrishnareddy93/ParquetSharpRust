@@ -11,3 +11,5 @@ Inherited members: [ParquetSharp.LogicalType](LogicalType.md).
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |
 |---|---|:---:|:---:|
 | `Float16LogicalType` | Type declaration (class) | ✓ | ✓ |
+
+`LogicalType.Float16()` maps `Half` and `Half?` to 2-byte `FIXED_LEN_BYTE_ARRAY` storage with `SortOrder.Signed`, matching ParquetSharp across column, row/tuple, nested, encrypted, and Arrow (`HalfFloat`) APIs.

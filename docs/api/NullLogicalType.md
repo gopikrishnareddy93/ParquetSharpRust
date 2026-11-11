@@ -11,3 +11,5 @@ Inherited members: [ParquetSharp.LogicalType](LogicalType.md).
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |
 |---|---|:---:|:---:|
 | `NullLogicalType` | Type declaration (class) | ✓ | ✓ |
+
+`LogicalType.Null()` (`LogicalTypeEnum.Nil`) represents the Parquet `UNKNOWN` (always-null) logical annotation with `SortOrder.Unknown`. Matching ParquetSharp, `LogicalTypeFactory.GetSystemTypes` requires `Null` columns to be optional (`Repetition.Optional`) and maps them to the nullable CLR counterpart of the underlying physical type (such as `int?` for `PhysicalType.Int32`).

@@ -212,7 +212,12 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
             Some(LogicalType::Json) => "json",
             Some(LogicalType::Bson) => "bson",
             Some(LogicalType::Uuid) => "uuid",
-            None => "none",
+            Some(LogicalType::Float16) => "float16",
+            Some(LogicalType::Unknown) => "null",
+            None => match column.converted_type() {
+                ConvertedType::INTERVAL => "interval",
+                _ => "none",
+            },
             Some(_) => "unsupported",
         };
         string(logical, &mut output);
@@ -512,18 +517,18 @@ fn encrypted_column_json(
     decryption: Arc<FileDecryptionProperties>,
 ) -> Result<Vec<u8>> {
     let bytes = Bytes::copy_from_slice(data);
-    let options =
-        ArrowReaderOptions::new().with_file_decryption_properties(Arc::clone(&decryption));
-    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(bytes, options)?;
-    if row_group_index >= builder.metadata().num_row_groups() {
+    let metadata = ParquetMetaDataReader::new()
+        .with_decryption_properties(Some(Arc::clone(&decryption)))
+        .parse_and_finish(&bytes)?;
+    if row_group_index >= metadata.num_row_groups() {
         return Err(Error::Argument("row group index is out of range".into()));
     }
-    let schema = builder.parquet_schema();
+    let schema = metadata.file_metadata().schema_descr();
     if column_index >= schema.num_columns() {
         return Err(Error::Argument("column index is out of range".into()));
     }
     crate::schema::validate_value_column(schema, column_index)?;
-    let column = schema.column(column_index);
+    let column = schema.column(column_index).clone();
     let max_definition_level = column.max_def_level();
     if column.max_rep_level() > 0 {
         return Err(Error::Argument(
@@ -542,7 +547,15 @@ fn encrypted_column_json(
             optional_groups.push(node.get_basic_info().repetition() == Repetition::OPTIONAL);
         }
     }
-    let projection = ProjectionMask::leaves(schema, [column_index]);
+    let reader_schema = Arc::new(parquet::schema::types::SchemaDescriptor::new(
+        crate::schema::strip_non_arrow_leaf_annotations(&schema.root_schema_ptr())?,
+    ));
+    let options = ArrowReaderOptions::new()
+        .with_skip_arrow_metadata(true)
+        .with_parquet_schema(Arc::clone(&reader_schema))
+        .with_file_decryption_properties(decryption);
+    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(bytes, options)?;
+    let projection = ProjectionMask::leaves(&reader_schema, [column_index]);
     let reader = builder
         .with_row_groups(vec![row_group_index])
         .with_projection(projection)

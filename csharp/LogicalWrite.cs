@@ -30,6 +30,12 @@ internal static class LogicalWrite<T>
             BinaryPrimitives.WriteSingleLittleEndian(buffer.Append(4), Unsafe.As<T, float>(ref value));
         else if (typeof(T) == typeof(double))
             BinaryPrimitives.WriteDoubleLittleEndian(buffer.Append(8), Unsafe.As<T, double>(ref value));
+        else if (typeof(T) == typeof(Half))
+        {
+            var destination = buffer.Append(6);
+            BinaryPrimitives.WriteInt32LittleEndian(destination, 2);
+            BinaryPrimitives.WriteHalfLittleEndian(destination.Slice(4), Unsafe.As<T, Half>(ref value));
+        }
         else if (typeof(T) == typeof(string))
         {
             var text = Unsafe.As<T, string?>(ref value);
@@ -40,6 +46,8 @@ internal static class LogicalWrite<T>
         {
             var bytes = Unsafe.As<T, byte[]?>(ref value);
             if (bytes == null) return false;
+            if (descriptor.Physical == 6 && bytes.Length != descriptor.Length)
+                throw new ArgumentException($"Fixed-length byte array column '{descriptor.Name}' requires {descriptor.Length} bytes, got {bytes.Length}.");
             var destination = buffer.Append(checked(4 + bytes.Length));
             BinaryPrimitives.WriteInt32LittleEndian(destination, bytes.Length);
             bytes.AsSpan().CopyTo(destination.Slice(4));
@@ -85,6 +93,7 @@ internal static class LogicalWrite<T>
         else if (typeof(T) == typeof(ulong?)) return Optional<ulong>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(float?)) return Optional<float>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(double?)) return Optional<double>(buffer, ref value, descriptor);
+        else if (typeof(T) == typeof(Half?)) return Optional<Half>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(Guid?)) return Optional<Guid>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(decimal?)) return Optional<decimal>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(DateTime?)) return Optional<DateTime>(buffer, ref value, descriptor);
