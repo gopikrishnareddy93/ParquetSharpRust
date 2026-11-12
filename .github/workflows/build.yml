@@ -163,6 +163,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Smoke test failed for $framework." }
           }
       - name: Stage native binary and symbols
+        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           RID: ${{ matrix.rid }}
@@ -176,12 +177,14 @@ jobs:
             Copy-Item "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb" $destination
           }
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: native-${{ matrix.rid }}
           path: artifacts/native
 
   package:
     needs: native
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -261,6 +264,7 @@ jobs:
 
   package-consumption:
     needs: package
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
