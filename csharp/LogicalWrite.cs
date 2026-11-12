@@ -60,6 +60,34 @@ internal static class LogicalWrite<T>
             BinaryPrimitives.WriteInt32LittleEndian(destination, bytes.Length);
             bytes.AsSpan().CopyTo(destination.Slice(4));
         }
+        else if (typeof(T) == typeof(ByteArray))
+        {
+            var byteArray = Unsafe.As<T, ByteArray>(ref value);
+            if (descriptor.Physical == 6 && byteArray.Length != descriptor.Length)
+                throw new ArgumentException($"Fixed-length byte array column '{descriptor.Name}' requires {descriptor.Length} bytes, got {byteArray.Length}.");
+            var destination = buffer.Append(checked(4 + byteArray.Length));
+            BinaryPrimitives.WriteInt32LittleEndian(destination, byteArray.Length);
+            if (byteArray.Length > 0)
+            {
+                unsafe
+                {
+                    new ReadOnlySpan<byte>((void*)byteArray.Pointer, byteArray.Length).CopyTo(destination.Slice(4));
+                }
+            }
+        }
+        else if (typeof(T) == typeof(FixedLenByteArray))
+        {
+            var fixedBytes = Unsafe.As<T, FixedLenByteArray>(ref value);
+            var destination = buffer.Append(checked(4 + descriptor.Length));
+            BinaryPrimitives.WriteInt32LittleEndian(destination, descriptor.Length);
+            if (descriptor.Length > 0)
+            {
+                unsafe
+                {
+                    new ReadOnlySpan<byte>((void*)fixedBytes.Pointer, descriptor.Length).CopyTo(destination.Slice(4));
+                }
+            }
+        }
         else if (typeof(T) == typeof(Guid))
         {
             var destination = buffer.Append(20);
@@ -119,6 +147,8 @@ internal static class LogicalWrite<T>
         else if (typeof(T) == typeof(TimeSpanNanos?)) return Optional<TimeSpanNanos>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(DateOnly?)) return Optional<DateOnly>(buffer, ref value, descriptor);
         else if (typeof(T) == typeof(TimeOnly?)) return Optional<TimeOnly>(buffer, ref value, descriptor);
+        else if (typeof(T) == typeof(ByteArray?)) return Optional<ByteArray>(buffer, ref value, descriptor);
+        else if (typeof(T) == typeof(FixedLenByteArray?)) return Optional<FixedLenByteArray>(buffer, ref value, descriptor);
         else throw new NotSupportedException($"Unsupported conversion for {typeof(T)}.");
         return true;
     }

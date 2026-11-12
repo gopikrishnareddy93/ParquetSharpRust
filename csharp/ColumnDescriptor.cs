@@ -46,7 +46,7 @@ public sealed class ColumnDescriptor
             TimestampLogicalType => typeof(DateTime),
             TimeLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(TimeSpanNanos),
             TimeLogicalType => typeof(TimeSpan),
-            DateLogicalType => typeof(DateOnly),
+            DateLogicalType => typeof(Date),
             EnumLogicalType or JsonLogicalType => node.PhysicalType == PhysicalType.ByteArray
                 ? typeof(string)
                 : throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}."),
@@ -92,7 +92,13 @@ public sealed class ColumnDescriptor
         else if (Type == typeof(double)) Physical = 4;
         else if (Type == typeof(Half)) { Physical = 6; Logical = 11; Length = column.Length == -1 ? 2 : column.Length; }
         else if (Type == typeof(string)) { Physical = 5; Logical = 2; }
-        else if (Type == typeof(byte[])) Physical = 5;
+        else if (Type == typeof(byte[]) || Type == typeof(ByteArray)) Physical = 5;
+        else if (Type == typeof(FixedLenByteArray))
+        {
+            Physical = 6;
+            if (column.Length <= 0 && logical is not IntervalLogicalType)
+                throw new ArgumentOutOfRangeException(nameof(column), "Fixed-length byte array length must be positive.");
+        }
         else if (Type == typeof(Guid)) { Physical = 6; Logical = 4; Length = column.Length == -1 ? 16 : column.Length; }
         else if (Type == typeof(decimal))
         {
@@ -119,11 +125,12 @@ public sealed class ColumnDescriptor
         else if (Type == typeof(TimeOnly)) { Physical = 2; Logical = 6; Unit = TimeUnit.Micros; Adjusted = true; }
         else throw new NotSupportedException($"Unsupported logical type {Type}.");
 
-        if (column.Length != -1 && Type != typeof(decimal) && Type != typeof(Guid) && Type != typeof(Half) && Type != typeof(byte[]))
+        if (column.Length != -1 && Type != typeof(decimal) && Type != typeof(Guid) && Type != typeof(Half)
+            && Type != typeof(byte[]) && Type != typeof(FixedLenByteArray))
             throw new ArgumentException("Length can only be set for fixed-length columns.");
         if (Type == typeof(Guid) && Length != 16) throw new ArgumentException("Guid requires length 16.");
         if (Type == typeof(Half) && Length != 2) throw new ArgumentException("Half requires length 2.");
-        if (Type == typeof(byte[]) && column.Length != -1 && logical is not IntervalLogicalType)
+        if ((Type == typeof(byte[]) || Type == typeof(FixedLenByteArray)) && column.Length != -1 && logical is not IntervalLogicalType)
         {
             if (column.Length <= 0)
                 throw new ArgumentOutOfRangeException(nameof(column), "Fixed-length byte array length must be positive.");
@@ -140,13 +147,14 @@ public sealed class ColumnDescriptor
         }
         else if (logical is NullLogicalType && (
             Type == typeof(bool) || Type == typeof(int) || Type == typeof(long) ||
-            Type == typeof(float) || Type == typeof(double) || Type == typeof(string) || Type == typeof(byte[])))
+            Type == typeof(float) || Type == typeof(double) || Type == typeof(string) ||
+            Type == typeof(byte[]) || Type == typeof(ByteArray) || Type == typeof(FixedLenByteArray)))
         {
             Logical = 13;
             BitWidth = 0;
             Signed = false;
         }
-        else if (logical is IntervalLogicalType && Type == typeof(byte[]))
+        else if (logical is IntervalLogicalType && (Type == typeof(byte[]) || Type == typeof(FixedLenByteArray)))
         {
             if (column.Length is not (-1 or 12))
                 throw new ArgumentException("Interval requires length 12.");
@@ -169,9 +177,9 @@ public sealed class ColumnDescriptor
         {
             if (integer.BitWidth != BitWidth || integer.IsSigned != Signed) throw new NotSupportedException("Integer overrides must match the managed integer type.");
         }
-        else if (logical is EnumLogicalType && (Type == typeof(byte[]) || Type == typeof(string)) && Physical == 5) Logical = 8;
-        else if (logical is JsonLogicalType && (Type == typeof(byte[]) || Type == typeof(string)) && Physical == 5) Logical = 9;
-        else if (logical is BsonLogicalType && (Type == typeof(byte[]) || Type == typeof(string)) && Physical == 5) Logical = 10;
+        else if (logical is EnumLogicalType && (Type == typeof(byte[]) || Type == typeof(ByteArray) || Type == typeof(string)) && Physical == 5) Logical = 8;
+        else if (logical is JsonLogicalType && (Type == typeof(byte[]) || Type == typeof(ByteArray) || Type == typeof(string)) && Physical == 5) Logical = 9;
+        else if (logical is BsonLogicalType && (Type == typeof(byte[]) || Type == typeof(ByteArray) || Type == typeof(string)) && Physical == 5) Logical = 10;
         else if (logical != null && !(
             logical is DecimalLogicalType && Type == typeof(decimal) ||
             logical is StringLogicalType && Type == typeof(string) ||
@@ -251,15 +259,16 @@ public sealed class ColumnDescriptor
         : Physical == 5 || Physical == 6 || Logical == 1 && !Signed ? SortOrder.Unsigned : SortOrder.Signed;
     public ColumnOrder ColumnOrder => ParquetSharpRust.ColumnOrder.TypeDefinedOrder;
     public Schema.Node SchemaNode { get; internal set; } = null!;
-    public ValueTuple<Type, Type, Type> GetSystemTypes(LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride) =>
+    public (Type physicalType, Type logicalType, Type elementType) GetSystemTypes(LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride) =>
         GetSystemTypes(typeFactory, columnLogicalTypeOverride, false);
 
-    public ValueTuple<Type, Type, Type> GetSystemTypes(
+    public (Type physicalType, Type logicalType, Type elementType) GetSystemTypes(
         LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride, bool useNesting)
     {
         if (typeFactory == null) throw new ArgumentNullException(nameof(typeFactory));
         EnsureSupportedNesting();
-        var (logicalType, physicalType) = typeFactory.GetSystemTypes(this, columnLogicalTypeOverride);
+        var (first, second) = typeFactory.GetSystemTypes(this, columnLogicalTypeOverride);
+        var (physicalType, logicalType) = NormalizeSystemTypes(first, second, PhysicalType);
         var elementType = System.Nullable.GetUnderlyingType(logicalType) ?? logicalType;
         for (Schema.Node? node = SchemaNode; node?.Parent != null; node = node.Parent)
         {
@@ -277,6 +286,31 @@ public sealed class ColumnDescriptor
         }
         return (physicalType, logicalType, elementType);
     }
+
+    private static (Type physicalType, Type logicalType) NormalizeSystemTypes(
+        Type first, Type second, PhysicalType physicalType)
+    {
+        if (first == second) return (first, second);
+        if (IsPhysicalCandidate(first, second, physicalType) && !IsPhysicalCandidate(second, first, physicalType))
+            return (first, second);
+        return (second, first);
+    }
+
+    private static bool IsPhysicalCandidate(Type candidate, Type other, PhysicalType physicalType) =>
+        physicalType switch
+        {
+            PhysicalType.Boolean => candidate == typeof(bool),
+            PhysicalType.Int32 => candidate == typeof(int),
+            PhysicalType.Int64 => candidate == typeof(long),
+            PhysicalType.Int96 => candidate == typeof(Int96),
+            PhysicalType.Float => candidate == typeof(float),
+            PhysicalType.Double => candidate == typeof(double),
+            PhysicalType.ByteArray => candidate == typeof(ByteArray)
+                || (candidate == typeof(byte[]) && other != typeof(ByteArray)),
+            PhysicalType.FixedLenByteArray => candidate == typeof(FixedLenByteArray)
+                || (candidate == typeof(byte[]) && other != typeof(FixedLenByteArray)),
+            _ => false
+        };
 
     internal void EnsureSupportedNesting()
     {

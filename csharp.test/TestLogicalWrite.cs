@@ -540,4 +540,283 @@ public sealed class TestLogicalWrite
             File.Delete(referencePath);
         }
     }
+
+    [Fact]
+    public void CustomLogicalTypeAndWriteConverterFactoriesSupportRequiredStringsNullCoercionAndByteLimits()
+    {
+        var typeFactory = new SdloLogicalTypeFactory();
+        var columns = new[]
+        {
+            new Column(typeof(string), "name"),
+            new Column(typeof(ByteArray), "raw_bytes"),
+            new Column(typeof(Date), "event_date"),
+        };
+
+        var nodes = new Schema.Node[columns.Length];
+        for (var i = 0; i < columns.Length; ++i)
+        {
+            nodes[i] = columns[i].CreateSchemaNode(typeFactory);
+        }
+        using var schemaNode = new Schema.GroupNode("schema", Repetition.Required, nodes);
+        var nameNode = Assert.IsType<Schema.PrimitiveNode>(schemaNode.Fields[0]);
+        var rawNode = Assert.IsType<Schema.PrimitiveNode>(schemaNode.Fields[1]);
+        var dateNode = Assert.IsType<Schema.PrimitiveNode>(schemaNode.Fields[2]);
+        Assert.Equal(Repetition.Required, nameNode.Repetition);
+        Assert.Equal(PhysicalType.ByteArray, nameNode.PhysicalType);
+        Assert.IsType<StringLogicalType>(nameNode.LogicalType);
+        Assert.Equal(Repetition.Required, rawNode.Repetition);
+        Assert.Equal(PhysicalType.ByteArray, rawNode.PhysicalType);
+        Assert.IsType<NoneLogicalType>(rawNode.LogicalType);
+        Assert.Equal(Repetition.Required, dateNode.Repetition);
+        Assert.Equal(PhysicalType.Int32, dateNode.PhysicalType);
+        Assert.IsType<DateLogicalType>(dateNode.LogicalType);
+
+        using var stream = new MemoryStream();
+        using var writerProps = new WriterPropertiesBuilder().Compression(Compression.Snappy).Build();
+        var converterFactory = new SdloWriteConverterFactory(maxStringBytes: 16);
+        using (var writer = new ParquetFileWriter(stream, schemaNode, writerProps, leaveOpen: true))
+        {
+            writer.LogicalTypeFactory = typeFactory;
+            writer.LogicalWriteConverterFactory = converterFactory;
+
+            using var rowGroup = writer.AppendBufferedRowGroup();
+
+            // Column 0: StringLogicalType with null string on Repetition.Required -> coerced to "" and counted
+            using (var col0 = rowGroup.Column(0).LogicalWriter())
+            {
+                var visitedType = col0.Apply(new WriterElementTypeVisitor());
+                Assert.Equal(typeof(string), visitedType);
+                ((LogicalColumnWriter<string>)col0).WriteBatch(new string[] { "alpha", null!, "beta" });
+            }
+
+            // Column 1: Raw ByteArray physical target
+            using (var byteBuffer = new ByteBuffer(64))
+            using (var col1 = rowGroup.Column(1).LogicalWriter())
+            {
+                var visitedType = col1.Apply(new WriterElementTypeVisitor());
+                Assert.Equal(typeof(ByteArray), visitedType);
+                var b0 = LogicalWrite.FromByteArray(new byte[] { 1, 2, 3 }, byteBuffer);
+                var b1 = default(ByteArray);
+                var b2 = LogicalWrite.FromByteArray(new byte[] { 9, 8 }, byteBuffer);
+                ((LogicalColumnWriter<ByteArray>)col1).WriteBatch(new[] { b0, b1, b2 });
+            }
+
+            // Column 2: DateLogicalType -> LogicalColumnWriter<Date> (not DateOnly) when created from GroupNode
+            using (var col2 = rowGroup.Column(2).LogicalWriter())
+            {
+                var visitedType = col2.Apply(new WriterElementTypeVisitor());
+                Assert.Equal(typeof(Date), visitedType);
+                ((LogicalColumnWriter<Date>)col2).WriteBatch(new[]
+                {
+                    new Date(1970, 1, 1),
+                    new Date(2024, 2, 29),
+                    new Date(2026, 4, 20),
+                });
+            }
+
+            rowGroup.Close();
+            writer.Close();
+        }
+
+        Assert.Equal(9, converterFactory.TotalStringBytesWritten); // "alpha" (5) + "" (0) + "beta" (4)
+
+        stream.Position = 0;
+        using var reader = new ParquetFileReader(stream);
+        using var readGroup = reader.RowGroup(0);
+
+        Assert.Equal(new[] { "alpha", "", "beta" }, readGroup.Column(0).LogicalReader<string>().ReadAll(3));
+        var readBytes = readGroup.Column(1).LogicalReader<byte[]>().ReadAll(3);
+        Assert.Equal(new byte[] { 1, 2, 3 }, readBytes[0]);
+        Assert.Empty(readBytes[1]);
+        Assert.Equal(new byte[] { 9, 8 }, readBytes[2]);
+
+        var untypedDateReader = readGroup.Column(2).LogicalReader();
+        Assert.IsType<LogicalColumnReader<Date>>(untypedDateReader);
+        Assert.Equal(new[]
+        {
+            new Date(1970, 1, 1),
+            new Date(2024, 2, 29),
+            new Date(2026, 4, 20),
+        }, ((LogicalColumnReader<Date>)untypedDateReader).ReadAll(3));
+
+        Assert.Equal(new[]
+        {
+            new Date(1970, 1, 1),
+            new Date(2024, 2, 29),
+            new Date(2026, 4, 20),
+        }, readGroup.Column(2).LogicalReader<Date>().ReadAll(3));
+
+        // Verify exceeding MaxStringPropertyBytes throws custom exception from converter delegate
+        using var overflowStream = new MemoryStream();
+        using var overflowWriter = new ParquetFileWriter(overflowStream, schemaNode, writerProps, leaveOpen: true)
+        {
+            LogicalTypeFactory = typeFactory,
+            LogicalWriteConverterFactory = new SdloWriteConverterFactory(maxStringBytes: 4)
+        };
+        using var overflowGroup = overflowWriter.AppendRowGroup();
+        using var overflowCol = overflowGroup.NextColumn().LogicalWriter<string>();
+        Assert.Throws<InvalidDataException>(() => overflowCol.WriteBatch(new[] { "too_long" }));
+    }
+
+    [Fact]
+    public void TypeBasedLogicalTypeFactoryOverrideAndTypedByteArrayColumnWriterRoundTrip()
+    {
+        var typeFactory = new TypeBasedByteArrayLogicalTypeFactory();
+        Assert.True(typeFactory.IsSupported(typeof(ByteArray)));
+        using var node0 = new Column(typeof(string), "s").CreateSchemaNode(typeFactory);
+        using var node1 = new Column(typeof(ByteArray), "b").CreateSchemaNode(typeFactory);
+        using var node2 = new Column(typeof(Date), "d").CreateSchemaNode(typeFactory);
+        using var schemaNode = new Schema.GroupNode("schema", Repetition.Required, new[] { node0, node1, node2 });
+
+        using var stream = new MemoryStream();
+        using var props = new WriterPropertiesBuilder().Build();
+        using (var writer = new ParquetFileWriter(stream, schemaNode, props, leaveOpen: true))
+        {
+            writer.LogicalTypeFactory = typeFactory;
+            using var rg = writer.AppendRowGroup();
+            using var byteBuffer = new ByteBuffer(64);
+            using (var col0 = (ColumnWriter<ByteArray>)rg.NextColumn())
+            {
+                var s0 = LogicalWrite.FromString("first", byteBuffer);
+                var s1 = LogicalWrite.FromString("second", byteBuffer);
+                col0.WriteBatch(new[] { s0, s1 });
+            }
+            using (var col1 = (ColumnWriter<ByteArray>)rg.NextColumn())
+            {
+                var b0 = LogicalWrite.FromByteArray(new byte[] { 4, 5 }, byteBuffer);
+                var b1 = default(ByteArray);
+                col1.WriteBatch(new[] { b0, b1 });
+            }
+            // DateAsDateOnly = true on writer creates LogicalColumnWriter<DateOnly>
+            writer.LogicalTypeFactory = new LogicalTypeFactory { DateAsDateOnly = true };
+            using (var col2 = rg.NextColumn().LogicalWriter())
+            {
+                Assert.IsType<LogicalColumnWriter<DateOnly>>(col2);
+                ((LogicalColumnWriter<DateOnly>)col2).WriteBatch(new[] { new DateOnly(2020, 5, 6), new DateOnly(2021, 7, 8) });
+            }
+            writer.Close();
+        }
+
+        stream.Position = 0;
+        using var reader = new ParquetFileReader(stream);
+        using var readRg = reader.RowGroup(0);
+        Assert.Equal(new[] { "first", "second" }, readRg.Column(0).LogicalReader<string>().ReadAll(2));
+        var readBytes = readRg.Column(1).LogicalReader<byte[]>().ReadAll(2);
+        Assert.Equal(new byte[] { 4, 5 }, readBytes[0]);
+        Assert.Empty(readBytes[1]);
+        Assert.Equal(new[] { new Date(2020, 5, 6), new Date(2021, 7, 8) }, readRg.Column(2).LogicalReader<Date>().ReadAll(2));
+    }
+
+    private sealed class TypeBasedByteArrayLogicalTypeFactory : LogicalTypeFactory
+    {
+        public override bool TryGetParquetTypes(
+            Type logicalSystemType,
+            out (LogicalType logicalType, Repetition repetition, PhysicalType physicalType) entry)
+        {
+            if (logicalSystemType == typeof(ByteArray))
+            {
+                entry = (LogicalType.None(), Repetition.Required, PhysicalType.ByteArray);
+                return true;
+            }
+            if (logicalSystemType == typeof(string))
+            {
+                entry = (LogicalType.String(), Repetition.Required, PhysicalType.ByteArray);
+                return true;
+            }
+            return base.TryGetParquetTypes(logicalSystemType, out entry);
+        }
+
+        public override (Type physicalType, Type logicalType) GetSystemTypes(ColumnDescriptor descriptor)
+        {
+            if (descriptor.LogicalType is StringLogicalType)
+            {
+                return (typeof(ByteArray), typeof(string));
+            }
+            if (descriptor.LogicalType is NoneLogicalType && descriptor.PhysicalType == PhysicalType.ByteArray)
+            {
+                return (typeof(ByteArray), typeof(ByteArray));
+            }
+            return base.GetSystemTypes(descriptor);
+        }
+    }
+
+    private sealed class WriterElementTypeVisitor : ILogicalColumnWriterVisitor<Type>
+    {
+        public Type OnLogicalColumnWriter<TValue>(LogicalColumnWriter<TValue> columnWriter) => typeof(TValue);
+    }
+
+    private sealed class SdloLogicalTypeFactory : LogicalTypeFactory
+    {
+        public override bool TryGetParquetTypes(
+            Type logicalSystemType,
+            out (LogicalType logicalType, Repetition repetition, PhysicalType physicalType) entry)
+        {
+            if (logicalSystemType == typeof(ByteArray))
+            {
+                entry = (LogicalType.None(), Repetition.Required, PhysicalType.ByteArray);
+                return true;
+            }
+            if (logicalSystemType == typeof(string))
+            {
+                entry = (LogicalType.String(), Repetition.Required, PhysicalType.ByteArray);
+                return true;
+            }
+            return base.TryGetParquetTypes(logicalSystemType, out entry);
+        }
+
+        public override (Type physicalType, Type logicalType) GetSystemTypes(
+            ColumnDescriptor descriptor,
+            Type? columnLogicalTypeOverride)
+        {
+            if (descriptor.LogicalType is StringLogicalType)
+            {
+                return (typeof(ByteArray), typeof(string));
+            }
+            if (descriptor.LogicalType is NoneLogicalType && descriptor.PhysicalType == PhysicalType.ByteArray)
+            {
+                return (typeof(ByteArray), typeof(ByteArray));
+            }
+            return base.GetSystemTypes(descriptor, columnLogicalTypeOverride);
+        }
+    }
+
+    private sealed class SdloWriteConverterFactory : LogicalWriteConverterFactory
+    {
+        private readonly int _maxStringBytes;
+
+        public SdloWriteConverterFactory(int maxStringBytes)
+        {
+            _maxStringBytes = maxStringBytes;
+        }
+
+        public int TotalStringBytesWritten { get; private set; }
+
+        public override Delegate GetConverter<TLogical, TPhysical>(ColumnDescriptor columnDescriptor, ByteBuffer? byteBuffer)
+        {
+            if (typeof(TLogical) == typeof(string) && typeof(TPhysical) == typeof(ByteArray))
+            {
+                return new LogicalWrite<string, ByteArray>.Converter((source, defLevels, destination, nullLevel) =>
+                {
+                    for (var i = 0; i < source.Length; ++i)
+                    {
+                        var text = source[i] ?? string.Empty;
+                        var byteCount = System.Text.Encoding.UTF8.GetByteCount(text);
+                        if (byteCount > _maxStringBytes)
+                        {
+                            throw new InvalidDataException($"String byte length {byteCount} exceeds limit {_maxStringBytes}.");
+                        }
+                        TotalStringBytesWritten += byteCount;
+                        destination[i] = byteCount == 0
+                            ? default
+                            : LogicalWrite.FromString(text, byteBuffer!);
+                        if (!defLevels.IsEmpty)
+                        {
+                            defLevels[i] = columnDescriptor.MaxDefinitionLevel;
+                        }
+                    }
+                });
+            }
+            return base.GetConverter<TLogical, TPhysical>(columnDescriptor, byteBuffer);
+        }
+    }
 }

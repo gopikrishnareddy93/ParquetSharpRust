@@ -260,7 +260,8 @@ public sealed class TestValueTypes
 
         reader.LogicalTypeFactory = LogicalTypeFactory.Default;
         using var defaultGroup = reader.RowGroup(0);
-        Assert.Equal(typeof(DateTime), defaultGroup.Column(1).LogicalReader().Apply(new LogicalReaderTypeVisitor()));
+        Assert.Equal(typeof(Date), defaultGroup.Column(1).LogicalReader().Apply(new LogicalReaderTypeVisitor()));
+        Assert.IsType<LogicalColumnReader<Date>>(defaultGroup.Column(1).LogicalReader());
 
         using var schemaRoot = Column.CreateSchemaNode(columns);
         Assert.Equal("schema", schemaRoot.Name);

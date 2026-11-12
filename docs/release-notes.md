@@ -1,3 +1,12 @@
+# 0.4.0
+
+## Highlights
+
+- Unsealed `LogicalTypeFactory` and `LogicalWriteConverterFactory` with `virtual` mapping and converter methods, and wired custom `LogicalTypeFactory` and `LogicalWriteConverterFactory` pipelines end-to-end through `ParquetFileWriter`, `RowGroupWriter`, `ColumnWriter`, and `LogicalColumnWriter<TElement>.WriteBatch`.
+- Added `ByteArray` and `FixedLenByteArray` physical write support across `ColumnDescriptor`, `LogicalTypeFactory`, `ColumnWriter<TValue>`, `LogicalColumnWriter<TElement>`, `LogicalWrite`, and `LogicalWriteConverters`, including custom converter delegates for required and optional columns.
+- Updated `Column.CreateSchemaNode(LogicalTypeFactory)` and `ParquetFileWriter` column-array constructors to honor custom `LogicalTypeFactory.TryGetParquetTypes` and `GetTypesOverride` mappings.
+- Aligned `DateLogicalType` default mapping with ParquetSharp (`Date` by default unless `LogicalTypeFactory.DateAsDateOnly = true`) across `ColumnDescriptor`, `LogicalTypeFactory`, `ColumnWriter.LogicalWriter()`, and `ColumnReader.LogicalReader()`, while preserving `Date`, `DateOnly`, and `DateTime` support in explicit generic and row/tuple APIs.
+
 # 0.3.0
 
 ## Highlights

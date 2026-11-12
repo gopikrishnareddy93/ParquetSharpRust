@@ -14,6 +14,18 @@ public abstract class LogicalColumnWriter : LogicalColumnStream<ColumnWriter>
     {
     }
 
+    internal static LogicalColumnWriter From(ColumnWriter columnWriter, int bufferLength)
+    {
+        if (columnWriter == null) throw new ArgumentNullException(nameof(columnWriter));
+        var elementType = columnWriter.ResolveLogicalElementType();
+        return (LogicalColumnWriter)Activator.CreateInstance(
+            typeof(LogicalColumnWriter<>).MakeGenericType(elementType),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+            null,
+            new object[] { columnWriter, bufferLength },
+            null)!;
+    }
+
     public abstract TReturn Apply<TReturn>(ILogicalColumnWriterVisitor<TReturn> visitor);
 }
 
@@ -24,6 +36,8 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
         ColumnDescriptor.ValidateTemporalType(typeof(TElement));
         if (ColumnDescriptor.SchemaNode.Parent?.Parent != null)
             _nested = new NestedValue(ColumnDescriptor, typeof(TElement));
+        else if (Source.LogicalWriteConverterFactory != LogicalWriteConverterFactory.Default)
+            EnsureConverterInitialized(ColumnDescriptor);
     }
 
     public override TReturn Apply<TReturn>(ILogicalColumnWriterVisitor<TReturn> visitor)
@@ -73,6 +87,12 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                         descriptor.MaxRepetitionLevel == 0 ? default : CollectionsMarshal.AsSpan(repetitions));
                     values = values.Slice(count);
                 }
+                return;
+            }
+            if (_converterDelegate != null || Source.LogicalWriteConverterFactory != LogicalWriteConverterFactory.Default)
+            {
+                EnsureConverterInitialized(descriptor);
+                WriteBatchWithCustomConverter(values, descriptor);
                 return;
             }
             var width = typeof(TElement) == typeof(int) || typeof(TElement) == typeof(uint) || typeof(TElement) == typeof(float) ? 4
@@ -164,7 +184,117 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
         }
     }
 
-    public override void Dispose() => base.Dispose();
+    private void EnsureConverterInitialized(ColumnDescriptor descriptor)
+    {
+        if (_converterDelegate != null) return;
+        _converterByteBuffer ??= new ByteBuffer();
+        _converterDelegate = descriptor.PhysicalType switch
+        {
+            PhysicalType.Boolean => Source.LogicalWriteConverterFactory.GetConverter<TElement, bool>(descriptor, _converterByteBuffer),
+            PhysicalType.Int32 => Source.LogicalWriteConverterFactory.GetConverter<TElement, int>(descriptor, _converterByteBuffer),
+            PhysicalType.Int64 => Source.LogicalWriteConverterFactory.GetConverter<TElement, long>(descriptor, _converterByteBuffer),
+            PhysicalType.Int96 => Source.LogicalWriteConverterFactory.GetConverter<TElement, Int96>(descriptor, _converterByteBuffer),
+            PhysicalType.Float => Source.LogicalWriteConverterFactory.GetConverter<TElement, float>(descriptor, _converterByteBuffer),
+            PhysicalType.Double => Source.LogicalWriteConverterFactory.GetConverter<TElement, double>(descriptor, _converterByteBuffer),
+            PhysicalType.ByteArray => Source.LogicalWriteConverterFactory.GetConverter<TElement, ByteArray>(descriptor, _converterByteBuffer),
+            PhysicalType.FixedLenByteArray => Source.LogicalWriteConverterFactory.GetConverter<TElement, FixedLenByteArray>(descriptor, _converterByteBuffer),
+            _ => throw new NotSupportedException($"Physical type {descriptor.PhysicalType} is not supported.")
+        };
+    }
+
+    private void WriteBatchWithCustomConverter(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor)
+    {
+        switch (descriptor.PhysicalType)
+        {
+            case PhysicalType.Boolean:
+                WriteBatchConverted<bool>(values, descriptor);
+                break;
+            case PhysicalType.Int32:
+                WriteBatchConverted<int>(values, descriptor);
+                break;
+            case PhysicalType.Int64:
+                WriteBatchConverted<long>(values, descriptor);
+                break;
+            case PhysicalType.Int96:
+                WriteBatchConverted<Int96>(values, descriptor);
+                break;
+            case PhysicalType.Float:
+                WriteBatchConverted<float>(values, descriptor);
+                break;
+            case PhysicalType.Double:
+                WriteBatchConverted<double>(values, descriptor);
+                break;
+            case PhysicalType.ByteArray:
+                WriteBatchConverted<ByteArray>(values, descriptor);
+                break;
+            case PhysicalType.FixedLenByteArray:
+                WriteBatchConverted<FixedLenByteArray>(values, descriptor);
+                break;
+            default:
+                throw new NotSupportedException($"Physical type {descriptor.PhysicalType} is not supported.");
+        }
+    }
+
+    private void WriteBatchConverted<TPhysical>(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor)
+        where TPhysical : unmanaged
+    {
+        var converter = (LogicalWrite<TElement, TPhysical>.Converter)_converterDelegate!;
+        var converterBuffer = _converterByteBuffer!;
+        using var buffer = new ByteBuffer();
+        var batchSize = Math.Max(1, Math.Min(values.Length, BufferLength));
+        var physicalValues = ArrayPool<TPhysical>.Shared.Rent(batchSize);
+        var levels = descriptor.Nullable && values.Length != 0
+            ? ArrayPool<short>.Shared.Rent(batchSize)
+            : Array.Empty<short>();
+        try
+        {
+            do
+            {
+                var count = Math.Min(values.Length, BufferLength);
+                converterBuffer.Clear();
+                buffer.Clear();
+                var defLevels = descriptor.Nullable ? levels.AsSpan(0, count) : Span<short>.Empty;
+                var nullLevel = descriptor.Nullable ? (short)(descriptor.MaxDefinitionLevel - 1) : (short)0;
+                converter(values.Slice(0, count), defLevels, physicalValues.AsSpan(0, count), nullLevel);
+                var physicalCount = 0;
+                if (!descriptor.Nullable)
+                {
+                    physicalCount = count;
+                }
+                else
+                {
+                    for (var index = 0; index < count; ++index)
+                    {
+                        if (defLevels[index] == descriptor.MaxDefinitionLevel)
+                            ++physicalCount;
+                    }
+                }
+                for (var index = 0; index < physicalCount; ++index)
+                {
+                    LogicalWrite<TPhysical>.Value(buffer, physicalValues[index], descriptor);
+                }
+                Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                values = values.Slice(count);
+            }
+            while (!values.IsEmpty);
+        }
+        finally
+        {
+            ArrayPool<TPhysical>.Shared.Return(physicalValues, clearArray: true);
+            if (levels.Length != 0) ArrayPool<short>.Shared.Return(levels, clearArray: true);
+            converterBuffer.Clear();
+        }
+    }
+
+    public override void Dispose()
+    {
+        _converterByteBuffer?.Dispose();
+        _converterByteBuffer = null;
+        _converterDelegate = null;
+        base.Dispose();
+    }
 
     private readonly NestedValue? _nested;
+    private ByteBuffer? _converterByteBuffer;
+    private Delegate? _converterDelegate;
 }
