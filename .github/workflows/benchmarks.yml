@@ -151,7 +151,7 @@ jobs:
         run: |
           dotnet restore csharp.benchmark/ParquetSharpRust.Benchmark.csproj --locked-mode
           if ($LASTEXITCODE -ne 0) { throw "Locked benchmark restore failed." }
-          dotnet build csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f $env:BENCHMARK_FRAMEWORK --no-restore
+          dotnet build csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f "$env:BENCHMARK_FRAMEWORK" --no-restore
           if ($LASTEXITCODE -ne 0) { throw "Benchmark build failed." }
       - name: Run BenchmarkDotNet suite
         shell: pwsh
@@ -159,7 +159,7 @@ jobs:
           RID: ${{ matrix.rid }}
         run: |
           $artifactDir = "artifacts/benchmarks/$env:RID-$env:BENCHMARK_FRAMEWORK"
-          dotnet run --project csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f $env:BENCHMARK_FRAMEWORK --no-build -- --filter $env:BENCHMARK_FILTER --job $env:BENCHMARK_JOB --artifacts $artifactDir
+          dotnet run --project csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f "$env:BENCHMARK_FRAMEWORK" --no-build -- --filter "$env:BENCHMARK_FILTER" --job "$env:BENCHMARK_JOB" --artifacts "$artifactDir"
           if ($LASTEXITCODE -ne 0) { throw "Benchmark execution failed." }
       - name: Publish BenchmarkDotNet summary
         if: always()
