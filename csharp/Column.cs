@@ -27,8 +27,11 @@ public class Column
         FieldId = fieldId;
         LogicalTypeOverride = logicalTypeOverride;
         Length = length;
-        var descriptor = new ColumnDescriptor(this);
-        Length = descriptor.Length;
+        if (!logicalSystemType.IsArray || logicalSystemType == typeof(byte[]))
+        {
+            var descriptor = new ColumnDescriptor(this);
+            Length = descriptor.Length;
+        }
     }
 
     public readonly Type LogicalSystemType;
@@ -42,18 +45,66 @@ public class Column
     public Node CreateSchemaNode(LogicalTypeFactory typeFactory)
     {
         if (typeFactory == null) throw new ArgumentNullException(nameof(typeFactory));
-        var descriptor = new ColumnDescriptor(this);
-        var repetition = descriptor.MaxDefinitionLevel == 0 ? Repetition.Required : Repetition.Optional;
-        var primitiveLength = descriptor.PhysicalType == PhysicalType.FixedLenByteArray
-            ? descriptor.TypeLength
-            : 0;
-        return new PrimitiveNode(
-            Name,
-            repetition,
-            descriptor.LogicalType,
-            descriptor.PhysicalType,
-            primitiveLength,
-            FieldId);
+        return CreateSchemaNode(typeFactory, LogicalSystemType, Name, LogicalTypeOverride, Length, FieldId);
+    }
+
+    private static Node CreateSchemaNode(
+        LogicalTypeFactory typeFactory,
+        Type logicalSystemType,
+        string name,
+        LogicalType? logicalTypeOverride,
+        int length,
+        int fieldId)
+    {
+        if (typeFactory.TryGetParquetTypes(logicalSystemType, out var entry))
+        {
+            var (logicalType, physicalType) = typeFactory.GetTypesOverride(
+                logicalTypeOverride, entry.logicalType, entry.physicalType);
+            if (logicalType is IntervalLogicalType)
+            {
+                physicalType = PhysicalType.FixedLenByteArray;
+                if (length <= 0) length = 12;
+            }
+            else if (physicalType == PhysicalType.ByteArray && length > 0
+                && logicalType is NoneLogicalType or NullLogicalType)
+            {
+                physicalType = PhysicalType.FixedLenByteArray;
+            }
+            var primitiveLength = physicalType == PhysicalType.FixedLenByteArray
+                ? length > 0 ? length
+                    : logicalType is UuidLogicalType ? 16
+                    : logicalType is Float16LogicalType ? 2
+                    : logicalType is IntervalLogicalType ? 12
+                    : 0
+                : 0;
+            return new PrimitiveNode(
+                name,
+                entry.repetition,
+                logicalType,
+                physicalType,
+                primitiveLength,
+                fieldId);
+        }
+
+        if ((Nullable.GetUnderlyingType(logicalSystemType) ?? logicalSystemType) == typeof(decimal))
+        {
+            var descriptor = new ColumnDescriptor(new Column(logicalSystemType, name, logicalTypeOverride, length, fieldId));
+            var (logicalType, physicalType) = typeFactory.GetTypesOverride(
+                logicalTypeOverride, descriptor.LogicalType, descriptor.PhysicalType);
+            var repetition = descriptor.MaxDefinitionLevel == 0 ? Repetition.Required : Repetition.Optional;
+            var primitiveLength = physicalType == PhysicalType.FixedLenByteArray ? descriptor.TypeLength : 0;
+            return new PrimitiveNode(name, repetition, logicalType, physicalType, primitiveLength, fieldId);
+        }
+
+        if (logicalSystemType.IsArray && logicalSystemType != typeof(byte[]) && logicalSystemType.GetArrayRank() == 1)
+        {
+            using var item = CreateSchemaNode(typeFactory, logicalSystemType.GetElementType()!, "item", logicalTypeOverride, length, -1);
+            using var list = new GroupNode("list", Repetition.Repeated, new[] { item });
+            using var listLogicalType = LogicalType.List();
+            return new GroupNode(name, Repetition.Optional, new[] { list }, listLogicalType, fieldId);
+        }
+
+        throw new ArgumentException($"unsupported logical type {logicalSystemType}");
     }
 
     public static GroupNode CreateSchemaNode(Column[] columns, string nodeName = "schema") =>

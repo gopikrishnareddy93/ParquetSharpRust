@@ -134,7 +134,14 @@ public abstract class ColumnReader : IDisposable
     public LogicalColumnReader LogicalReader(bool useNesting, int bufferLength = 4096)
     {
         ColumnDescriptor.EnsureSupportedNesting();
-        return new LogicalColumnReader(this, bufferLength, useNesting);
+        var elementType = ColumnDescriptor.GetSystemTypes(
+            LogicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default, null, useNesting).Item3;
+        return (LogicalColumnReader)Activator.CreateInstance(
+            typeof(LogicalColumnReader<>).MakeGenericType(elementType),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+            binder: null,
+            args: new object[] { this, bufferLength },
+            culture: null)!;
     }
 
     public LogicalColumnReader<TElement> LogicalReader<TElement>(int bufferLength = 4096) =>

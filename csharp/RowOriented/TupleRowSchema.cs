@@ -85,7 +85,7 @@ internal static class TupleRowSchema
             scalar != typeof(float) && scalar != typeof(double) && scalar != typeof(Half) &&
             scalar != typeof(decimal) &&
             scalar != typeof(string) && scalar != typeof(byte[]) && scalar != typeof(Guid) &&
-            scalar != typeof(DateTime) && scalar != typeof(DateOnly) &&
+            scalar != typeof(Date) && scalar != typeof(DateTime) && scalar != typeof(DateOnly) &&
             scalar != typeof(TimeSpan) && scalar != typeof(TimeOnly))
             throw new NotSupportedException($"Row member type {type} is not a supported flat scalar logical type.");
     }
@@ -198,7 +198,10 @@ internal static class TupleRowSchema
             var expectedType = descriptor.Type;
             if (descriptor.Nullable && expectedType.IsValueType)
                 expectedType = typeof(Nullable<>).MakeGenericType(expectedType);
-            if (memberType != expectedType)
+            var isValidDateMember = descriptor.Logical == 7 && (descriptor.Nullable
+                ? memberType == typeof(Date?) || memberType == typeof(DateOnly?) || memberType == typeof(DateTime?)
+                : memberType == typeof(Date) || memberType == typeof(DateOnly) || memberType == typeof(DateTime));
+            if (memberType != expectedType && !isValidDateMember)
                 throw new InvalidCastException($"Row member {tupleMembers[index].Name} has type {memberType}, but column {index} requires {expectedType}.");
         }
     }
@@ -214,7 +217,7 @@ internal static class TupleRowSchema
         {
             typeof(bool), typeof(sbyte), typeof(byte), typeof(short), typeof(ushort),
             typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(float),
-            typeof(double), typeof(string), typeof(byte[]), typeof(Guid), typeof(DateTime),
+            typeof(double), typeof(string), typeof(byte[]), typeof(Guid), typeof(Date), typeof(DateTime),
             typeof(TimeSpan), typeof(DateOnly), typeof(TimeOnly)
         };
         foreach (var type in supportedTypes)

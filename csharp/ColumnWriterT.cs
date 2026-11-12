@@ -14,7 +14,8 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
             PhysicalType.Int96 => typeof(Int96),
             PhysicalType.Float => typeof(float),
             PhysicalType.Double => typeof(double),
-            PhysicalType.ByteArray or PhysicalType.FixedLenByteArray => typeof(byte[]),
+            PhysicalType.ByteArray => typeof(TValue) == typeof(ByteArray) ? typeof(ByteArray) : typeof(byte[]),
+            PhysicalType.FixedLenByteArray => typeof(TValue) == typeof(FixedLenByteArray) ? typeof(FixedLenByteArray) : typeof(byte[]),
             _ => throw new NotSupportedException($"Physical type {columnWriter.Type} is not supported by the typed writer.")
         };
         if (typeof(TValue) != expectedType)

@@ -4,24 +4,24 @@ using System.Collections.ObjectModel;
 
 namespace ParquetSharpRust;
 
-public sealed class LogicalTypeFactory
+public class LogicalTypeFactory
 {
     public LogicalTypeFactory()
         : this(DefaultPrimitiveMapping)
     {
     }
 
-    public LogicalTypeFactory(IReadOnlyDictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>> primitiveMapping)
+    public LogicalTypeFactory(IReadOnlyDictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)> primitiveMapping)
     {
         if (primitiveMapping == null) throw new ArgumentNullException(nameof(primitiveMapping));
-        var copy = new Dictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>>();
+        var copy = new Dictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)>();
         foreach (var entry in primitiveMapping)
         {
             if (entry.Key == null) throw new ArgumentException("Primitive mapping keys cannot be null.", nameof(primitiveMapping));
             if (entry.Value.Item1 == null) throw new ArgumentException("Primitive mapping logical types cannot be null.", nameof(primitiveMapping));
             copy.Add(entry.Key, entry.Value);
         }
-        _primitiveMapping = new ReadOnlyDictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>>(copy);
+        _primitiveMapping = new ReadOnlyDictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)>(copy);
     }
 
     public static readonly IReadOnlyDictionary<PhysicalType, Type> DefaultPhysicalTypeMapping =
@@ -37,20 +37,20 @@ public sealed class LogicalTypeFactory
             [PhysicalType.FixedLenByteArray] = typeof(byte[])
         });
 
-    public static readonly IReadOnlyDictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>> DefaultPrimitiveMapping =
-        new ReadOnlyDictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>>(CreatePrimitiveMapping());
+    public static readonly IReadOnlyDictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)> DefaultPrimitiveMapping =
+        new ReadOnlyDictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)>(CreatePrimitiveMapping());
 
     public static readonly LogicalTypeFactory Default = new LogicalTypeFactory();
 
-    public bool IsSupported(Type type)
+    public virtual bool IsSupported(Type type)
     {
         if (type == null) throw new ArgumentNullException(nameof(type));
         return TryGetParquetTypes(type, out _);
     }
 
-    public bool TryGetParquetTypes(
+    public virtual bool TryGetParquetTypes(
         Type logicalSystemType,
-        out ValueTuple<LogicalType, Repetition, PhysicalType> entry)
+        out (LogicalType logicalType, Repetition repetition, PhysicalType physicalType) entry)
     {
         if (logicalSystemType == null) throw new ArgumentNullException(nameof(logicalSystemType));
         if (_primitiveMapping.TryGetValue(logicalSystemType, out entry)) return true;
@@ -64,31 +64,45 @@ public sealed class LogicalTypeFactory
         return false;
     }
 
-    public ValueTuple<Type, Type> GetSystemTypes(ColumnDescriptor descriptor) =>
-        GetSystemTypes(descriptor, null);
+    public virtual (Type physicalType, Type logicalType) GetSystemTypes(ColumnDescriptor descriptor) =>
+        GetSystemTypesCore(descriptor, null);
 
-    public ValueTuple<Type, Type> GetSystemTypes(ColumnDescriptor descriptor, Type? columnLogicalTypeOverride)
+    public virtual (Type physicalType, Type logicalType) GetSystemTypes(ColumnDescriptor descriptor, Type? columnLogicalTypeOverride) =>
+        columnLogicalTypeOverride == null
+            ? GetSystemTypes(descriptor)
+            : GetSystemTypesCore(descriptor, columnLogicalTypeOverride);
+
+    private (Type, Type) GetSystemTypesCore(ColumnDescriptor descriptor, Type? columnLogicalTypeOverride)
     {
         if (descriptor == null) throw new ArgumentNullException(nameof(descriptor));
         if (descriptor.Logical == 13 && !descriptor.Nullable)
             throw new ArgumentOutOfRangeException("logicalType", "The null logical type may only be used with optional columns");
         var logicalType = columnLogicalTypeOverride ?? SystemTypeFor(descriptor);
         descriptor.ValidateTemporalType(logicalType);
-        if (logicalType == typeof(decimal) && descriptor.Logical == 3)
-            return (typeof(decimal), DefaultPhysicalTypeMapping[descriptor.PhysicalType]);
+        if ((logicalType == typeof(decimal) || logicalType == typeof(decimal?)) && descriptor.Logical == 3)
+            return (logicalType, DefaultPhysicalTypeMapping[descriptor.PhysicalType]);
         if (columnLogicalTypeOverride == null && descriptor.Logical == 6 && descriptor.Unit != TimeUnit.Nanos && !TimeAsTimeOnly)
             return (typeof(TimeSpan), descriptor.Unit == TimeUnit.Millis ? typeof(int) : typeof(long));
-        if (logicalType != typeof(decimal) && !TryGetParquetTypes(logicalType, out _))
+        if (logicalType != typeof(decimal) && logicalType != typeof(decimal?) && !TryGetParquetTypes(logicalType, out _))
             throw new NotSupportedException($"Logical type {logicalType} is not supported by this factory.");
+        if (logicalType == typeof(ByteArray) || logicalType == typeof(ByteArray?))
+            return (logicalType, typeof(ByteArray));
+        if (logicalType == typeof(FixedLenByteArray) || logicalType == typeof(FixedLenByteArray?))
+            return (logicalType, typeof(FixedLenByteArray));
         return (logicalType, DefaultPhysicalTypeMapping[descriptor.PhysicalType]);
     }
 
-    public ValueTuple<LogicalType, PhysicalType> GetTypesOverride(LogicalType logicalTypeOverride, LogicalType logicalType, PhysicalType physicalType)
+    public virtual (LogicalType logicalType, PhysicalType physicalType) GetTypesOverride(
+        LogicalType? logicalTypeOverride, LogicalType? logicalType, PhysicalType physicalType)
     {
-        if (logicalTypeOverride == null) throw new ArgumentNullException(nameof(logicalTypeOverride));
-        if (logicalType == null) throw new ArgumentNullException(nameof(logicalType));
-        if (!logicalTypeOverride.Equals(logicalType))
-            throw new NotSupportedException("Logical type reinterpretation is not supported.");
+        if (logicalTypeOverride == null || logicalTypeOverride is NoneLogicalType)
+        {
+            if (logicalType == null)
+                throw new ArgumentNullException(nameof(logicalType), "both logicalType and logicalTypeOverride are null");
+            return (logicalTypeOverride ?? logicalType, physicalType);
+        }
+        if (logicalTypeOverride is TimeLogicalType timeLogicalType && timeLogicalType.TimeUnit == TimeUnit.Millis)
+            physicalType = PhysicalType.Int32;
         return (logicalTypeOverride, physicalType);
     }
 
@@ -97,6 +111,17 @@ public sealed class LogicalTypeFactory
 
     private Type SystemTypeFor(ColumnDescriptor descriptor)
     {
+        if (descriptor.Logical == 7) return DateAsDateOnly ? typeof(DateOnly) : typeof(Date);
+        if (descriptor.Logical == 6) return descriptor.Unit == TimeUnit.Nanos ? typeof(TimeSpanNanos)
+            : TimeAsTimeOnly ? typeof(TimeOnly) : typeof(TimeSpan);
+        if (descriptor.Logical == 0 && descriptor.PhysicalType == PhysicalType.ByteArray
+            && descriptor.Type == typeof(byte[])
+            && TryGetParquetTypes(typeof(ByteArray), out var byteArrayEntry)
+            && byteArrayEntry.logicalType is NoneLogicalType
+            && byteArrayEntry.physicalType == PhysicalType.ByteArray
+            && (byteArrayEntry.repetition == (descriptor.Nullable ? Repetition.Optional : Repetition.Required)
+                || !TryGetParquetTypes(typeof(byte[]), out _)))
+            return typeof(ByteArray);
         if (descriptor.Type != typeof(object)) return descriptor.Type;
         if (descriptor.Logical == 1)
             return (descriptor.BitWidth, descriptor.Signed) switch
@@ -107,9 +132,6 @@ public sealed class LogicalTypeFactory
                 (64, true) => typeof(long), (64, false) => typeof(ulong),
                 _ => throw new NotSupportedException("Unsupported integer bit width.")
             };
-        if (descriptor.Logical == 7) return DateAsDateOnly ? typeof(DateOnly) : typeof(DateTime);
-        if (descriptor.Logical == 6) return descriptor.Unit == TimeUnit.Nanos ? typeof(TimeSpanNanos)
-            : TimeAsTimeOnly ? typeof(TimeOnly) : typeof(TimeSpan);
         if (descriptor.Logical is 2 or 8 or 9) return typeof(string);
         if (descriptor.Logical == 3) return typeof(decimal);
         if (descriptor.Logical == 4) return typeof(Guid);
@@ -121,11 +143,11 @@ public sealed class LogicalTypeFactory
         return DefaultPhysicalTypeMapping[descriptor.PhysicalType];
     }
 
-    private static Dictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>> CreatePrimitiveMapping()
+    private static Dictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)> CreatePrimitiveMapping()
     {
         var required = Repetition.Required;
         var optional = Repetition.Optional;
-        return new Dictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>>
+        return new Dictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)>
         {
             [typeof(bool)] = (LogicalType.None(), required, PhysicalType.Boolean),
             [typeof(sbyte)] = (LogicalType.Int(8, true), required, PhysicalType.Int32),
@@ -153,5 +175,5 @@ public sealed class LogicalTypeFactory
         };
     }
 
-    private readonly IReadOnlyDictionary<Type, ValueTuple<LogicalType, Repetition, PhysicalType>> _primitiveMapping;
+    private readonly IReadOnlyDictionary<Type, (LogicalType logicalType, Repetition repetition, PhysicalType physicalType)> _primitiveMapping;
 }

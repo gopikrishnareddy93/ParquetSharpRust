@@ -12,11 +12,12 @@ public class ColumnWriter : IDisposable
         Column column,
         ColumnDescriptor descriptor,
         LogicalTypeFactory logicalTypeFactory,
-        LogicalWriteConverterFactory logicalWriteConverterFactory)
+        LogicalWriteConverterFactory logicalWriteConverterFactory,
+        bool hasExplicitColumnType = true)
     {
         var baseWriter = new ColumnWriter(
             fileWriter, generation, columnIndex, column, descriptor,
-            logicalTypeFactory, logicalWriteConverterFactory);
+            logicalTypeFactory, logicalWriteConverterFactory, hasExplicitColumnType);
         return descriptor.PhysicalType switch
         {
             PhysicalType.Boolean => new ColumnWriter<bool>(baseWriter),
@@ -25,22 +26,29 @@ public class ColumnWriter : IDisposable
             PhysicalType.Int96 => new ColumnWriter<Int96>(baseWriter),
             PhysicalType.Float => new ColumnWriter<float>(baseWriter),
             PhysicalType.Double => new ColumnWriter<double>(baseWriter),
-            PhysicalType.ByteArray or PhysicalType.FixedLenByteArray => new ColumnWriter<byte[]>(baseWriter),
+            PhysicalType.ByteArray => baseWriter.ResolvePhysicalSystemType() == typeof(ByteArray)
+                ? new ColumnWriter<ByteArray>(baseWriter)
+                : new ColumnWriter<byte[]>(baseWriter),
+            PhysicalType.FixedLenByteArray => baseWriter.ResolvePhysicalSystemType() == typeof(FixedLenByteArray)
+                ? new ColumnWriter<FixedLenByteArray>(baseWriter)
+                : new ColumnWriter<byte[]>(baseWriter),
             _ => baseWriter
         };
     }
 
     internal ColumnWriter(ParquetFileWriter fileWriter, ulong generation, int columnIndex, Column column, ColumnDescriptor descriptor,
-        LogicalTypeFactory logicalTypeFactory, LogicalWriteConverterFactory logicalWriteConverterFactory)
+        LogicalTypeFactory logicalTypeFactory, LogicalWriteConverterFactory logicalWriteConverterFactory,
+        bool hasExplicitColumnType = true)
     {
         _delegateSource = null;
         _fileWriter = fileWriter;
         _generation = generation;
         ColumnIndex = columnIndex;
         _logicalType = column.LogicalSystemType;
+        _columnLogicalTypeOverride = hasExplicitColumnType ? column.LogicalSystemType : null;
         Descriptor = descriptor;
-        LogicalTypeFactory = logicalTypeFactory;
-        LogicalWriteConverterFactory = logicalWriteConverterFactory;
+        _logicalTypeFactory = logicalTypeFactory;
+        _logicalWriteConverterFactory = logicalWriteConverterFactory;
     }
 
     protected ColumnWriter(ColumnWriter source)
@@ -50,9 +58,10 @@ public class ColumnWriter : IDisposable
         _generation = source._generation;
         ColumnIndex = source.ColumnIndex;
         _logicalType = source._logicalType;
+        _columnLogicalTypeOverride = source._columnLogicalTypeOverride;
         Descriptor = source.Descriptor;
-        LogicalTypeFactory = source.LogicalTypeFactory;
-        LogicalWriteConverterFactory = source.LogicalWriteConverterFactory;
+        _logicalTypeFactory = source._logicalTypeFactory;
+        _logicalWriteConverterFactory = source._logicalWriteConverterFactory;
     }
 
     public virtual int ColumnIndex { get; }
@@ -65,8 +74,9 @@ public class ColumnWriter : IDisposable
 
     public virtual long RowWritten => _delegateSource?.RowWritten ?? _rowWritten;
     public virtual Type ElementType => _delegateSource?.ElementType ?? _logicalType;
-    public virtual LogicalTypeFactory LogicalTypeFactory { get; }
-    public virtual LogicalWriteConverterFactory LogicalWriteConverterFactory { get; }
+    public virtual LogicalTypeFactory LogicalTypeFactory => _fileWriter.LogicalTypeFactory ?? _logicalTypeFactory;
+    public virtual LogicalWriteConverterFactory LogicalWriteConverterFactory =>
+        _fileWriter.LogicalWriteConverterFactory ?? _logicalWriteConverterFactory;
 
     public virtual TReturn Apply<TReturn>(IColumnWriterVisitor<TReturn> visitor)
     {
@@ -80,8 +90,12 @@ public class ColumnWriter : IDisposable
             PhysicalType.Int96 => visitor.OnColumnWriter(new ColumnWriter<Int96>(this)),
             PhysicalType.Float => visitor.OnColumnWriter(new ColumnWriter<float>(this)),
             PhysicalType.Double => visitor.OnColumnWriter(new ColumnWriter<double>(this)),
-            PhysicalType.ByteArray or PhysicalType.FixedLenByteArray =>
-                visitor.OnColumnWriter(new ColumnWriter<byte[]>(this)),
+            PhysicalType.ByteArray => ResolvePhysicalSystemType() == typeof(ByteArray)
+                ? visitor.OnColumnWriter(new ColumnWriter<ByteArray>(this))
+                : visitor.OnColumnWriter(new ColumnWriter<byte[]>(this)),
+            PhysicalType.FixedLenByteArray => ResolvePhysicalSystemType() == typeof(FixedLenByteArray)
+                ? visitor.OnColumnWriter(new ColumnWriter<FixedLenByteArray>(this))
+                : visitor.OnColumnWriter(new ColumnWriter<byte[]>(this)),
             _ => throw new NotSupportedException($"Physical type {Descriptor.PhysicalType} is not supported by the typed writer.")
         };
     }
@@ -89,22 +103,49 @@ public class ColumnWriter : IDisposable
     public LogicalColumnWriter LogicalWriter(int bufferLength = 4096)
     {
         ValidateWriter(bufferLength);
-        var elementType = Descriptor.HasOptionalGroups || Descriptor.MaxRepetitionLevel > 0
-            ? Descriptor.GetSystemTypes(LogicalTypeFactory, null, useNesting: true).Item3
-            : _logicalType;
-        return (LogicalColumnWriter)Activator.CreateInstance(
-            typeof(LogicalColumnWriter<>).MakeGenericType(elementType),
-            BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { this, bufferLength }, null)!;
+        return LogicalColumnWriter.From(this, bufferLength);
+    }
+
+    internal Type ResolveLogicalElementType()
+    {
+        if (!Descriptor.HasOptionalGroups && Descriptor.MaxRepetitionLevel == 0
+            && _columnLogicalTypeOverride != null && LogicalTypeFactory == ParquetSharpRust.LogicalTypeFactory.Default)
+        {
+            return _logicalType;
+        }
+        return Descriptor.GetSystemTypes(LogicalTypeFactory, _columnLogicalTypeOverride, useNesting: Descriptor.HasOptionalGroups).Item3;
+    }
+
+    private Type ResolvePhysicalSystemType()
+    {
+        if (LogicalTypeFactory == ParquetSharpRust.LogicalTypeFactory.Default && _columnLogicalTypeOverride != typeof(ByteArray)
+            && _columnLogicalTypeOverride != typeof(ByteArray?) && _columnLogicalTypeOverride != typeof(FixedLenByteArray)
+            && _columnLogicalTypeOverride != typeof(FixedLenByteArray?))
+        {
+            return typeof(byte[]);
+        }
+        try
+        {
+            return Descriptor.GetSystemTypes(LogicalTypeFactory, _columnLogicalTypeOverride, useNesting: false).physicalType;
+        }
+        catch
+        {
+            return typeof(byte[]);
+        }
     }
 
     public LogicalColumnWriter<TElement> LogicalWriter<TElement>(int bufferLength = 4096)
     {
         ValidateWriter(bufferLength);
-        var expected = Descriptor.GetSystemTypes(LogicalTypeFactory, null, useNesting: true).Item3;
-        var flat = Descriptor.GetSystemTypes(LogicalTypeFactory, null, useNesting: false).Item3;
+        var expected = Descriptor.GetSystemTypes(LogicalTypeFactory, _columnLogicalTypeOverride, useNesting: true).Item3;
+        var flat = Descriptor.GetSystemTypes(LogicalTypeFactory, _columnLogicalTypeOverride, useNesting: false).Item3;
         if (Descriptor.HasOptionalGroups && typeof(TElement) != expected)
             throw new InvalidCastException($"Optional groups require the nested element type {expected}.");
-        if (typeof(TElement) != _logicalType && typeof(TElement) != expected && typeof(TElement) != flat
+        var isCompatibleDate = Descriptor.Logical == 7 && Descriptor.MaxRepetitionLevel == 0 && !Descriptor.HasOptionalGroups && (
+            Descriptor.Nullable
+                ? (typeof(TElement) == typeof(Date?) || typeof(TElement) == typeof(DateOnly?) || typeof(TElement) == typeof(DateTime?))
+                : (typeof(TElement) == typeof(Date) || typeof(TElement) == typeof(DateOnly) || typeof(TElement) == typeof(DateTime)));
+        if (!isCompatibleDate && typeof(TElement) != _logicalType && typeof(TElement) != expected && typeof(TElement) != flat
             || Descriptor.MaxRepetitionLevel > 0 && typeof(TElement) != expected && typeof(TElement) != flat)
         {
             throw new InvalidCastException($"Column {ColumnIndex} requires {_logicalType}, not {typeof(TElement)}.");
@@ -206,6 +247,9 @@ public class ColumnWriter : IDisposable
     private readonly ParquetFileWriter _fileWriter;
     private readonly ulong _generation;
     private readonly Type _logicalType;
+    private readonly Type? _columnLogicalTypeOverride;
+    private readonly LogicalTypeFactory _logicalTypeFactory;
+    private readonly LogicalWriteConverterFactory _logicalWriteConverterFactory;
     private readonly ColumnWriter? _delegateSource;
     private long _rowWritten;
     private long _closeResult;

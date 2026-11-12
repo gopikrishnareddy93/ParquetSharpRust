@@ -2,7 +2,7 @@ using System;
 
 namespace ParquetSharpRust;
 
-public sealed class LogicalWriteConverterFactory
+public class LogicalWriteConverterFactory
 {
     public LogicalWriteConverterFactory()
     {
@@ -10,8 +10,8 @@ public sealed class LogicalWriteConverterFactory
 
     public static readonly LogicalWriteConverterFactory Default = new LogicalWriteConverterFactory();
 
-    public Delegate GetConverter<TLogical, TPhysical>(ColumnDescriptor columnDescriptor, ByteBuffer byteBuffer) =>
-        LogicalWrite<TLogical, TPhysical>.GetConverter(columnDescriptor, byteBuffer);
+    public virtual Delegate GetConverter<TLogical, TPhysical>(ColumnDescriptor columnDescriptor, ByteBuffer? byteBuffer) =>
+        LogicalWrite<TLogical, TPhysical>.GetConverter(columnDescriptor, byteBuffer!);
 }
 
 public static class LogicalWrite<TLogical, TPhysical>
@@ -32,6 +32,20 @@ public static class LogicalWrite<TLogical, TPhysical>
     private static void ConvertBatch(ReadOnlySpan<TLogical> source, Span<short> defLevels, Span<TPhysical> destination, short nullLevel,
         ColumnDescriptor descriptor, ByteBuffer buffer)
     {
+        if (defLevels.IsEmpty && !descriptor.Nullable)
+        {
+            if (destination.Length < source.Length)
+                throw new ArgumentException("Value destination is shorter than the number of defined values.", nameof(destination));
+            for (var index = 0; index < source.Length; ++index)
+            {
+                object? value = source[index];
+                if (value == null)
+                    throw new ArgumentException("Null supplied for a required column.");
+                destination[index] = LogicalWrite.ConvertValue<TLogical, TPhysical>(value, descriptor, buffer);
+            }
+            return;
+        }
+
         var nullableInput = !typeof(TLogical).IsValueType || Nullable.GetUnderlyingType(typeof(TLogical)) != null;
         if (nullableInput && defLevels.Length < source.Length)
             throw new ArgumentException("Definition-level destination is shorter than the source.", nameof(defLevels));

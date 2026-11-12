@@ -8,7 +8,7 @@ ParquetSharpRust is an independent project that stands on the shoulders of G-Res
 
 ## Features
 
-- Typed physical and logical column reads and writes, including nullable values, `Half` (`Float16`), decimals, timestamps (`DateTime`, `DateTimeNanos`), dates (`Date`, `DateOnly`, `DateTime`), times (`TimeSpan`, `TimeSpanNanos`, `TimeOnly`), intervals, UUIDs, strings (`UTF8`, `JSON`, `ENUM`, `BSON`), and binary data.
+- Typed physical and logical column reads and writes, including nullable values, `Half` (`Float16`), decimals, timestamps (`DateTime`, `DateTimeNanos`), dates (`Date`, `DateOnly`, `DateTime`), times (`TimeSpan`, `TimeSpanNanos`, `TimeOnly`), intervals, UUIDs, strings (`UTF8`, `JSON`, `ENUM`, `BSON`), binary data (`byte[]`, `ByteArray`, `FixedLenByteArray`), and extensible `LogicalTypeFactory` / `LogicalWriteConverterFactory` / `LogicalReadConverterFactory` pipelines.
 - Schema, file metadata, row-group metadata, column-chunk and crypto metadata, and typed column statistics (`Statistics<TValue>`) inspection, plus global and per-column page-index writing.
 - Explicit nested `LIST`/`MAP` schemas, unshredded and shredded Parquet `Variant` columns (`LogicalType.Variant()` and `VariantValue`), flat row-object mapping, and tuple APIs.
 - In-memory and stream I/O adapters (`BufferOutputStream`, `BufferReader`, `ResizableBuffer`, `RandomAccessFile`, `OutputStream`) and a full-featured [Apache Arrow record-batch/table bridge](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Arrow/README.md) supporting scalar, temporal, decimal, dictionary, large/view binary, and nested (`List`, `LargeList`, `FixedSizeList`, `Struct`, `Map`) columns.

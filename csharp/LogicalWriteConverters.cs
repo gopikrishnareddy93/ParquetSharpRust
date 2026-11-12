@@ -12,6 +12,20 @@ public static unsafe class LogicalWrite
 
     public static void ConvertByteArray(ReadOnlySpan<byte[]?> source, Span<short> defLevels, Span<ByteArray> destination, short nullLevel, ByteBuffer byteBuffer)
     {
+        if (defLevels.IsEmpty)
+        {
+            ValidateRequiredBuffers(source.Length, destination.Length);
+            ValidateBuffer(byteBuffer);
+            for (var index = 0; index < source.Length; ++index)
+            {
+                var value = source[index];
+                if (value == null) throw new ArgumentException("Null supplied for a required column.");
+                var target = byteBuffer.Allocate(value.Length);
+                CopyToPointer(value, target.Pointer);
+                destination[index] = target;
+            }
+            return;
+        }
         ValidateNullableBuffers(source.Length, defLevels.Length);
         var valueCount = 0;
         foreach (var value in source) if (value != null) ++valueCount;
@@ -97,6 +111,21 @@ public static unsafe class LogicalWrite
 
     public static void ConvertString(ReadOnlySpan<string?> source, Span<short> defLevels, Span<ByteArray> destination, short nullLevel, ByteBuffer byteBuffer)
     {
+        if (defLevels.IsEmpty)
+        {
+            ValidateRequiredBuffers(source.Length, destination.Length);
+            ValidateBuffer(byteBuffer);
+            for (var index = 0; index < source.Length; ++index)
+            {
+                var value = source[index];
+                if (value == null) throw new ArgumentException("Null supplied for a required column.");
+                var byteCount = TextEncoding.UTF8.GetByteCount(value);
+                var target = byteBuffer.Allocate(byteCount);
+                TextEncoding.UTF8.GetBytes(value.AsSpan(), new Span<byte>((void*)target.Pointer, byteCount));
+                destination[index] = target;
+            }
+            return;
+        }
         ValidateNullableBuffers(source.Length, defLevels.Length);
         var valueCount = 0;
         foreach (var value in source) if (value != null) ++valueCount;
@@ -227,8 +256,12 @@ public static unsafe class LogicalWrite
             converted = ((DateTimeNanos)value).Ticks;
         else if (logicalType == typeof(TimeSpanNanos) && typeof(TPhysical) == typeof(long))
             converted = ((TimeSpanNanos)value).Ticks;
+        else if (logicalType == typeof(Date) && typeof(TPhysical) == typeof(int))
+            converted = ((Date)value).Days;
         else if (logicalType == typeof(DateOnly) && typeof(TPhysical) == typeof(int))
             converted = FromDateOnly((DateOnly)value);
+        else if (logicalType == typeof(DateTime) && typeof(TPhysical) == typeof(int) && descriptor.Logical == 7)
+            converted = new Date((DateTime)value).Days;
         else if (logicalType == typeof(DateTime) && typeof(TPhysical) == typeof(long))
             converted = descriptor.Unit == TimeUnit.Millis ? FromDateTimeMillis((DateTime)value) : FromDateTimeMicros((DateTime)value);
         else if (logicalType == typeof(TimeOnly) &&
@@ -260,6 +293,16 @@ public static unsafe class LogicalWrite
             converted = FromString((string)value, byteBuffer);
         else if (logicalType == typeof(byte[]) && typeof(TPhysical) == typeof(ByteArray))
             converted = FromByteArray((byte[])value, byteBuffer);
+        else if (logicalType == typeof(byte[]) && typeof(TPhysical) == typeof(FixedLenByteArray))
+        {
+            var bytes = (byte[])value;
+            var allocated = FromByteArray(bytes, byteBuffer);
+            converted = new FixedLenByteArray(allocated.Pointer);
+        }
+        else if (logicalType == typeof(uint) && typeof(TPhysical) == typeof(int))
+            converted = unchecked((int)(uint)value);
+        else if (logicalType == typeof(ulong) && typeof(TPhysical) == typeof(long))
+            converted = unchecked((long)(ulong)value);
         else if (logicalType == typeof(sbyte) || logicalType == typeof(byte) ||
             logicalType == typeof(short) || logicalType == typeof(ushort))
             converted = System.Convert.ChangeType(value, typeof(TPhysical), System.Globalization.CultureInfo.InvariantCulture);

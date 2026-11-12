@@ -42,22 +42,16 @@ public sealed unsafe class ParquetFileWriter : IDisposable
 
     public ParquetFileWriter(string path, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
         Compression compression = Compression.Snappy, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
-        : this(path, columns, compression, keyValueMetadata)
-    {
-        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
-    }
+        : this(path, columns, logicalTypeFactory, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata) { }
 
     public ParquetFileWriter(string path, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
         WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
-        : this(path, columns, writerProperties, keyValueMetadata)
-    {
-        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
-    }
+        : this(path, columns, (SchemaDescriptor?)null, writerProperties, keyValueMetadata, logicalTypeFactory) { }
 
     public ParquetFileWriter(
         string path, Column[] columns, WriterProperties writerProperties,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
-        : this(path, columns, (SchemaDescriptor?)null, writerProperties, keyValueMetadata) { }
+        : this(path, columns, (SchemaDescriptor?)null, writerProperties, keyValueMetadata, null) { }
 
     public ParquetFileWriter(string path, GroupNode schema, WriterProperties writerProperties,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
@@ -65,15 +59,20 @@ public sealed unsafe class ParquetFileWriter : IDisposable
 
     private ParquetFileWriter(string path, SchemaDescriptor schema, WriterProperties writerProperties,
         IReadOnlyDictionary<string, string>? keyValueMetadata)
-        : this(path, schema.CreateColumns(), schema, writerProperties, keyValueMetadata) { }
+        : this(path, schema.CreateColumns(), schema, writerProperties, keyValueMetadata, null) { }
 
     private ParquetFileWriter(string path, Column[] columns, SchemaDescriptor? schema,
-        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata)
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata,
+        LogicalTypeFactory? logicalTypeFactory = null)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
         if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
         _columns = Validate(columns, writerProperties.Codec, out var names, schema != null);
-        _schema = schema ?? new SchemaDescriptor(_columns, writerProperties.StoreDecimalAsInteger);
+        _hasExplicitColumns = schema == null;
+        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
+        _schema = schema ?? (LogicalTypeFactory != ParquetSharpRust.LogicalTypeFactory.Default && !writerProperties.StoreDecimalAsInteger
+            ? new SchemaDescriptor(Column.CreateSchemaNode(_columns, LogicalTypeFactory))
+            : new SchemaDescriptor(_columns, writerProperties.StoreDecimalAsInteger));
         ValidateValueSchema(_schema, writerProperties);
         _writerProperties = writerProperties;
         _columnRows = new long[_columns.Length];
@@ -121,14 +120,17 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         if (!stream.CanWrite) throw new ArgumentException("The output stream must be writable.", nameof(stream));
         if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
         _columns = Validate(columns, writerProperties.Codec, out var names, schema != null);
-        _schema = schema ?? new SchemaDescriptor(_columns, writerProperties.StoreDecimalAsInteger);
+        _hasExplicitColumns = schema == null;
+        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
+        _schema = schema ?? (LogicalTypeFactory != ParquetSharpRust.LogicalTypeFactory.Default && !writerProperties.StoreDecimalAsInteger
+            ? new SchemaDescriptor(Column.CreateSchemaNode(_columns, LogicalTypeFactory))
+            : new SchemaDescriptor(_columns, writerProperties.StoreDecimalAsInteger));
         ValidateValueSchema(_schema, writerProperties);
         _writerProperties = writerProperties;
         _columnRows = new long[_columns.Length];
         NativeAbi.Verify();
         _output = new NativeManagedOutputStream(stream, leaveOpen);
         _metadata = keyValueMetadata;
-        LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
         // A failed constructor leaves caller-owned streams open.
         _handle = WriterHandle.Create(_columns, names, writerProperties, _output, _schema);
     }
@@ -223,7 +225,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             Check(status, error, "Next column");
             _columnIndex = checked((int)index);
             return ColumnWriter.Create(this, generation, _columnIndex, _columns[_columnIndex],
-                _schema.Column(_columnIndex), LogicalTypeFactory, LogicalWriteConverterFactory);
+                _schema.Column(_columnIndex), LogicalTypeFactory, LogicalWriteConverterFactory, _hasExplicitColumns);
         }
         finally
         {
@@ -244,7 +246,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             Check(status, error, "Open column");
             _columnIndex = index;
             return ColumnWriter.Create(this, generation, index, _columns[index],
-                _schema.Column(index), LogicalTypeFactory, LogicalWriteConverterFactory);
+                _schema.Column(index), LogicalTypeFactory, LogicalWriteConverterFactory, _hasExplicitColumns);
         }
         finally
         {
@@ -686,6 +688,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     private static readonly IReadOnlyDictionary<string, string> EmptyMetadata =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(new Dictionary<string, string>());
     private readonly Column[] _columns;
+    private readonly bool _hasExplicitColumns;
     private readonly SchemaDescriptor _schema;
     private readonly WriterProperties _writerProperties;
     private readonly NativeManagedOutputStream _output;
