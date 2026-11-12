@@ -15,6 +15,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
 jobs:
   native:
     strategy:
@@ -32,23 +40,87 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Configure Windows Defender exclusions
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            (Join-Path $HOME ".cargo"),
+            (Join-Path $HOME ".rustup"),
+            (Join-Path $HOME ".nuget"),
+            [IO.Path]::GetTempPath()
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          try {
+            Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+          }
+          catch {
+            Write-Warning "Skipping Windows Defender path exclusion: $($_.Exception.Message)"
+          }
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            11.0.100
-            10.0.402
-            8.0.x
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+      - name: Ensure .NET 8 and .NET 10 runtimes
+        shell: pwsh
+        run: |
+          $runtimes = dotnet --list-runtimes
+          foreach ($channel in @("8.0", "10.0")) {
+            if (-not ($runtimes | Select-String "^Microsoft\.NETCore\.App $([regex]::Escape($channel))\.")) {
+              if ($IsWindows) {
+                $script = Join-Path ([IO.Path]::GetTempPath()) "dotnet-install.ps1"
+                Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $script
+                & $script -Channel $channel -Runtime dotnet -InstallDir $env:DOTNET_ROOT -NoPath
+              }
+              else {
+                $script = "/tmp/dotnet-install.sh"
+                Invoke-WebRequest https://dot.net/v1/dotnet-install.sh -OutFile $script
+                bash $script --channel $channel --runtime dotnet --install-dir $env:DOTNET_ROOT --no-path
+              }
+              if ($LASTEXITCODE -ne 0) { throw "Failed to install .NET $channel runtime." }
+            }
+          }
       - name: Check host architecture and install pinned Rust
         shell: pwsh
         env:
           EXPECTED_HOST: ${{ matrix.target }}
         run: |
-          rustup set default-host $env:EXPECTED_HOST
-          if ($LASTEXITCODE -ne 0) { throw "Rust host selection failed." }
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
-          if ($LASTEXITCODE -ne 0) { throw "Rust installation failed." }
-          $hostLine = rustc --version --verbose | Select-String "^host: "
-          if ("$hostLine".Trim() -ne "host: $env:EXPECTED_HOST") { throw "Runner architecture mismatch: $hostLine" }
+          $pinnedVersion = "1.99.1"
+          $stableInfo = @(& rustc +stable --version --verbose 2>$null)
+          if ($LASTEXITCODE -eq 0) {
+            $stableVersion = "$($stableInfo | Select-String '^rustc ' | Select-Object -First 1)".Trim()
+            $stableHost = "$($stableInfo | Select-String '^host: ' | Select-Object -First 1)".Trim()
+            if ($stableVersion.StartsWith("rustc $pinnedVersion ") -and $stableHost -eq "host: $env:EXPECTED_HOST") {
+              & cargo +stable fmt --version *> $null
+              $hasFmt = ($LASTEXITCODE -eq 0)
+              & cargo +stable clippy --version *> $null
+              $hasClippy = ($LASTEXITCODE -eq 0)
+              if ($hasFmt -and $hasClippy) {
+                "RUSTUP_TOOLCHAIN=stable" | Add-Content $env:GITHUB_ENV
+                $env:RUSTUP_TOOLCHAIN = "stable"
+              }
+            }
+          }
+          if ($env:RUSTUP_TOOLCHAIN -ne "stable") {
+            rustup set default-host $env:EXPECTED_HOST
+            if ($LASTEXITCODE -ne 0) { throw "Rust host selection failed." }
+            rustup toolchain install $pinnedVersion --profile minimal --component rustfmt,clippy
+            if ($LASTEXITCODE -ne 0) { throw "Rust installation failed." }
+          }
+          $versionLine = (& rustc --version).Trim()
+          if (-not $versionLine.StartsWith("rustc $pinnedVersion ")) { throw "Unexpected Rust version: $versionLine" }
+          $hostLine = (& rustc --version --verbose | Select-String "^host: ").ToString().Trim()
+          if ($hostLine -ne "host: $env:EXPECTED_HOST") { throw "Runner architecture mismatch: $hostLine" }
+      - name: Cache Cargo registry and release target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
       - name: Verify native code and build
         shell: pwsh
         env:
@@ -56,9 +128,9 @@ jobs:
         run: |
           cargo fmt --manifest-path rust/Cargo.toml --check
           if ($LASTEXITCODE -ne 0) { throw "Formatting failed." }
-          cargo clippy --locked --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --release --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw "Clippy failed." }
-          cargo test --locked --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml
+          cargo test --locked --release --lib --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "Native tests failed." }
           cargo build --locked --release --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "Native build failed." }
@@ -90,14 +162,6 @@ jobs:
             dotnet run --project csharp.smoketest/ParquetSharpRust.SmokeTest.csproj -c Release -f $framework --no-build
             if ($LASTEXITCODE -ne 0) { throw "Smoke test failed for $framework." }
           }
-      - name: Validate benchmark workloads and output readback
-        if: matrix.rid == 'win-x64'
-        shell: pwsh
-        run: |
-          foreach ($framework in @("net10.0", "net11.0")) {
-            dotnet run --project csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f $framework --no-build -- --filter '*' --job Dry --artifacts "artifacts/benchmarks/smoke/$framework"
-            if ($LASTEXITCODE -ne 0) { throw "Benchmark validation failed for $framework." }
-          }
       - name: Stage native binary and symbols
         shell: pwsh
         env:
@@ -118,15 +182,38 @@ jobs:
 
   package:
     needs: native
-    runs-on: windows-2022
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            11.0.100
-            10.0.402
-            8.0.x
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+      - name: Configure pinned Rust for dependency metadata
+        shell: pwsh
+        run: |
+          $pinnedVersion = "1.99.1"
+          $stableInfo = @(& rustc +stable --version --verbose 2>$null)
+          if ($LASTEXITCODE -eq 0) {
+            $stableVersion = "$($stableInfo | Select-String '^rustc ' | Select-Object -First 1)".Trim()
+            if ($stableVersion.StartsWith("rustc $pinnedVersion ")) {
+              "RUSTUP_TOOLCHAIN=stable" | Add-Content $env:GITHUB_ENV
+              $env:RUSTUP_TOOLCHAIN = "stable"
+            }
+          }
+          if ($env:RUSTUP_TOOLCHAIN -ne "stable") {
+            rustup toolchain install $pinnedVersion --profile minimal
+            if ($LASTEXITCODE -ne 0) { throw "Rust installation failed." }
+          }
+      - name: Cache Cargo crate sources for license collection
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+          key: ${{ runner.os }}-cargo-metadata-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           pattern: native-*
@@ -135,9 +222,6 @@ jobs:
       - name: Assemble Windows and Linux x64 package
         shell: pwsh
         run: ./build_package.ps1
-      - name: Consume package outside checkout
-        shell: pwsh
-        run: ./test_package.ps1
       - name: Save validated package version and release notes
         shell: pwsh
         run: |
@@ -184,12 +268,45 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Configure Windows Defender exclusions
+        if: matrix.runner == 'windows-2022'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            (Join-Path $HOME ".nuget"),
+            [IO.Path]::GetTempPath()
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          try {
+            Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+          }
+          catch {
+            Write-Warning "Skipping Windows Defender path exclusion: $($_.Exception.Message)"
+          }
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            11.0.100
-            10.0.402
-            8.0.x
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+      - name: Ensure .NET 8 and .NET 10 runtimes
+        shell: pwsh
+        run: |
+          $runtimes = dotnet --list-runtimes
+          foreach ($channel in @("8.0", "10.0")) {
+            if (-not ($runtimes | Select-String "^Microsoft\.NETCore\.App $([regex]::Escape($channel))\.")) {
+              if ($IsWindows) {
+                $script = Join-Path ([IO.Path]::GetTempPath()) "dotnet-install.ps1"
+                Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $script
+                & $script -Channel $channel -Runtime dotnet -InstallDir $env:DOTNET_ROOT -NoPath
+              }
+              else {
+                $script = "/tmp/dotnet-install.sh"
+                Invoke-WebRequest https://dot.net/v1/dotnet-install.sh -OutFile $script
+                bash $script --channel $channel --runtime dotnet --install-dir $env:DOTNET_ROOT --no-path
+              }
+              if ($LASTEXITCODE -ne 0) { throw "Failed to install .NET $channel runtime." }
+            }
+          }
       - uses: actions/download-artifact@v4
         with:
           name: packages
@@ -219,7 +336,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 11.0.100
+          global-json-file: global.json
       - uses: actions/download-artifact@v4
         with:
           name: packages

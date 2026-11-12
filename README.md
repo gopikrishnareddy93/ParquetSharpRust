@@ -195,7 +195,7 @@ A candid reading of where things stand today:
 - **Where ParquetSharp and Parquet.Net are faster today:** Parquet.Net remains substantially faster on the float/time-series write benchmark, and ParquetSharp outperforms ParquetSharpRust on nullable string/binary writes, multi-MB bulk binary/string reads, and reading paths that leverage page indexes or streaming C++ column readers directly (since ParquetSharpRust currently buffers input and materializes requested column chunks across the FFI boundary).
 - **Important comparison caveats:** These are historical results from the documented benchmark run, not a fresh run of every commit. In that run, Rust used explicit dictionary-disabled settings for float/decimal and enabled dictionaries for string/binary (matching today's type-based default policy), whereas ParquetSharp retained its default of dictionaries enabled across all columns and Parquet.Net used different page-format, sizing, and decimal-width settings. Treat this as an application-level comparison rather than a strictly format-matched microbenchmark.
 
-Run the benchmark project from the repository root:
+Run the benchmark project from the repository root (or run the weekly/on-demand [Benchmarks workflow](.github/workflows/benchmarks.yml) in GitHub Actions):
 
 ```powershell
 dotnet run --configuration Release --framework net10.0 --project csharp.benchmark\ParquetSharpRust.Benchmark.csproj -- --filter '*Write.*'

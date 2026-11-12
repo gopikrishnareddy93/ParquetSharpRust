@@ -1,0 +1,186 @@
+name: Benchmarks
+
+on:
+  schedule:
+    - cron: "0 6 * * 0"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: BenchmarkDotNet job profile
+        type: choice
+        options:
+          - Default
+          - Short
+          - Dry
+        default: Default
+      framework:
+        description: Target framework to benchmark
+        type: choice
+        options:
+          - net11.0
+          - net10.0
+          - net8.0
+        default: net11.0
+      filter:
+        description: BenchmarkDotNet filter pattern
+        type: string
+        default: "*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  benchmark:
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            rid: win-x64
+            target: x86_64-pc-windows-msvc
+          - runner: ubuntu-22.04
+            rid: linux-x64
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    env:
+      BENCHMARK_JOB: ${{ inputs.job || 'Default' }}
+      BENCHMARK_FRAMEWORK: ${{ inputs.framework || 'net11.0' }}
+      BENCHMARK_FILTER: ${{ inputs.filter || '*' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Windows Defender exclusions
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $paths = @(
+            $env:GITHUB_WORKSPACE,
+            (Join-Path $HOME ".cargo"),
+            (Join-Path $HOME ".rustup"),
+            (Join-Path $HOME ".nuget"),
+            [IO.Path]::GetTempPath()
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          try {
+            Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+          }
+          catch {
+            Write-Warning "Skipping Windows Defender path exclusion: $($_.Exception.Message)"
+          }
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+      - name: Ensure requested .NET runtime
+        if: env.BENCHMARK_FRAMEWORK != 'net11.0'
+        shell: pwsh
+        run: |
+          $channel = $env:BENCHMARK_FRAMEWORK -replace '^net', ''
+          $runtimes = dotnet --list-runtimes
+          if (-not ($runtimes | Select-String "^Microsoft\.NETCore\.App $([regex]::Escape($channel))\.")) {
+            if ($IsWindows) {
+              $script = Join-Path ([IO.Path]::GetTempPath()) "dotnet-install.ps1"
+              Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $script
+              & $script -Channel $channel -Runtime dotnet -InstallDir $env:DOTNET_ROOT -NoPath
+            }
+            else {
+              $script = "/tmp/dotnet-install.sh"
+              Invoke-WebRequest https://dot.net/v1/dotnet-install.sh -OutFile $script
+              bash $script --channel $channel --runtime dotnet --install-dir $env:DOTNET_ROOT --no-path
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install .NET $channel runtime." }
+          }
+      - name: Check host architecture and install pinned Rust
+        shell: pwsh
+        env:
+          EXPECTED_HOST: ${{ matrix.target }}
+        run: |
+          $pinnedVersion = "1.99.1"
+          $stableInfo = @(& rustc +stable --version --verbose 2>$null)
+          if ($LASTEXITCODE -eq 0) {
+            $stableVersion = "$($stableInfo | Select-String '^rustc ' | Select-Object -First 1)".Trim()
+            $stableHost = "$($stableInfo | Select-String '^host: ' | Select-Object -First 1)".Trim()
+            if ($stableVersion.StartsWith("rustc $pinnedVersion ") -and $stableHost -eq "host: $env:EXPECTED_HOST") {
+              "RUSTUP_TOOLCHAIN=stable" | Add-Content $env:GITHUB_ENV
+              $env:RUSTUP_TOOLCHAIN = "stable"
+            }
+          }
+          if ($env:RUSTUP_TOOLCHAIN -ne "stable") {
+            rustup set default-host $env:EXPECTED_HOST
+            if ($LASTEXITCODE -ne 0) { throw "Rust host selection failed." }
+            rustup toolchain install $pinnedVersion --profile minimal
+            if ($LASTEXITCODE -ne 0) { throw "Rust installation failed." }
+          }
+          $versionLine = (& rustc --version).Trim()
+          if (-not $versionLine.StartsWith("rustc $pinnedVersion ")) { throw "Unexpected Rust version: $versionLine" }
+          $hostLine = (& rustc --version --verbose | Select-String "^host: ").ToString().Trim()
+          if ($hostLine -ne "host: $env:EXPECTED_HOST") { throw "Runner architecture mismatch: $hostLine" }
+      - name: Cache Cargo registry and release target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
+      - name: Build native release library
+        shell: pwsh
+        env:
+          NATIVE_TARGET: ${{ matrix.target }}
+        run: |
+          cargo build --locked --release --target $env:NATIVE_TARGET --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Native release build failed." }
+          if ($env:NATIVE_TARGET -eq "x86_64-pc-windows-msvc") {
+            ./verify_native_dependencies.ps1 -LibraryPath rust/target/x86_64-pc-windows-msvc/release/parquet_sharp_rust_ffi.dll
+          }
+      - name: Verify Linux native dependencies
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: bash ./verify_linux_dependencies.sh rust/target/x86_64-unknown-linux-gnu/release/libparquet_sharp_rust_ffi.so
+      - name: Build benchmark project
+        shell: pwsh
+        run: |
+          dotnet restore csharp.benchmark/ParquetSharpRust.Benchmark.csproj --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw "Locked benchmark restore failed." }
+          dotnet build csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f $env:BENCHMARK_FRAMEWORK --no-restore
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark build failed." }
+      - name: Run BenchmarkDotNet suite
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          $artifactDir = "artifacts/benchmarks/$env:RID-$env:BENCHMARK_FRAMEWORK"
+          dotnet run --project csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f $env:BENCHMARK_FRAMEWORK --no-build -- --filter $env:BENCHMARK_FILTER --job $env:BENCHMARK_JOB --artifacts $artifactDir
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark execution failed." }
+      - name: Publish BenchmarkDotNet summary
+        if: always()
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          $resultsDir = "artifacts/benchmarks/$env:RID-$env:BENCHMARK_FRAMEWORK/results"
+          if (-not (Test-Path $resultsDir)) { return }
+          $reports = @(Get-ChildItem $resultsDir -Filter "*-report-github.md" -File | Sort-Object Name)
+          if ($reports.Count -eq 0) { return }
+          "## Benchmarks ($env:RID, $env:BENCHMARK_FRAMEWORK, job=$env:BENCHMARK_JOB)" | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          foreach ($report in $reports) {
+            $title = $report.BaseName -replace '-report-github$', ''
+            "" | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            "### $title" | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            "" | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            Get-Content $report.FullName -Raw | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmarks-${{ matrix.rid }}-${{ inputs.framework || 'net11.0' }}
+          path: artifacts/benchmarks/${{ matrix.rid }}-${{ inputs.framework || 'net11.0' }}
