@@ -120,7 +120,10 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             rust/target/
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/src/**') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
+            ${{ runner.os }}-${{ matrix.target }}-cargo-release-
       - name: Verify native code and build
         shell: pwsh
         env:

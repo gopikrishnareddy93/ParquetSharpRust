@@ -1,4 +1,4 @@
-use std::io::{Cursor, Write};
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -12,27 +12,79 @@ use parquet::file::properties::WriterPropertiesPtr;
 use parquet::file::writer::{SerializedPageWriter, TrackedWrite};
 use parquet::schema::types::ColumnDescPtr;
 
+const MEMORY_STAGING_SPILL_BYTES: usize = 64 * 1024 * 1024;
+
 struct Storage {
-    file: TrackedWrite<StagingStorage>,
+    file: Option<TrackedWrite<StagingStorage>>,
 }
 
 enum StagingStorage {
+    Memory { buffer: Vec<u8>, allow_spill: bool },
     File(tempfile::NamedTempFile),
-    Memory(Cursor<Vec<u8>>),
+}
+
+impl StagingStorage {
+    fn spill_to_file(&mut self) -> std::io::Result<&mut tempfile::NamedTempFile> {
+        if let Self::Memory { buffer, .. } = self {
+            let mut file = tempfile::NamedTempFile::new()?;
+            if !buffer.is_empty() {
+                file.write_all(buffer)?;
+            }
+            *self = Self::File(file);
+        }
+        match self {
+            Self::File(file) => Ok(file),
+            Self::Memory { .. } => unreachable!(),
+        }
+    }
+
+    #[cfg(test)]
+    fn temporary_path(&mut self) -> std::path::PathBuf {
+        match self {
+            Self::Memory {
+                allow_spill: false, ..
+            } => panic!("in-memory staging has no temporary path"),
+            Self::Memory {
+                allow_spill: true, ..
+            } => self
+                .spill_to_file()
+                .expect("spill staging buffer to temporary file")
+                .path()
+                .to_path_buf(),
+            Self::File(file) => file.path().to_path_buf(),
+        }
+    }
 }
 
 impl Write for StagingStorage {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         match self {
+            Self::Memory {
+                buffer,
+                allow_spill,
+            } => {
+                if *allow_spill
+                    && buffer
+                        .len()
+                        .checked_add(bytes.len())
+                        .is_none_or(|total| total > MEMORY_STAGING_SPILL_BYTES)
+                {
+                    let file = self.spill_to_file()?;
+                    file.write_all(bytes)?;
+                    Ok(bytes.len())
+                } else {
+                    buffer.extend_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+            }
             Self::File(file) => file.write(bytes),
-            Self::Memory(memory) => memory.write(bytes),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
+            Self::Memory { .. } => Ok(()),
             Self::File(file) => file.flush(),
-            Self::Memory(memory) => memory.flush(),
         }
     }
 }
@@ -50,12 +102,18 @@ impl StagedPageWriter {
 impl PageWriter for StagedPageWriter {
     fn write_page(&mut self, page: CompressedPage) -> Result<PageWriteSpec> {
         let mut storage = self.lock_storage()?;
-        let mut page_writer = SerializedPageWriter::new(&mut storage.file);
+        let file = storage
+            .file
+            .as_mut()
+            .ok_or_else(|| ParquetError::General("page storage missing".into()))?;
+        let mut page_writer = SerializedPageWriter::new(file);
         page_writer.write_page(page)
     }
 
     fn close(&mut self) -> Result<()> {
-        self.lock_storage()?.file.flush()?;
+        if let Some(file) = self.lock_storage()?.file.as_mut() {
+            file.flush()?;
+        }
         Ok(())
     }
 }
@@ -76,6 +134,8 @@ pub(crate) struct ColumnWriter {
     max_rows: u64,
     fixed_length: i32,
     storage: Arc<Mutex<Storage>>,
+    byte_array_scratch: Vec<ByteArray>,
+    fixed_byte_array_scratch: Vec<FixedLenByteArray>,
 }
 
 impl ColumnWriter {
@@ -84,13 +144,12 @@ impl ColumnWriter {
         properties: WriterPropertiesPtr,
         in_memory: bool,
     ) -> Result<Self> {
-        let staging = if in_memory {
-            StagingStorage::Memory(Cursor::new(Vec::new()))
-        } else {
-            StagingStorage::File(tempfile::NamedTempFile::new()?)
+        let staging = StagingStorage::Memory {
+            buffer: Vec::new(),
+            allow_spill: !in_memory,
         };
         let storage = Arc::new(Mutex::new(Storage {
-            file: TrackedWrite::new(staging),
+            file: Some(TrackedWrite::new(staging)),
         }));
         let max_rows = properties.max_row_group_row_count().unwrap_or(usize::MAX) as u64;
         let fixed_length = descriptor.type_length();
@@ -105,6 +164,8 @@ impl ColumnWriter {
             rows: 0,
             max_rows,
             fixed_length,
+            byte_array_scratch: Vec::new(),
+            fixed_byte_array_scratch: Vec::new(),
         })
     }
 
@@ -167,8 +228,9 @@ impl ColumnWriter {
                 if bytes.len() != count || bytes.iter().any(|&b| b > 1) {
                     return Err(invalid());
                 }
-                let values: Vec<bool> = bytes.iter().map(|&b| b != 0).collect();
-                writer.write_batch(&values, levels, repetitions)?
+                let values =
+                    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<bool>(), count) };
+                writer.write_batch(values, levels, repetitions)?
             }
             PhysicalWriter::Int32ColumnWriter(writer) => numeric!(writer, i32, 4),
             PhysicalWriter::Int64ColumnWriter(writer) => numeric!(writer, i64, 8),
@@ -193,19 +255,17 @@ impl ColumnWriter {
             PhysicalWriter::FloatColumnWriter(writer) => numeric!(writer, f32, 4),
             PhysicalWriter::DoubleColumnWriter(writer) => numeric!(writer, f64, 8),
             PhysicalWriter::ByteArrayColumnWriter(writer) => {
-                let values = Self::binary_values(bytes, count)?;
-                writer.write_batch(&values, levels, repetitions)?
+                Self::fill_binary_values(bytes, count, &mut self.byte_array_scratch)?;
+                writer.write_batch(&self.byte_array_scratch, levels, repetitions)?
             }
             PhysicalWriter::FixedLenByteArrayColumnWriter(writer) => {
-                let binary = Self::binary_values(bytes, count)?;
-                if binary
-                    .iter()
-                    .any(|value| value.len() != self.fixed_length as usize)
-                {
-                    return Err(invalid());
-                }
-                let values: Vec<FixedLenByteArray> = binary.into_iter().map(Into::into).collect();
-                writer.write_batch(&values, levels, repetitions)?
+                Self::fill_fixed_binary_values(
+                    bytes,
+                    count,
+                    self.fixed_length,
+                    &mut self.fixed_byte_array_scratch,
+                )?;
+                writer.write_batch(&self.fixed_byte_array_scratch, levels, repetitions)?
             }
         };
         if written != count {
@@ -331,22 +391,24 @@ impl ColumnWriter {
             .map_err(|_| ParquetError::General("page storage still owned by encoder".into()))?
             .into_inner()
             .map_err(|_| ParquetError::General("page storage lock poisoned".into()))?;
-        let data = match storage.file.into_inner()? {
+        let tracked = storage
+            .file
+            .ok_or_else(|| ParquetError::General("page storage missing".into()))?;
+        let data = match tracked.into_inner()? {
             StagingStorage::File(file) => EncodedColumnData::File(file),
-            StagingStorage::Memory(memory) => {
-                EncodedColumnData::Memory(Bytes::from(memory.into_inner()))
-            }
+            StagingStorage::Memory { buffer, .. } => EncodedColumnData::Memory(Bytes::from(buffer)),
         };
         Ok(EncodedColumn { data, result })
     }
 
-    fn binary_values(bytes: &[u8], count: usize) -> Result<Vec<ByteArray>> {
+    fn fill_binary_values(bytes: &[u8], count: usize, values: &mut Vec<ByteArray>) -> Result<()> {
         if count > bytes.len() / 4 {
             return Err(ParquetError::General("missing binary length".into()));
         }
-        let bytes = Bytes::copy_from_slice(bytes);
+        values.clear();
+        values.reserve(count);
+        let mut shared: Option<Bytes> = None;
         let mut offset = 0;
-        let mut values = Vec::with_capacity(count);
         for _ in 0..count {
             if bytes.len() - offset < 4 {
                 return Err(ParquetError::General("missing binary length".into()));
@@ -356,21 +418,100 @@ impl ColumnWriter {
             if length > bytes.len() - offset {
                 return Err(ParquetError::General("invalid binary length".into()));
             }
-            values.push(ByteArray::from(bytes.slice(offset..offset + length)));
+            if length == 0 {
+                values.push(ByteArray::from(Bytes::new()));
+            } else {
+                let shared = shared.get_or_insert_with(|| Bytes::copy_from_slice(bytes));
+                values.push(ByteArray::from(shared.slice(offset..offset + length)));
+            }
             offset += length;
         }
         if offset != bytes.len() {
             return Err(ParquetError::General("trailing binary data".into()));
         }
+        Ok(())
+    }
+
+    fn fill_fixed_binary_values(
+        bytes: &[u8],
+        count: usize,
+        fixed_length: i32,
+        values: &mut Vec<FixedLenByteArray>,
+    ) -> Result<()> {
+        let invalid = || ParquetError::General("invalid physical batch encoding".into());
+        let fixed_len = usize::try_from(fixed_length).map_err(|_| invalid())?;
+        values.clear();
+        if count == 0 {
+            if !bytes.is_empty() {
+                return Err(ParquetError::General("trailing binary data".into()));
+            }
+            return Ok(());
+        }
+        values.reserve(count);
+        let raw_len = count.checked_mul(fixed_len).ok_or_else(invalid)?;
+        if fixed_len > 0 && bytes.len() == raw_len {
+            let shared = Bytes::copy_from_slice(bytes);
+            for i in 0..count {
+                let start = i * fixed_len;
+                values.push(FixedLenByteArray::from(ByteArray::from(
+                    shared.slice(start..start + fixed_len),
+                )));
+            }
+            return Ok(());
+        }
+        if count > bytes.len() / 4 {
+            return Err(ParquetError::General("missing binary length".into()));
+        }
+        let mut shared: Option<Bytes> = None;
+        let mut offset = 0;
+        for _ in 0..count {
+            if bytes.len() - offset < 4 {
+                return Err(ParquetError::General("missing binary length".into()));
+            }
+            let length = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+            offset += 4;
+            if length > bytes.len() - offset {
+                return Err(ParquetError::General("invalid binary length".into()));
+            }
+            if length != fixed_len {
+                return Err(invalid());
+            }
+            if length == 0 {
+                values.push(FixedLenByteArray::from(ByteArray::from(Bytes::new())));
+            } else {
+                let shared = shared.get_or_insert_with(|| Bytes::copy_from_slice(bytes));
+                values.push(FixedLenByteArray::from(ByteArray::from(
+                    shared.slice(offset..offset + length),
+                )));
+            }
+            offset += length;
+        }
+        if offset != bytes.len() {
+            return Err(ParquetError::General("trailing binary data".into()));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn binary_values(bytes: &[u8], count: usize) -> Result<Vec<ByteArray>> {
+        let mut values = Vec::new();
+        Self::fill_binary_values(bytes, count, &mut values)?;
         Ok(values)
     }
 
     #[cfg(test)]
     pub(crate) fn temporary_path(&self) -> std::path::PathBuf {
-        match self.storage.lock().unwrap().file.inner() {
-            StagingStorage::File(file) => file.path().to_path_buf(),
-            StagingStorage::Memory(_) => panic!("in-memory staging has no temporary path"),
-        }
+        let mut storage = self.storage.lock().unwrap();
+        let tracked = storage.file.take().expect("page storage present");
+        assert_eq!(
+            tracked.bytes_written(),
+            0,
+            "temporary_path must be called before pages are flushed"
+        );
+        let mut staging = tracked.into_inner().expect("unwrap staging storage");
+        let path = staging.temporary_path();
+        storage.file = Some(TrackedWrite::new(staging));
+        path
     }
 }
 
@@ -393,5 +534,29 @@ mod tests {
         let values = ColumnWriter::binary_values(&[0, 0, 0, 0, 2, 0, 0, 0, 128, 255], 2).unwrap();
         assert!(values[0].data().is_empty());
         assert_eq!(values[1].data(), &[128, 255]);
+    }
+
+    #[test]
+    fn fixed_binary_batches_support_contiguous_and_length_prefixed_inputs() {
+        let mut values = Vec::new();
+        ColumnWriter::fill_fixed_binary_values(&[1, 2, 3, 4], 2, 2, &mut values).unwrap();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0].data(), &[1, 2]);
+        assert_eq!(values[1].data(), &[3, 4]);
+
+        ColumnWriter::fill_fixed_binary_values(
+            &[2, 0, 0, 0, 5, 6, 2, 0, 0, 0, 7, 8],
+            2,
+            2,
+            &mut values,
+        )
+        .unwrap();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0].data(), &[5, 6]);
+        assert_eq!(values[1].data(), &[7, 8]);
+
+        assert!(
+            ColumnWriter::fill_fixed_binary_values(&[1, 0, 0, 0, 9], 1, 2, &mut values).is_err()
+        );
     }
 }

@@ -99,23 +99,29 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                 : typeof(TElement) == typeof(long) || typeof(TElement) == typeof(ulong) || typeof(TElement) == typeof(double) ? 8 : 0;
             if (width != 0 && BitConverter.IsLittleEndian)
             {
-                var originalLength = values.Length;
-                fixed (byte* pointer = &Unsafe.As<TElement, byte>(
-                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)))
+                if (values.IsEmpty)
                 {
-                    do
+                    Source.WriteBatch(default, 0, default);
+                    return;
+                }
+                var maxBatch = int.MaxValue / width;
+                var offset = 0;
+                fixed (byte* pointer = &Unsafe.As<TElement, byte>(
+                    ref MemoryMarshal.GetReference(values)))
+                {
+                    while (offset < values.Length)
                     {
-                        var count = Math.Min(values.Length, BufferLength);
-                        Source.WriteBatch(new ReadOnlySpan<byte>(pointer + checked((long)(originalLength - values.Length) * width),
-                            checked(count * width)), count, default);
-                        values = values.Slice(count);
-                    } while (!values.IsEmpty);
+                        var count = Math.Min(values.Length - offset, maxBatch);
+                        Source.WriteBatch(new ReadOnlySpan<byte>(pointer + (long)offset * width, count * width), count, default);
+                        offset += count;
+                    }
                 }
                 return;
             }
-            using var buffer = new ByteBuffer();
-            var levels = descriptor.Nullable && values.Length != 0
-                ? ArrayPool<short>.Shared.Rent(Math.Min(values.Length, BufferLength)) : Array.Empty<short>();
+            var batchCapacity = Math.Min(values.Length, BufferLength);
+            using var buffer = new ByteBuffer(Math.Max(4096, batchCapacity * 16));
+            var levels = descriptor.Nullable && batchCapacity != 0
+                ? ArrayPool<short>.Shared.Rent(batchCapacity) : Array.Empty<short>();
             try
             {
                 do
@@ -126,31 +132,336 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                     if (typeof(TElement) == typeof(DateTime) && descriptor.Logical != 7)
                     {
                         var destination = buffer.Append(checked(count * 8));
-                        var ticksPerUnit = descriptor.Unit == TimeUnit.Millis ? TimeSpan.TicksPerMillisecond : 10;
+                        if (descriptor.Unit == TimeUnit.Millis)
+                        {
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(index * 8, 8),
+                                    (Unsafe.As<TElement, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond);
+                            }
+                        }
+                        else
+                        {
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(index * 8, 8),
+                                    (Unsafe.As<TElement, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / 10L);
+                            }
+                        }
+                        if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
+                        physicalCount = count;
+                    }
+                    else if (typeof(TElement) == typeof(DateOnly))
+                    {
+                        var destination = buffer.Append(checked(count * 4));
                         for (var index = 0; index < count; ++index)
                         {
                             var value = values[index];
-                            BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(index * 8, 8),
-                                (Unsafe.As<TElement, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / ticksPerUnit);
+                            BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(index * 4, 4),
+                                Unsafe.As<TElement, DateOnly>(ref value).DayNumber - LogicalWrite<TElement>.EpochDayNumber);
                         }
+                        if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
+                        physicalCount = count;
+                    }
+                    else if (typeof(TElement) == typeof(TimeOnly) || typeof(TElement) == typeof(TimeSpan))
+                    {
+                        if (descriptor.Unit == TimeUnit.Millis)
+                        {
+                            var destination = buffer.Append(checked(count * 4));
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                var ticks = typeof(TElement) == typeof(TimeOnly)
+                                    ? Unsafe.As<TElement, TimeOnly>(ref value).Ticks
+                                    : Unsafe.As<TElement, TimeSpan>(ref value).Ticks;
+                                BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(index * 4, 4),
+                                    unchecked((int)(ticks / TimeSpan.TicksPerMillisecond)));
+                            }
+                        }
+                        else
+                        {
+                            var destination = buffer.Append(checked(count * 8));
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                var ticks = typeof(TElement) == typeof(TimeOnly)
+                                    ? Unsafe.As<TElement, TimeOnly>(ref value).Ticks
+                                    : Unsafe.As<TElement, TimeSpan>(ref value).Ticks;
+                                BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(index * 8, 8),
+                                    ticks / 10L);
+                            }
+                        }
+                        if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
+                        physicalCount = count;
+                    }
+                    else if (typeof(TElement) == typeof(Guid))
+                    {
+                        var destination = buffer.Append(checked(count * 16));
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            Unsafe.As<TElement, Guid>(ref value).TryWriteBytes(destination.Slice(index * 16, 16), bigEndian: true, out _);
+                        }
+                        if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
+                        physicalCount = count;
+                    }
+                    else if (typeof(TElement) == typeof(Half))
+                    {
+                        var destination = buffer.Append(checked(count * 2));
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            BinaryPrimitives.WriteHalfLittleEndian(destination.Slice(index * 2, 2), Unsafe.As<TElement, Half>(ref value));
+                        }
+                        if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
+                        physicalCount = count;
+                    }
+                    else if (typeof(TElement) == typeof(bool))
+                    {
+                        var destination = buffer.Append(count);
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            destination[index] = Unsafe.As<TElement, bool>(ref value) ? (byte)1 : (byte)0;
+                        }
+                        if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
                         physicalCount = count;
                     }
                     else if (typeof(TElement) == typeof(decimal))
                     {
-                        var widthWithPrefix = descriptor.Physical == 1 ? 4 : descriptor.Physical == 2 ? 8 : descriptor.Length + 4;
-                        var destination = buffer.Append(checked(count * widthWithPrefix));
+                        var elemWidth = descriptor.Physical == 1 ? 4 : descriptor.Physical == 2 ? 8 : descriptor.Length;
+                        var destination = buffer.Append(checked(count * elemWidth));
                         for (var index = 0; index < count; ++index)
                         {
                             var value = values[index];
-                            var encoded = destination.Slice(index * widthWithPrefix, widthWithPrefix);
-                            if (descriptor.Physical == 6)
-                            {
-                                BinaryPrimitives.WriteInt32LittleEndian(encoded, descriptor.Length);
-                                encoded = encoded.Slice(4);
-                            }
-                            DecimalConverter.Write(encoded, Unsafe.As<TElement, decimal>(ref value), descriptor);
+                            DecimalConverter.Write(destination.Slice(index * elemWidth, elemWidth), Unsafe.As<TElement, decimal>(ref value), descriptor);
                         }
+                        if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
                         physicalCount = count;
+                    }
+                    else if (typeof(TElement) == typeof(string))
+                    {
+                        if (descriptor.Nullable)
+                        {
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                var text = Unsafe.As<TElement, string?>(ref value);
+                                if (text is null)
+                                {
+                                    levels[index] = 0;
+                                }
+                                else
+                                {
+                                    levels[index] = 1;
+                                    ++physicalCount;
+                                    buffer.AppendUtf8(text);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                var text = Unsafe.As<TElement, string?>(ref value);
+                                if (text is null) throw new ArgumentException("Null supplied for a required column.");
+                                buffer.AppendUtf8(text);
+                            }
+                            physicalCount = count;
+                        }
+                    }
+                    else if (typeof(TElement) == typeof(byte[]))
+                    {
+                        var isFixed = descriptor.Physical == 6;
+                        var fixedLen = descriptor.Length;
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            var bytes = Unsafe.As<TElement, byte[]?>(ref value);
+                            if (bytes is null)
+                            {
+                                if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                levels[index] = 0;
+                            }
+                            else
+                            {
+                                if (descriptor.Nullable) levels[index] = 1;
+                                ++physicalCount;
+                                if (isFixed)
+                                {
+                                    if (bytes.Length != fixedLen)
+                                        throw new ArgumentException($"Fixed-length byte array column '{descriptor.Name}' requires {fixedLen} bytes, got {bytes.Length}.");
+                                    if (fixedLen > 0)
+                                    {
+                                        bytes.AsSpan().CopyTo(buffer.Append(fixedLen));
+                                    }
+                                    else
+                                    {
+                                        var destination = buffer.Append(4);
+                                        BinaryPrimitives.WriteInt32LittleEndian(destination, 0);
+                                    }
+                                }
+                                else
+                                {
+                                    var destination = buffer.Append(checked(4 + bytes.Length));
+                                    BinaryPrimitives.WriteInt32LittleEndian(destination, bytes.Length);
+                                    bytes.AsSpan().CopyTo(destination.Slice(4));
+                                }
+                            }
+                        }
+                    }
+                    else if (typeof(TElement) == typeof(int?))
+                    {
+                        var destination = buffer.ReserveSpan(checked(count * 4));
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            var item = Unsafe.As<TElement, int?>(ref value);
+                            if (item.HasValue)
+                            {
+                                if (descriptor.Nullable) levels[index] = 1;
+                                BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(physicalCount * 4, 4), item.GetValueOrDefault());
+                                ++physicalCount;
+                            }
+                            else
+                            {
+                                if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                levels[index] = 0;
+                            }
+                        }
+                        buffer.Advance(physicalCount * 4);
+                    }
+                    else if (typeof(TElement) == typeof(long?))
+                    {
+                        var destination = buffer.ReserveSpan(checked(count * 8));
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            var item = Unsafe.As<TElement, long?>(ref value);
+                            if (item.HasValue)
+                            {
+                                if (descriptor.Nullable) levels[index] = 1;
+                                BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(physicalCount * 8, 8), item.GetValueOrDefault());
+                                ++physicalCount;
+                            }
+                            else
+                            {
+                                if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                levels[index] = 0;
+                            }
+                        }
+                        buffer.Advance(physicalCount * 8);
+                    }
+                    else if (typeof(TElement) == typeof(double?))
+                    {
+                        var destination = buffer.ReserveSpan(checked(count * 8));
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            var item = Unsafe.As<TElement, double?>(ref value);
+                            if (item.HasValue)
+                            {
+                                if (descriptor.Nullable) levels[index] = 1;
+                                BinaryPrimitives.WriteDoubleLittleEndian(destination.Slice(physicalCount * 8, 8), item.GetValueOrDefault());
+                                ++physicalCount;
+                            }
+                            else
+                            {
+                                if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                levels[index] = 0;
+                            }
+                        }
+                        buffer.Advance(physicalCount * 8);
+                    }
+                    else if (typeof(TElement) == typeof(float?))
+                    {
+                        var destination = buffer.ReserveSpan(checked(count * 4));
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            var item = Unsafe.As<TElement, float?>(ref value);
+                            if (item.HasValue)
+                            {
+                                if (descriptor.Nullable) levels[index] = 1;
+                                BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(physicalCount * 4, 4), item.GetValueOrDefault());
+                                ++physicalCount;
+                            }
+                            else
+                            {
+                                if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                levels[index] = 0;
+                            }
+                        }
+                        buffer.Advance(physicalCount * 4);
+                    }
+                    else if (typeof(TElement) == typeof(bool?))
+                    {
+                        var destination = buffer.ReserveSpan(count);
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            var item = Unsafe.As<TElement, bool?>(ref value);
+                            if (item.HasValue)
+                            {
+                                if (descriptor.Nullable) levels[index] = 1;
+                                destination[physicalCount] = item.GetValueOrDefault() ? (byte)1 : (byte)0;
+                                ++physicalCount;
+                            }
+                            else
+                            {
+                                if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                levels[index] = 0;
+                            }
+                        }
+                        buffer.Advance(physicalCount);
+                    }
+                    else if (typeof(TElement) == typeof(DateTime?) && descriptor.Logical != 7)
+                    {
+                        var destination = buffer.ReserveSpan(checked(count * 8));
+                        if (descriptor.Unit == TimeUnit.Millis)
+                        {
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                var item = Unsafe.As<TElement, DateTime?>(ref value);
+                                if (item.HasValue)
+                                {
+                                    if (descriptor.Nullable) levels[index] = 1;
+                                    BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(physicalCount * 8, 8),
+                                        (item.GetValueOrDefault().Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond);
+                                    ++physicalCount;
+                                }
+                                else
+                                {
+                                    if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                    levels[index] = 0;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (var index = 0; index < count; ++index)
+                            {
+                                var value = values[index];
+                                var item = Unsafe.As<TElement, DateTime?>(ref value);
+                                if (item.HasValue)
+                                {
+                                    if (descriptor.Nullable) levels[index] = 1;
+                                    BinaryPrimitives.WriteInt64LittleEndian(destination.Slice(physicalCount * 8, 8),
+                                        (item.GetValueOrDefault().Ticks - DateTime.UnixEpoch.Ticks) / 10L);
+                                    ++physicalCount;
+                                }
+                                else
+                                {
+                                    if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                    levels[index] = 0;
+                                }
+                            }
+                        }
+                        buffer.Advance(physicalCount * 8);
                     }
                     else
                     {
@@ -170,7 +481,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
             }
             finally
             {
-                if (levels.Length != 0) ArrayPool<short>.Shared.Return(levels, clearArray: true);
+                if (levels.Length != 0) ArrayPool<short>.Shared.Return(levels, clearArray: false);
             }
         }
         catch
@@ -281,7 +592,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
         finally
         {
             ArrayPool<TPhysical>.Shared.Return(physicalValues, clearArray: true);
-            if (levels.Length != 0) ArrayPool<short>.Shared.Return(levels, clearArray: true);
+            if (levels.Length != 0) ArrayPool<short>.Shared.Return(levels, clearArray: false);
             converterBuffer.Clear();
         }
     }

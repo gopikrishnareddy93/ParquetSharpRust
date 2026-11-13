@@ -1,6 +1,57 @@
 # Writer benchmarks
 
-## Current dictionary policy and subsequent write-path optimizations
+## Latest 6-workload benchmark suite and hot-path optimizations (`parquet` 60.1.0 / `ParquetSharp` 25.0.1.2 / `Parquet.Net` 6.1.0 / `Apache.Arrow` 23.0.0)
+
+The writer benchmark suite covers six column-oriented and Arrow write workloads:
+
+1. **`FloatTimeSeriesWrite`**: `(DateTime, int, float)` required time-series columns.
+2. **`DecimalWrite`**: `decimal` (`DECIMAL(29, 3)`, `FIXED_LEN_BYTE_ARRAY(16)`).
+3. **`StringBinaryWrite`**: `(string?, byte[]?)` nullable UTF-8 text and binary columns (~12.5% nulls, 20% empty values, repeated ASCII/Unicode strings).
+4. **`NullablePrimitivesWrite`**: `(int?, long?, double?, bool?, DateTime?)` nullable value types (~14% nulls across 5 columns).
+5. **`TemporalAndUuidWrite`**: `(DateOnly, TimeOnly, Guid, Half)` covering `DATE`, `TIME(MICROS)`, `UUID` (`FIXED_LEN_BYTE_ARRAY(16)`), and `FLOAT16` (`FIXED_LEN_BYTE_ARRAY(2)`).
+6. **`ArrowRecordBatchWrite`**: `Apache.Arrow.RecordBatch` (`Int32Array`, `Int64Array`, nullable `DoubleArray`, nullable `StringArray`, nullable `BinaryArray`) written through `ParquetSharpRust.Arrow.FileWriter` vs `ParquetSharp.Arrow.FileWriter` vs `Parquet.Net`.
+
+### Key write-path optimizations
+
+- **In-memory column page staging (`StagingStorage::Memory`) with 64 MiB disk spill threshold**: Column chunks stay in memory up to 64 MiB per column and spill to `NamedTempFile` only when exceeded (or when fault/spill test hooks request it), eliminating per-column temporary file creation/deletion syscalls on normal workloads.
+- **Lazy `FileMetaData` serialization & flat-schema `ToJson()` bypass**: `ParquetFileWriter.Close()` retains `closed_metadata` natively and only serializes/parses `FileMetaData` JSON when `writer.FileMetaData` is accessed; flat `Column[]` schemas skip `schema.ToJson()` and construct the Arrow/Parquet schema directly from `PsrColumn*`.
+- **In-place file overwrite (`FileMode.OpenOrCreate` + `SetLength`)**: `ParquetFileWriter(string path, ...)` opens existing files with `FileMode.OpenOrCreate` and truncates to `Position` on `Flush()`/`Dispose()` (or `0` on constructor fault), avoiding Windows NTFS/Defender `FILE_OVERWRITE_IF` stalls when overwriting paths in tight loops.
+- **Contiguous span writes, constant-divisor temporal loops, and native scratch reuse**:
+  - Contiguous little-endian primitives (`int`, `uint`, `float`, `long`, `ulong`, `double`) are sent in a single FFI call and borrowed directly via `align_to` on little-endian targets.
+  - `DateTime`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `Half`, `bool`, `decimal`, `string?`, `byte[]?`, and nullable primitives (`int?`, `long?`, `double?`, `float?`, `bool?`, `DateTime?`) use specialized loops without boxing `Nullable<T>`.
+  - Native `ByteArray` and `FixedLenByteArray` writers reuse scratch `Vec` capacity across batches, use static `Bytes::new()` for empty binary values, and borrow `bool` slices directly.
+  - `ArrowColumn` writes primitive (`Int32`, `UInt32`, `Int64`, `UInt64`, `Float`, `Double`, `Timestamp`, `Date32`, `Duration`) and binary (`StringArray`, `BinaryArray`) Arrow buffers directly from `PrimitiveArray<T>.Values` / `BinaryArray.ValueBuffer` without intermediate managed array materialization.
+
+### Measured BenchmarkDotNet results (`.NET 10.0.15`, `Job=ShortRun`, Windows 11 x64 Hyper-V, AMD EPYC 7763)
+
+| Workload | Rows | Codec | Rust (`ms`) | Rust no dict (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | Rust Alloc (`KB`) | ParquetSharp Alloc (`KB`) | Parquet.Net Alloc (`KB`) |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.761** | **0.754** | 3.279 | 3.335 | **9.45** | 69.38 | 332.84 |
+| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.751** | **0.735** | 2.699 | 1.961 | **9.45** | 69.38 | 332.21 |
+| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **2.225** | 2.252 | 9.663 | 3.997 | **9.46** | 69.38 | 3,146.18 |
+| **FloatTimeSeriesWrite** | 100,000 | Snappy | **1.695** | 1.762 | 10.667 | 3.864 | **9.45** | 69.38 | 3,146.41 |
+| **DecimalWrite** | 10,000 | Uncompressed | **1.192** | 1.198 | 2.761 | 2.824 | **8.04** | 234.45 | 11.90 |
+| **DecimalWrite** | 10,000 | Snappy | **1.292** | 1.300 | 2.918 | 2.829 | **8.04** | 234.45 | 11.88 |
+| **DecimalWrite** | 100,000 | Uncompressed | 7.617 | **7.488** | 15.535 | 18.191 | **8.05** | 2,071.45 | 12.69 |
+| **DecimalWrite** | 100,000 | Snappy | **8.386** | 8.715 | 18.002 | 20.005 | **8.05** | 2,071.45 | 12.76 |
+| **StringBinaryWrite** | 10,000 | Uncompressed | 1.701 | **1.468** | 2.488 | 2.450 | **8.56** | 322.32 | 498.81 |
+| **StringBinaryWrite** | 10,000 | Snappy | 1.721 | **1.538** | 2.293 | 2.235 | **8.56** | 322.32 | 498.97 |
+| **StringBinaryWrite** | 100,000 | Uncompressed | 10.728 | **9.580** | 12.418 | 11.114 | **8.57** | 1,911.82 | 4,839.52 |
+| **StringBinaryWrite** | 100,000 | Snappy | 10.714 | **10.458** | 12.635 | 11.257 | **8.57** | 1,911.82 | 4,840.45 |
+| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **1.136** | 1.164 | 5.064 | 5.753 | **14.36** | 165.11 | 298.62 |
+| **NullablePrimitivesWrite** | 10,000 | Snappy | 1.377 | **1.368** | 5.366 | 5.224 | **14.36** | 165.11 | 298.08 |
+| **NullablePrimitivesWrite** | 100,000 | Uncompressed | 6.734 | 6.612 | 21.607 | **5.876** | **14.38** | 165.12 | 2,710.49 |
+| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.056** | 8.737 | 24.860 | 8.929 | **14.38** | 165.12 | 2,710.05 |
+| **TemporalAndUuidWrite** | 10,000 | Uncompressed | 1.186 | **1.164** | 3.960 | 2.204 | **9.56** | 285.53 | 801.87 |
+| **TemporalAndUuidWrite** | 10,000 | Snappy | 1.310 | **1.299** | 4.482 | 2.412 | **9.56** | 285.53 | 802.93 |
+| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **7.802** | 7.810 | 17.704 | 8.821 | **9.57** | 2,122.53 | 7,834.97 |
+| **TemporalAndUuidWrite** | 100,000 | Snappy | 8.668 | **8.474** | 20.590 | 10.628 | **9.57** | 2,122.53 | 7,835.20 |
+| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | 1.807 | **1.585** | 6.216 | 9.975 | 12.89 | **2.08** | 512.49 |
+| **ArrowRecordBatchWrite** | 10,000 | Snappy | 1.878 | **1.833** | 5.033 | 8.800 | 12.89 | **2.08** | 512.66 |
+| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | 12.687 | **11.189** | 24.662 | 11.735 | 12.90 | **2.08** | 4,853.47 |
+| **ArrowRecordBatchWrite** | 100,000 | Snappy | 13.393 | **11.986** | 26.167 | 13.915 | 12.90 | **2.08** | 4,853.82 |
+
+## Current dictionary policy and historical write-path notes
 
 `WriterPropertiesBuilder` uses **type-based library defaults**: dictionaries are
 enabled by default for string and binary columns and disabled by default for all

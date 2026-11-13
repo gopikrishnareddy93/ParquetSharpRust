@@ -10,7 +10,7 @@
     <PackageReference Include="BenchmarkDotNet" Version="0.15.8" Condition="'$(TargetFramework)' != 'net11.0'" />
     <PackageReference Include="BenchmarkDotNet" Version="0.16.0-preview.2" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="Parquet.Net" Version="6.1.0" />
-    <PackageReference Include="ParquetSharp" Version="25.0.1" />
+    <PackageReference Include="ParquetSharp" Version="25.0.1.2" />
     <ProjectReference Include="..\csharp\ParquetSharpRust.csproj" />
   </ItemGroup>
 </Project>

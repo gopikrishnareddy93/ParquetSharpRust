@@ -27,10 +27,14 @@ public class StringBinaryWrite : WriteBenchmark
         using var properties = CreateRustProperties();
         using var file = new ParquetFileWriter(RustPath,
             new Column[] { new Column<string>("Text"), new Column<byte[]>("Binary") }, properties);
+        PhaseCompleted?.Invoke("create");
         using var group = file.AppendRowGroup();
         group.NextColumn().LogicalWriter<string?>(RustBufferLength).WriteBatch(_text);
+        PhaseCompleted?.Invoke("text");
         group.NextColumn().LogicalWriter<byte[]?>(RustBufferLength).WriteBatch(_binary);
+        PhaseCompleted?.Invoke("binary");
         file.Close();
+        PhaseCompleted?.Invoke("close");
         return new FileInfo(RustPath).Length;
     }
 
@@ -45,10 +49,14 @@ public class StringBinaryWrite : WriteBenchmark
             .DataPageVersion(global::ParquetSharp.ParquetDataPageVersion.V2).Build();
         using var file = new global::ParquetSharp.ParquetFileWriter(ReferencePath,
             new global::ParquetSharp.Column[] { new global::ParquetSharp.Column<string>("Text"), new global::ParquetSharp.Column<byte[]>("Binary") }, properties);
+        PhaseCompleted?.Invoke("create");
         using var group = file.AppendRowGroup();
         group.NextColumn().LogicalWriter<string?>().WriteBatch(_text);
+        PhaseCompleted?.Invoke("text");
         group.NextColumn().LogicalWriter<byte[]?>().WriteBatch(_binary);
+        PhaseCompleted?.Invoke("binary");
         file.Close();
+        PhaseCompleted?.Invoke("close");
         return new FileInfo(ReferencePath).Length;
     }
 

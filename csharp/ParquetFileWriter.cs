@@ -77,7 +77,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         _writerProperties = writerProperties;
         _columnRows = new long[_columns.Length];
         NativeAbi.Verify();
-        var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
         _output = new NativeManagedOutputStream(stream, false);
         _metadata = keyValueMetadata;
         try
@@ -86,6 +86,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
         catch
         {
+            try { if (stream.CanSeek) stream.SetLength(0); } catch { }
             stream.Dispose();
             throw;
         }
@@ -160,7 +161,28 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         get
         {
             Enter(allowClosed: true);
-            try { return _fileMetadata.HasValue ? new FileMetaData(_fileMetadata.Value, 0) : null; }
+            try
+            {
+                if (!_closed) return null;
+                if (!_fileMetadata.HasValue)
+                {
+                    byte* result = null;
+                    nuint resultLength = 0;
+                    sbyte* error = null;
+                    var status = Methods.psr_writer_close_with_metadata(Pointer, &result, &resultLength, &error);
+                    try
+                    {
+                        Check(status, error, "Read file metadata");
+                        using var document = JsonDocument.Parse(new ReadOnlySpan<byte>(result, checked((int)resultLength)).ToArray());
+                        _fileMetadata = document.RootElement.Clone();
+                    }
+                    finally
+                    {
+                        Methods.psr_reader_buffer_free(result, resultLength);
+                    }
+                }
+                return new FileMetaData(_fileMetadata.Value, 0);
+            }
             finally { Exit(); }
         }
     }
@@ -557,23 +579,13 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                     }
                 }
             }
-            byte* result = null;
-            nuint resultLength = 0;
             sbyte* error = null;
-            var status = Methods.psr_writer_close_with_metadata(Pointer, &result, &resultLength, &error);
-            try
-            {
-                Check(status, error, "Close file");
-                using var document = JsonDocument.Parse(new ReadOnlySpan<byte>(result, checked((int)resultLength)).ToArray());
-                _output.Flush();
-                _fileMetadata = document.RootElement.Clone();
-                _closed = true;
-                _rowGroupOpen = false;
-            }
-            finally
-            {
-                Methods.psr_reader_buffer_free(result, resultLength);
-            }
+            var status = Methods.psr_writer_close(Pointer, &error);
+            Check(status, error, "Close file");
+            _output.Flush();
+            _output.Dispose();
+            _closed = true;
+            _rowGroupOpen = false;
         }
         catch
         {

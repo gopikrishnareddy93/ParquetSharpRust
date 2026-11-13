@@ -69,7 +69,7 @@ internal sealed unsafe class WriterHandle : SafeHandle
                 writer_version = (uint)properties.Version
             };
             var createdBy = new UTF8Encoding(false, true).GetBytes(properties.CreatedBy);
-            var schemaJson = schema.ToJson();
+            var schemaJson = schema.RequiresSchemaJson ? schema.ToJson() : null;
             var defaultEncoding = properties.DefaultEncoding == Encoding.Unknown
                 ? Encoding.Plain
                 : properties.DefaultEncoding;
@@ -121,7 +121,7 @@ internal sealed unsafe class WriterHandle : SafeHandle
             fixed (byte* schemaJsonPointer = schemaJson)
             {
                 definitions[0].schema_json = schemaJsonPointer;
-                definitions[0].schema_json_length = (nuint)schemaJson.Length;
+                definitions[0].schema_json_length = schemaJson == null ? 0 : (nuint)schemaJson.Length;
                 var encryptionOptions = encryptionScope.Encryption;
                 var encryptionOptionsPointer = encryption == null ? null : &encryptionOptions;
                 var callback = (delegate* unmanaged[Cdecl]<void*, byte*, nuint, int>)

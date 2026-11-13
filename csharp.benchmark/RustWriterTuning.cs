@@ -6,7 +6,7 @@ namespace ParquetSharpRust.Benchmark;
 [MemoryDiagnoser]
 public class RustWriterTuning
 {
-    [Params("float", "decimal", "binary")]
+    [Params("float", "decimal", "binary", "nullable", "temporal", "arrow")]
     public string Workload { get; set; } = "float";
 
     [Params(true, false)]
@@ -23,6 +23,9 @@ public class RustWriterTuning
             "float" => new FloatTimeSeriesWrite(),
             "decimal" => new DecimalWrite(),
             "binary" => new StringBinaryWrite(),
+            "nullable" => new NullablePrimitivesWrite(),
+            "temporal" => new TemporalAndUuidWrite(),
+            "arrow" => new ArrowRecordBatchWrite(),
             _ => throw new ArgumentException("Unknown tuning workload.")
         };
         _workload.RowCount = 100000;

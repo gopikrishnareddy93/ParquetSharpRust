@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -363,7 +365,8 @@ internal abstract class ArrowColumn
                 return new FixedSizeBinaryArray(new ArrayData(binary, values.Length, nulls, 0,
                     new[] { nulls == 0 ? ArrowBuffer.Empty : validity.Build(), bytes.Build() }));
             },
-            length: binary.ByteWidth);
+            length: binary.ByteWidth,
+            requiresElementValidation: true);
     }
 
     private static IArrowArray BuildLargeString(string?[] values)
@@ -451,7 +454,7 @@ internal abstract class ArrowColumn
             var wideBuilder = new Decimal256Array.Builder((Decimal256Type)field.DataType);
             foreach (var value in values) { if (value.HasValue) wideBuilder.Append(value.Value); else wideBuilder.AppendNull(); }
             return wideBuilder.Build();
-        }, LogicalType.Decimal(precision, scale));
+        }, LogicalType.Decimal(precision, scale), requiresElementValidation: true);
     }
 
     internal static (int Precision, int Scale) DecimalParameters(IArrowType type) => type switch
@@ -469,7 +472,8 @@ internal abstract class ArrowColumn
         var millis = ((Date64Array)a).GetValue(i)!.Value;
         if (millis % 86400000 != 0) throw new ArgumentException("Date64 values must be exact whole days; time-of-day would be lost in Parquet DATE.");
         return DateOnly.FromDayNumber(checked(new DateOnly(1970, 1, 1).DayNumber + checked((int)(millis / 86400000))));
-    }, values => Build<DateOnly, DateOnly, Date64Array, Date64Array.Builder>(values, new Date64Array.Builder(), v => v));
+    }, values => Build<DateOnly, DateOnly, Date64Array, Date64Array.Builder>(values, new Date64Array.Builder(), v => v),
+        requiresElementValidation: true);
 
     private static ArrowColumn Time(Field field)
     {
@@ -499,7 +503,7 @@ internal abstract class ArrowColumn
                 }
                 var raw = rawBuilder.Build();
                 return new Time64Array((Time64Type)field.DataType, raw.ValueBuffer, raw.NullBitmapBuffer, raw.Length, raw.NullCount, 0);
-            }, LogicalType.Time(false, ParquetSharpRust.TimeUnit.Nanos));
+            }, LogicalType.Time(false, ParquetSharpRust.TimeUnit.Nanos), requiresElementValidation: true);
         }
 
         return new ScalarColumn<TimeSpan>(field, (a, i) =>
@@ -529,7 +533,8 @@ internal abstract class ArrowColumn
             var wideBuilder = new Time64Array.Builder((Time64Type)field.DataType);
             foreach (var value in values) { if (value.HasValue) wideBuilder.Append(Raw(value.Value)); else wideBuilder.AppendNull(); }
             return wideBuilder.Build();
-        }, LogicalType.Time(false, unit == ArrowTimeUnit.Microsecond ? ParquetSharpRust.TimeUnit.Micros : ParquetSharpRust.TimeUnit.Millis));
+        }, LogicalType.Time(false, unit == ArrowTimeUnit.Microsecond ? ParquetSharpRust.TimeUnit.Micros : ParquetSharpRust.TimeUnit.Millis),
+            requiresElementValidation: true);
     }
 
     private static ArrowColumn Duration(Field field, ArrowWriterProperties properties)
@@ -539,7 +544,7 @@ internal abstract class ArrowColumn
         var type = (DurationType)field.DataType;
         return new ScalarColumn<long>(field, (a, i) => ((DurationArray)a).GetValue(i),
             values => Build<long, long, DurationArray, DurationArray.Builder>(values, new DurationArray.Builder(type), v => v),
-            LogicalType.None());
+            LogicalType.None(), requiresElementValidation: false);
     }
 
     private static ArrowColumn Scalar<T, TArray, TBuilder>(Field field, Func<IArrowArray, int, T?> get)
@@ -591,7 +596,7 @@ internal abstract class ArrowColumn
                 }
                 var raw = rawBuilder.Build();
                 return new TimestampArray(type, raw.ValueBuffer, raw.NullBitmapBuffer, raw.Length, raw.NullCount, 0);
-            });
+            }, requiresElementValidation: true);
     }
 
     private static ArrowColumn Timestamp(Field field, ArrowWriterProperties properties)
@@ -617,6 +622,7 @@ internal abstract class ArrowColumn
             return checked(value * (targetPerSecond / sourcePerSecond));
         }
 
+        var requiresCoercion = unit != type.Unit;
         if (unit == ArrowTimeUnit.Nanosecond)
         {
             return new ScalarColumn<DateTimeNanos>(field,
@@ -632,7 +638,8 @@ internal abstract class ArrowColumn
                     var raw = rawBuilder.Build();
                     return new TimestampArray(type, raw.ValueBuffer, raw.NullBitmapBuffer, raw.Length, raw.NullCount, 0);
                 },
-                LogicalType.Timestamp(!string.IsNullOrEmpty(type.Timezone), ParquetSharpRust.TimeUnit.Nanos));
+                LogicalType.Timestamp(!string.IsNullOrEmpty(type.Timezone), ParquetSharpRust.TimeUnit.Nanos),
+                requiresElementValidation: requiresCoercion);
         }
 
         return new ScalarColumn<DateTime>(field, (a, i) =>
@@ -645,7 +652,8 @@ internal abstract class ArrowColumn
         }, values => Build<DateTime, DateTimeOffset, TimestampArray, TimestampArray.Builder>(
             values, new TimestampArray.Builder(type), value => new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc))),
             LogicalType.Timestamp(!string.IsNullOrEmpty(type.Timezone),
-                unit == ArrowTimeUnit.Millisecond ? ParquetSharpRust.TimeUnit.Millis : ParquetSharpRust.TimeUnit.Micros));
+                unit == ArrowTimeUnit.Millisecond ? ParquetSharpRust.TimeUnit.Millis : ParquetSharpRust.TimeUnit.Micros),
+            requiresElementValidation: requiresCoercion);
     }
 
     private static long UnitsPerSecond(ArrowTimeUnit unit) => unit switch
@@ -660,7 +668,7 @@ internal abstract class ArrowColumn
         if (array == null) throw new ArgumentNullException(nameof(array));
         if (!SameType(Field.DataType, array.Data.DataType)) throw new ArgumentException($"Array type does not match field '{Field.Name}'.");
         if (offset < 0 || length < 0 || offset > array.Length - length) throw new ArgumentOutOfRangeException(nameof(length));
-        if (!Field.IsNullable)
+        if (!Field.IsNullable && array.NullCount > 0)
             for (var i = offset; i < offset + length; ++i)
                 if (array.IsNull(i)) throw new ArgumentException($"Null supplied for required field '{Field.Name}'.");
     }
@@ -819,7 +827,8 @@ internal abstract class ArrowColumn
 
     private sealed class ScalarColumn<T> : LeafColumn where T : struct
     {
-        internal ScalarColumn(Field field, Func<IArrowArray, int, T?> get, Func<T?[], IArrowArray> build, LogicalType? logical = null)
+        internal ScalarColumn(Field field, Func<IArrowArray, int, T?> get, Func<T?[], IArrowArray> build,
+            LogicalType? logical = null, bool requiresElementValidation = false)
             : base(field)
         {
             _get = (a, i) =>
@@ -834,6 +843,7 @@ internal abstract class ArrowColumn
                 return get(a, i);
             };
             _build = build;
+            _requiresElementValidation = requiresElementValidation;
             Column = new Column(field.IsNullable ? typeof(T?) : typeof(T), field.Name, logical);
         }
         internal override Column Column { get; }
@@ -841,7 +851,10 @@ internal abstract class ArrowColumn
         internal override void Validate(IArrowArray array, int offset, int length)
         {
             CheckArray(array, offset, length);
-            for (var i = offset; i < offset + length; ++i) _ = _get(array, i);
+            if (_requiresElementValidation || array is DictionaryArray)
+            {
+                for (var i = offset; i < offset + length; ++i) _ = _get(array, i);
+            }
         }
 
         internal override void ValidateRow(IArrowArray array, int rowIndex)
@@ -862,19 +875,157 @@ internal abstract class ArrowColumn
         internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length)
         {
             var writer = writers[0];
+            if (!_requiresElementValidation
+                && array is not DictionaryArray
+                && writer.ColumnDescriptor.SchemaNode.Parent?.Parent == null
+                && writer.LogicalWriteConverterFactory == LogicalWriteConverterFactory.Default)
+            {
+                if (typeof(T) == typeof(int) && array is Int32Array i32)
+                {
+                    WritePrimitiveSpanDirect(writer, i32, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(uint) && array is UInt32Array u32)
+                {
+                    WritePrimitiveSpanDirect(writer, u32, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(long) && array is Int64Array i64)
+                {
+                    WritePrimitiveSpanDirect(writer, i64, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(ulong) && array is UInt64Array u64)
+                {
+                    WritePrimitiveSpanDirect(writer, u64, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(float) && array is FloatArray f32)
+                {
+                    WritePrimitiveSpanDirect(writer, f32, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(double) && array is DoubleArray f64)
+                {
+                    WritePrimitiveSpanDirect(writer, f64, offset, length);
+                    return;
+                }
+                if ((typeof(T) == typeof(DateTime) || typeof(T) == typeof(DateTimeNanos)) && array is TimestampArray ts)
+                {
+                    WritePrimitiveSpanDirect(writer, ts, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(DateOnly) && array is Date32Array d32)
+                {
+                    WritePrimitiveSpanDirect(writer, d32, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(long) && array is DurationArray dur)
+                {
+                    WritePrimitiveSpanDirect(writer, dur, offset, length);
+                    return;
+                }
+            }
             if (Field.IsNullable)
             {
-                var values = new T?[length];
-                for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i);
-                using var logical = writer.LogicalWriter<T?>();
-                logical.WriteBatch(values);
+                var values = ArrayPool<T?>.Shared.Rent(length);
+                try
+                {
+                    for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i);
+                    using var logical = writer.LogicalWriter<T?>();
+                    logical.WriteBatch(values.AsSpan(0, length));
+                }
+                finally
+                {
+                    ArrayPool<T?>.Shared.Return(values, clearArray: false);
+                }
             }
             else
             {
-                var values = new T[length];
-                for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i)!.Value;
-                using var logical = writer.LogicalWriter<T>();
-                logical.WriteBatch(values);
+                var values = ArrayPool<T>.Shared.Rent(length);
+                try
+                {
+                    for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i)!.Value;
+                    using var logical = writer.LogicalWriter<T>();
+                    logical.WriteBatch(values.AsSpan(0, length));
+                }
+                finally
+                {
+                    ArrayPool<T>.Shared.Return(values, clearArray: false);
+                }
+            }
+        }
+
+        private void WritePrimitiveSpanDirect<TValue>(
+            ColumnWriter writer, PrimitiveArray<TValue> array, int offset, int length)
+            where TValue : unmanaged, IEquatable<TValue>
+        {
+            writer.BeginWrite();
+            try
+            {
+                if (length == 0)
+                {
+                    writer.WriteBatch(default, 0, default);
+                    return;
+                }
+                var src = array.Values.Slice(offset, length);
+                if (!Field.IsNullable)
+                {
+                    writer.WriteBatch(MemoryMarshal.AsBytes(src), length, default);
+                    return;
+                }
+                var levels = ArrayPool<short>.Shared.Rent(length);
+                try
+                {
+                    var levelSpan = levels.AsSpan(0, length);
+                    var bitmap = array.NullBitmapBuffer.Span;
+                    if (array.NullCount == 0 || bitmap.IsEmpty)
+                    {
+                        levelSpan.Fill(1);
+                        writer.WriteBatch(MemoryMarshal.AsBytes(src), length, levelSpan);
+                        return;
+                    }
+                    var packed = ArrayPool<TValue>.Shared.Rent(length);
+                    try
+                    {
+                        var bitOffset = array.Offset + offset;
+                        var physicalCount = 0;
+                        for (var i = 0; i < length; ++i)
+                        {
+                            var bitIndex = bitOffset + i;
+                            if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) != 0)
+                            {
+                                levelSpan[i] = 1;
+                                packed[physicalCount++] = src[i];
+                            }
+                            else
+                            {
+                                levelSpan[i] = 0;
+                            }
+                        }
+                        writer.WriteBatch(
+                            MemoryMarshal.AsBytes(packed.AsSpan(0, physicalCount)),
+                            physicalCount,
+                            levelSpan);
+                    }
+                    finally
+                    {
+                        ArrayPool<TValue>.Shared.Return(packed, clearArray: false);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<short>.Shared.Return(levels, clearArray: false);
+                }
+            }
+            catch
+            {
+                writer.Fault();
+                throw;
+            }
+            finally
+            {
+                writer.EndWrite();
             }
         }
 
@@ -944,11 +1095,13 @@ internal abstract class ArrowColumn
 
         private readonly Func<IArrowArray, int, T?> _get;
         private readonly Func<T?[], IArrowArray> _build;
+        private readonly bool _requiresElementValidation;
     }
 
     private sealed class ReferenceColumn<T> : LeafColumn where T : class
     {
-        internal ReferenceColumn(Field field, T emptyValue, Func<IArrowArray, int, T?> get, Func<T?[], IArrowArray> build, int length = -1)
+        internal ReferenceColumn(Field field, T emptyValue, Func<IArrowArray, int, T?> get, Func<T?[], IArrowArray> build,
+            int length = -1, bool requiresElementValidation = false)
             : base(field)
         {
             _emptyValue = emptyValue;
@@ -964,6 +1117,7 @@ internal abstract class ArrowColumn
                 return get(a, i);
             };
             _build = build;
+            _requiresElementValidation = requiresElementValidation;
             Column = length > 0
                 ? new Column(typeof(T), field.Name, LogicalType.None(), length)
                 : new Column(typeof(T), field.Name);
@@ -973,7 +1127,10 @@ internal abstract class ArrowColumn
         internal override void Validate(IArrowArray array, int offset, int length)
         {
             CheckArray(array, offset, length);
-            for (var i = offset; i < offset + length; ++i) _ = _get(array, i);
+            if (_requiresElementValidation || array is DictionaryArray)
+            {
+                for (var i = offset; i < offset + length; ++i) _ = _get(array, i);
+            }
         }
 
         internal override void ValidateRow(IArrowArray array, int rowIndex)
@@ -993,10 +1150,126 @@ internal abstract class ArrowColumn
 
         internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length)
         {
-            var values = new T?[length];
-            for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i);
-            using var logical = writers[0].LogicalWriter<T?>();
-            logical.WriteBatch(values);
+            var writer = writers[0];
+            var descriptor = writer.ColumnDescriptor;
+            if (array is BinaryArray binaryArray
+                && descriptor.Physical != 6
+                && descriptor.SchemaNode.Parent?.Parent == null
+                && writer.LogicalWriteConverterFactory == LogicalWriteConverterFactory.Default)
+            {
+                WriteBinaryArrayDirect(writer, descriptor, binaryArray, offset, length);
+                return;
+            }
+            var values = ArrayPool<T?>.Shared.Rent(length);
+            try
+            {
+                for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i);
+                using var logical = writer.LogicalWriter<T?>();
+                logical.WriteBatch(values.AsSpan(0, length));
+            }
+            finally
+            {
+                ArrayPool<T?>.Shared.Return(values, clearArray: true);
+            }
+        }
+
+        private static void WriteBinaryArrayDirect(
+            ColumnWriter writer, ColumnDescriptor descriptor, BinaryArray array, int offset, int length)
+        {
+            const int BatchSize = 4096;
+            writer.BeginWrite();
+            try
+            {
+                if (length == 0)
+                {
+                    writer.WriteBatch(default, 0, default);
+                    return;
+                }
+                var offsets = array.ValueOffsets;
+                var valueBytes = array.ValueBuffer.Span;
+                var bitmap = array.NullBitmapBuffer.Span;
+                var arrayOffset = array.Offset;
+                var hasNulls = array.NullCount > 0 && !bitmap.IsEmpty;
+                var batchCapacity = Math.Min(length, BatchSize);
+                var totalBytesHint = Math.Max(0, offsets[offset + batchCapacity] - offsets[offset]);
+                using var buffer = new ByteBuffer(Math.Max(4096, checked(batchCapacity * 4 + totalBytesHint)));
+                var nullable = descriptor.Nullable;
+                var levels = nullable ? ArrayPool<short>.Shared.Rent(batchCapacity) : System.Array.Empty<short>();
+                try
+                {
+                    var remaining = length;
+                    var currentOffset = offset;
+                    while (remaining > 0)
+                    {
+                        var count = Math.Min(remaining, BatchSize);
+                        buffer.Clear();
+                        var payloadCapacity = Math.Max(0, offsets[currentOffset + count] - offsets[currentOffset]);
+                        var dest = buffer.ReserveSpan(checked(count * 4 + payloadCapacity));
+                        var writePos = 0;
+                        var physicalCount = 0;
+                        if (!hasNulls)
+                        {
+                            for (var i = 0; i < count; ++i)
+                            {
+                                var row = currentOffset + i;
+                                var start = offsets[row];
+                                var byteLen = offsets[row + 1] - start;
+                                BinaryPrimitives.WriteInt32LittleEndian(dest.Slice(writePos, 4), byteLen);
+                                valueBytes.Slice(start, byteLen).CopyTo(dest.Slice(writePos + 4, byteLen));
+                                writePos += 4 + byteLen;
+                            }
+                            if (nullable)
+                            {
+                                levels.AsSpan(0, count).Fill(1);
+                            }
+                            physicalCount = count;
+                        }
+                        else
+                        {
+                            for (var i = 0; i < count; ++i)
+                            {
+                                var row = currentOffset + i;
+                                var bitIndex = arrayOffset + row;
+                                if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) == 0)
+                                {
+                                    if (!nullable)
+                                        throw new ArgumentException("Null supplied for a required column.");
+                                    levels[i] = 0;
+                                }
+                                else
+                                {
+                                    if (nullable) levels[i] = 1;
+                                    ++physicalCount;
+                                    var start = offsets[row];
+                                    var byteLen = offsets[row + 1] - start;
+                                    BinaryPrimitives.WriteInt32LittleEndian(dest.Slice(writePos, 4), byteLen);
+                                    valueBytes.Slice(start, byteLen).CopyTo(dest.Slice(writePos + 4, byteLen));
+                                    writePos += 4 + byteLen;
+                                }
+                            }
+                        }
+                        buffer.Advance(writePos);
+                        writer.WriteBatch(buffer.WrittenSpan, physicalCount,
+                            nullable ? levels.AsSpan(0, count) : default);
+                        currentOffset += count;
+                        remaining -= count;
+                    }
+                }
+                finally
+                {
+                    if (levels.Length != 0)
+                        ArrayPool<short>.Shared.Return(levels, clearArray: false);
+                }
+            }
+            catch
+            {
+                writer.Fault();
+                throw;
+            }
+            finally
+            {
+                writer.EndWrite();
+            }
         }
 
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
@@ -1069,6 +1342,7 @@ internal abstract class ArrowColumn
         private readonly T _emptyValue;
         private readonly Func<IArrowArray, int, T?> _get;
         private readonly Func<T?[], IArrowArray> _build;
+        private readonly bool _requiresElementValidation;
     }
 
     private static IArrowArray BuildDictionaryArray<T>(DictionaryType dictType, T?[] values, Func<T?[], IArrowArray> buildDict, IEqualityComparer<T> comparer)

@@ -75,7 +75,7 @@ public abstract class WriteBenchmark
     protected abstract void Validate(string path);
 
     [GlobalCleanup]
-    public void Cleanup()
+    public virtual void Cleanup()
     {
         File.Delete(RustPath);
         File.Delete(ReferencePath);

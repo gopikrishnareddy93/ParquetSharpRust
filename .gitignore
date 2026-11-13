@@ -7,3 +7,6 @@ artifacts/notices/
 artifacts/benchmarks/
 BenchmarkDotNet.Artifacts/
 **/TestResults/
+/csharp.benchmark/.bdn
+**/results
+*.log
