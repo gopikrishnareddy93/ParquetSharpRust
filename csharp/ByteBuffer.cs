@@ -26,22 +26,23 @@ public sealed class ByteBuffer : IDisposable
     {
         ThrowIfDisposed();
         if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
-        while (_allocationIndex < _allocations.Count &&
-            _allocations[_allocationIndex].Capacity - _allocationOffset < length)
+        var allocations = _allocations ??= new List<(IntPtr Pointer, int Capacity)>();
+        while (_allocationIndex < allocations.Count &&
+            allocations[_allocationIndex].Capacity - _allocationOffset < length)
         {
             ++_allocationIndex;
             _allocationOffset = 0;
         }
-        if (_allocationIndex == _allocations.Count)
+        if (_allocationIndex == allocations.Count)
         {
             var capacity = Math.Max(_blockSize, length);
             var pointer = Marshal.AllocHGlobal(capacity);
-            _allocations.Add((pointer, capacity));
-            _allocationIndex = _allocations.Count - 1;
+            allocations.Add((pointer, capacity));
+            _allocationIndex = allocations.Count - 1;
             _allocationOffset = 0;
         }
 
-        var allocation = _allocations[_allocationIndex];
+        var allocation = allocations[_allocationIndex];
         var result = IntPtr.Add(allocation.Pointer, _allocationOffset);
         _allocationOffset = checked(_allocationOffset + length);
         return new ByteArray(result, length);
@@ -53,6 +54,17 @@ public sealed class ByteBuffer : IDisposable
         var destination = GetSpan(length);
         _length += length;
         return destination;
+    }
+
+    internal Span<byte> ReserveSpan(int length)
+    {
+        ThrowIfDisposed();
+        return GetSpan(length);
+    }
+
+    internal void Advance(int length)
+    {
+        _length = checked(_length + length);
     }
 
     internal void AppendUtf8(string text)
@@ -94,8 +106,11 @@ public sealed class ByteBuffer : IDisposable
         Return();
         _bytes = Array.Empty<byte>();
         _length = 0;
-        foreach (var allocation in _allocations) Marshal.FreeHGlobal(allocation.Pointer);
-        _allocations.Clear();
+        if (_allocations != null)
+        {
+            foreach (var allocation in _allocations) Marshal.FreeHGlobal(allocation.Pointer);
+            _allocations.Clear();
+        }
         _disposed = true;
     }
 
@@ -106,13 +121,13 @@ public sealed class ByteBuffer : IDisposable
 
     private void Return()
     {
-        if (_bytes.Length != 0) ArrayPool<byte>.Shared.Return(_bytes, clearArray: true);
+        if (_bytes.Length != 0) ArrayPool<byte>.Shared.Return(_bytes, clearArray: false);
     }
 
     private byte[] _bytes = Array.Empty<byte>();
     private int _length;
     private readonly int _blockSize;
-    private readonly List<(IntPtr Pointer, int Capacity)> _allocations = new List<(IntPtr Pointer, int Capacity)>();
+    private List<(IntPtr Pointer, int Capacity)>? _allocations;
     private int _allocationIndex;
     private int _allocationOffset;
     private bool _disposed;

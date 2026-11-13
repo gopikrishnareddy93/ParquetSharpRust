@@ -24,7 +24,7 @@ on:
       filter:
         description: BenchmarkDotNet filter pattern
         type: string
-        default: "*"
+        default: "*Write.*"
 
 permissions:
   contents: read
@@ -54,7 +54,7 @@ jobs:
     env:
       BENCHMARK_JOB: ${{ inputs.job || 'Default' }}
       BENCHMARK_FRAMEWORK: ${{ inputs.framework || 'net11.0' }}
-      BENCHMARK_FILTER: ${{ inputs.filter || '*' }}
+      BENCHMARK_FILTER: ${{ inputs.filter || '*Write.*' }}
     steps:
       - uses: actions/checkout@v4
       - name: Configure Windows Defender exclusions
@@ -131,7 +131,10 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             rust/target/
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/src/**') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
+            ${{ runner.os }}-${{ matrix.target }}-cargo-release-
       - name: Build native release library
         shell: pwsh
         env:
@@ -159,7 +162,22 @@ jobs:
           RID: ${{ matrix.rid }}
         run: |
           $artifactDir = "artifacts/benchmarks/$env:RID-$env:BENCHMARK_FRAMEWORK"
-          dotnet run --project csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f "$env:BENCHMARK_FRAMEWORK" --no-build -- --filter "$env:BENCHMARK_FILTER" --job "$env:BENCHMARK_JOB" --artifacts "$artifactDir"
+          $bdnArgs = @(
+            "--filter", "$env:BENCHMARK_FILTER",
+            "--job", "$env:BENCHMARK_JOB",
+            "--inProcess",
+            "--artifacts", "$artifactDir"
+          )
+          if ($env:BENCHMARK_JOB -eq "Default") {
+            $bdnArgs += @(
+              "--iterationTime", "250",
+              "--minWarmupCount", "3",
+              "--maxWarmupCount", "6",
+              "--minIterationCount", "10",
+              "--maxIterationCount", "20"
+            )
+          }
+          dotnet run --project csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f "$env:BENCHMARK_FRAMEWORK" --no-build -- @bdnArgs
           if ($LASTEXITCODE -ne 0) { throw "Benchmark execution failed." }
       - name: Publish BenchmarkDotNet summary
         if: always()

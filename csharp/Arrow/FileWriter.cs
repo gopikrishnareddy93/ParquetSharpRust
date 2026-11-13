@@ -17,8 +17,11 @@ public sealed class FileWriter : IDisposable
         Schema = schema ?? throw new ArgumentNullException(nameof(schema));
         _options = arrowProperties ?? ArrowWriterProperties.GetDefault();
         _columns = CreateColumns(schema, _options);
-        _writer = new ParquetFileWriter(path, CreateSchema(properties),
-            properties ?? new WriterPropertiesBuilder().Build(), Metadata(schema, _options));
+        var resolvedProperties = properties ?? new WriterPropertiesBuilder().Build();
+        var metadata = Metadata(schema, _options);
+        _writer = TryGetFlatColumns(_columns, out var flatColumns)
+            ? new ParquetFileWriter(path, flatColumns, resolvedProperties, metadata)
+            : new ParquetFileWriter(path, CreateSchema(properties), resolvedProperties, metadata);
     }
 
     public FileWriter(Stream stream, ArrowSchema schema, WriterProperties? properties = null,
@@ -27,8 +30,28 @@ public sealed class FileWriter : IDisposable
         Schema = schema ?? throw new ArgumentNullException(nameof(schema));
         _options = arrowProperties ?? ArrowWriterProperties.GetDefault();
         _columns = CreateColumns(schema, _options);
-        _writer = new ParquetFileWriter(stream, CreateSchema(properties),
-            properties ?? new WriterPropertiesBuilder().Build(), Metadata(schema, _options), leaveOpen);
+        var resolvedProperties = properties ?? new WriterPropertiesBuilder().Build();
+        var metadata = Metadata(schema, _options);
+        _writer = TryGetFlatColumns(_columns, out var flatColumns)
+            ? new ParquetFileWriter(stream, flatColumns, null, resolvedProperties, metadata, leaveOpen)
+            : new ParquetFileWriter(stream, CreateSchema(properties), resolvedProperties, metadata, leaveOpen);
+    }
+
+    private static bool TryGetFlatColumns(ArrowColumn[] columns, out Column[] flatColumns)
+    {
+        for (var i = 0; i < columns.Length; ++i)
+        {
+            if (columns[i] is not ArrowColumn.LeafColumn leaf
+                || (!leaf.Field.IsNullable && !leaf.Column.LogicalSystemType.IsValueType))
+            {
+                flatColumns = System.Array.Empty<Column>();
+                return false;
+            }
+        }
+        flatColumns = new Column[columns.Length];
+        for (var i = 0; i < columns.Length; ++i)
+            flatColumns[i] = ((ArrowColumn.LeafColumn)columns[i]).Column;
+        return true;
     }
 
     public FileWriter(IO.OutputStream outputStream, ArrowSchema schema, WriterProperties? properties = null,
@@ -245,7 +268,8 @@ public sealed class FileWriter : IDisposable
             var leafOffset = 0;
             for (var index = 0; index < _columns.Length; ++index)
             {
-                var writers = new ColumnWriter[_columns[index].LeafCount];
+                var leafCount = _columns[index].LeafCount;
+                var writers = leafCount == 1 ? _singleWriter : new ColumnWriter[leafCount];
                 try
                 {
                     for (var k = 0; k < writers.Length; ++k)
@@ -257,7 +281,10 @@ public sealed class FileWriter : IDisposable
                 finally
                 {
                     for (var k = 0; k < writers.Length; ++k)
+                    {
                         writers[k]?.Dispose();
+                        writers[k] = null!;
+                    }
                 }
                 leafOffset += writers.Length;
             }
@@ -287,12 +314,18 @@ public sealed class FileWriter : IDisposable
 
     private static ArrowColumn[] CreateColumns(ArrowSchema schema, ArrowWriterProperties options)
     {
-        if (schema.FieldsList.Count == 0) throw new NotSupportedException("At least one Arrow column is required.");
-        return schema.FieldsList.Select(field => ArrowColumn.Create(field, options)).ToArray();
+        var fields = schema.FieldsList;
+        if (fields.Count == 0) throw new NotSupportedException("At least one Arrow column is required.");
+        var columns = new ArrowColumn[fields.Count];
+        for (var i = 0; i < columns.Length; ++i)
+            columns[i] = ArrowColumn.Create(fields[i], options);
+        return columns;
     }
 
-    private static IReadOnlyDictionary<string, string> Metadata(ArrowSchema schema, ArrowWriterProperties options)
+    private static IReadOnlyDictionary<string, string>? Metadata(ArrowSchema schema, ArrowWriterProperties options)
     {
+        if (schema.Metadata == null && !options.StoreSchema)
+            return null;
         var metadata = schema.Metadata == null ? new Dictionary<string, string>() : new Dictionary<string, string>(schema.Metadata);
         if (metadata.ContainsKey("ARROW:schema")) throw new ArgumentException("ARROW:schema is reserved for serialized Arrow schemas.", nameof(schema));
         if (options.StoreSchema)
@@ -306,6 +339,7 @@ public sealed class FileWriter : IDisposable
 
     private readonly ParquetFileWriter _writer;
     private readonly ArrowColumn[] _columns;
+    private readonly ColumnWriter[] _singleWriter = new ColumnWriter[1];
     private readonly ArrowWriterProperties _options;
     private readonly List<RecordBatch> _batches = new List<RecordBatch>();
     private RowGroupWriter? _group;

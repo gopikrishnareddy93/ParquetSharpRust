@@ -111,9 +111,12 @@ internal static class LogicalWrite<T>
         {
             if (descriptor.Logical == 7)
                 BinaryPrimitives.WriteInt32LittleEndian(buffer.Append(4), new Date(Unsafe.As<T, DateTime>(ref value)).Days);
+            else if (descriptor.Unit == TimeUnit.Millis)
+                BinaryPrimitives.WriteInt64LittleEndian(buffer.Append(8),
+                    (Unsafe.As<T, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond);
             else
                 BinaryPrimitives.WriteInt64LittleEndian(buffer.Append(8),
-                    (Unsafe.As<T, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / (descriptor.Unit == TimeUnit.Millis ? TimeSpan.TicksPerMillisecond : 10));
+                    (Unsafe.As<T, DateTime>(ref value).Ticks - DateTime.UnixEpoch.Ticks) / 10L);
         }
         else if (typeof(T) == typeof(TimeSpan))
             Time(buffer, Unsafe.As<T, TimeSpan>(ref value).Ticks, descriptor);
@@ -165,5 +168,5 @@ internal static class LogicalWrite<T>
         else BinaryPrimitives.WriteInt64LittleEndian(buffer.Append(8), ticks / 10);
     }
 
-    private static readonly int EpochDayNumber = new DateOnly(1970, 1, 1).DayNumber;
+    internal const int EpochDayNumber = 719162;
 }

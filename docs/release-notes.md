@@ -1,3 +1,11 @@
+# 0.5.0
+
+## Highlights
+
+- Upgraded Rust `parquet`, `parquet-variant`, `parquet-variant-compute`, `parquet-variant-json`, `arrow-array`, `arrow-cast`, and `arrow-schema` crates to `60.1.0`, `Apache.Arrow` to `23.0.0`, and `ParquetSharp` test/benchmark references to `25.0.1.2`.
+- Optimized native and managed writer hot paths: in-memory column page staging (`StagingStorage::Memory`) with a 64 MiB disk spill threshold, lazy `FileMetaData` serialization and parsing on `Close()`, flat-schema `schema.ToJson()` bypass, in-place file overwrite (`FileMode.OpenOrCreate` with truncation on `Flush()`/`Dispose()`), single-call contiguous primitive span writes, constant-divisor temporal loops, zero-boxing `Nullable<T>` loops, reusable native `ByteArray`/`FixedLenByteArray` scratch vectors, zero-copy `bool` slice borrowing, and direct `Apache.Arrow` primitive and binary buffer write paths.
+- Expanded `csharp.benchmark` with `NullablePrimitivesWrite`, `TemporalAndUuidWrite`, and `ArrowRecordBatchWrite` workloads and fixed Linux PowerShell globbing in `.github/workflows/benchmarks.yml`.
+
 # 0.4.0
 
 ## Highlights

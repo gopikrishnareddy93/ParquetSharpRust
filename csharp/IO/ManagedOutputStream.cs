@@ -53,6 +53,10 @@ internal sealed class NativeManagedOutputStream : IDisposable
     internal void Flush()
     {
         ThrowIfFailed();
+        if (!_leaveOpen && _stream is FileStream fileStream && fileStream.CanSeek && fileStream.Length != fileStream.Position)
+        {
+            fileStream.SetLength(fileStream.Position);
+        }
         _stream.Flush();
     }
 
@@ -60,6 +64,10 @@ internal sealed class NativeManagedOutputStream : IDisposable
     {
         if (!_leaveOpen)
         {
+            if (_stream is FileStream fileStream && fileStream.CanSeek && fileStream.Length != fileStream.Position)
+            {
+                try { fileStream.SetLength(fileStream.Position); } catch { }
+            }
             _stream.Dispose();
         }
     }

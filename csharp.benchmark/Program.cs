@@ -14,16 +14,21 @@ internal static class Program
     {
         if (args.Length > 0 && (args[0] == "--probe" || args[0] == "--diagnose"))
         {
-            if ((args.Length != 4 && args.Length != 6) || (args[1] != "float" && args[1] != "decimal" && args[1] != "binary")
+            var validWorkload = args.Length > 1 && (args[1] == "float" || args[1] == "decimal" || args[1] == "binary"
+                || args[1] == "nullable" || args[1] == "temporal" || args[1] == "arrow");
+            if ((args.Length != 4 && args.Length != 6) || !validWorkload
                 || (args[2] != "rust" && args[2] != "reference" && args[2] != "parquetnet")
                 || (args.Length == 6 && (args[0] != "--probe" || args[2] != "rust"))
-                || (args[0] == "--diagnose" && (args[2] == "parquetnet" || args[1] == "binary")))
-                throw new ArgumentException("Usage: --probe float|decimal|binary rust|reference|parquetnet rowCount [rustDictionaryEnabled rustBufferLength]; --diagnose float|decimal rust|reference rowCount");
+                || (args[0] == "--diagnose" && args[2] == "parquetnet"))
+                throw new ArgumentException("Usage: --probe float|decimal|binary|nullable|temporal|arrow rust|reference|parquetnet rowCount [rustDictionaryEnabled rustBufferLength]; --diagnose float|decimal|binary|nullable|temporal|arrow rust|reference rowCount");
             WriteBenchmark benchmark = args[1] switch
             {
                 "float" => new FloatTimeSeriesWrite(),
                 "decimal" => new DecimalWrite(),
-                _ => new StringBinaryWrite()
+                "binary" => new StringBinaryWrite(),
+                "nullable" => new NullablePrimitivesWrite(),
+                "temporal" => new TemporalAndUuidWrite(),
+                _ => new ArrowRecordBatchWrite()
             };
             benchmark.RowCount = int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture);
             benchmark.Compression = Compression.Snappy;

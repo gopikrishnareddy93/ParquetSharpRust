@@ -11,7 +11,7 @@
     <AssemblyName>ParquetSharpRust</AssemblyName>
     <RootNamespace>ParquetSharpRust</RootNamespace>
     <PackageId>PackageTest.a74c9e2b</PackageId>
-    <VersionPrefix>0.4.0</VersionPrefix>
+    <VersionPrefix>0.5.0</VersionPrefix>
     <Description>Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
     <PackageReadmeFile>README.NuGet.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
@@ -21,7 +21,7 @@
     <EmbedAllSources>true</EmbedAllSources>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Apache.Arrow" Version="18.0.0" />
+    <PackageReference Include="Apache.Arrow" Version="23.0.0" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\README.NuGet.md" Pack="true" PackagePath="\" />

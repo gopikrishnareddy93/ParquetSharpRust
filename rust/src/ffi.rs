@@ -208,6 +208,20 @@ unsafe fn with_writer<T>(
     writer.apply(operation)
 }
 
+unsafe fn with_writer_or_closed<T>(
+    handle: *mut c_void,
+    operation: impl FnOnce(&mut ParquetFileWriter) -> Result<T>,
+) -> Result<T> {
+    if handle.is_null() {
+        return Err(Error::Argument("writer handle is null".into()));
+    }
+    let mutex = unsafe { &*handle.cast::<Mutex<ParquetFileWriter>>() };
+    let mut writer = mutex
+        .try_lock()
+        .map_err(|_| Error::State("writer is busy or poisoned".into()))?;
+    writer.apply_or_closed(operation)
+}
+
 unsafe fn inspect_writer<T>(
     handle: *mut c_void,
     operation: impl FnOnce(&ParquetFileWriter) -> Result<T>,
@@ -765,7 +779,7 @@ pub unsafe extern "C" fn psr_writer_close_with_metadata(
     unsafe {
         boundary(error, || {
             write_output_buffer(result, result_length, || {
-                with_writer(handle, ParquetFileWriter::close_with_metadata)
+                with_writer_or_closed(handle, ParquetFileWriter::close_with_metadata)
             })
         })
     }

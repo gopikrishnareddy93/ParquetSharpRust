@@ -47,9 +47,9 @@ $inventory = foreach ($package in $metadata.packages | Sort-Object name, version
     if ($files.Count -eq 0) {
         $sharedApacheCrates = @(
             @{ name = "flatbuffers"; version = "25.12.19" },
-            @{ name = "parquet-variant"; version = "60.0.0" },
-            @{ name = "parquet-variant-compute"; version = "60.0.0" },
-            @{ name = "parquet-variant-json"; version = "60.0.0" }
+            @{ name = "parquet-variant"; version = "60.1.0" },
+            @{ name = "parquet-variant-compute"; version = "60.1.0" },
+            @{ name = "parquet-variant-json"; version = "60.1.0" }
         )
         $matched = $sharedApacheCrates | Where-Object {
             $_.name -eq $package.name -and $_.version -eq $package.version -and $package.license -eq "Apache-2.0"

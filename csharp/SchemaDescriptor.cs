@@ -88,6 +88,24 @@ public sealed class SchemaDescriptor
         return columns;
     }
 
+    internal bool RequiresSchemaJson
+    {
+        get
+        {
+            if (Name != "schema" || _schemaRoot.FieldId >= 0 || _schemaRoot.Repetition != Repetition.Required
+                || _schemaRoot.LogicalType is not NoneLogicalType)
+            {
+                return true;
+            }
+            foreach (var field in _schemaRoot.Fields)
+            {
+                if (field is not PrimitiveNode || field.Repetition == Repetition.Repeated)
+                    return true;
+            }
+            return false;
+        }
+    }
+
     internal byte[] ToJson()
     {
         using var stream = new MemoryStream();

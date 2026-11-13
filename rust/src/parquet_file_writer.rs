@@ -186,6 +186,7 @@ enum ColumnSlot {
 
 pub(crate) struct ParquetFileWriter {
     file: Option<OutputBackend>,
+    closed_metadata: Option<ParquetMetaData>,
     schema: Arc<Type>,
     schema_descriptor: SchemaDescriptor,
     column_properties: WriterPropertiesPtr,
@@ -360,6 +361,7 @@ impl ParquetFileWriter {
 
         Ok(Self {
             file: Some(file),
+            closed_metadata: None,
             schema,
             schema_descriptor,
             column_properties,
@@ -385,6 +387,21 @@ impl ParquetFileWriter {
 
     pub(crate) fn apply<T>(&mut self, operation: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.usable()?;
+        let result = operation(self);
+        if result.is_err() {
+            self.faulted = true;
+            self.slots.clear();
+        }
+        result
+    }
+
+    pub(crate) fn apply_or_closed<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if self.faulted || (self.file.is_none() && self.closed_metadata.is_none()) {
+            return Err(Error::State("writer is closed or faulted".into()));
+        }
         let result = operation(self);
         if result.is_err() {
             self.faulted = true;
@@ -761,10 +778,8 @@ impl ParquetFileWriter {
                         EncodedColumnData::File(staged) => {
                             group.append_column(staged.as_file(), chunk.result)?
                         }
-                        EncodedColumnData::Memory(_) => {
-                            return Err(Error::State(
-                                "unencrypted output unexpectedly used in-memory staging".into(),
-                            ));
+                        EncodedColumnData::Memory(bytes) => {
+                            group.append_column(&bytes, chunk.result)?
                         }
                     }
                 }
@@ -860,6 +875,12 @@ impl ParquetFileWriter {
     }
 
     pub(crate) fn close_with_metadata(&mut self) -> Result<Vec<u8>> {
+        if self.file.is_none()
+            && !self.faulted
+            && let Some(metadata) = self.closed_metadata.as_ref()
+        {
+            return crate::parquet_reader::metadata_snapshot_json(metadata);
+        }
         let metadata = self.finish()?;
         crate::parquet_reader::metadata_snapshot_json(&metadata)
     }
@@ -876,6 +897,7 @@ impl ParquetFileWriter {
         };
         file.disable_sink();
         self.file = None;
+        self.closed_metadata = Some(metadata.clone());
         Ok(metadata)
     }
 }

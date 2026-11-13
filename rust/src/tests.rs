@@ -1514,3 +1514,46 @@ fn encrypted_columns_serialize_crypto_metadata_in_metadata_json() {
         })
     );
 }
+
+#[test]
+fn close_followed_by_close_with_metadata_returns_cached_snapshot() {
+    use crate::ffi::*;
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    let generation = writer.append_row_group().unwrap();
+    let first = writer.next_column(generation).unwrap();
+    writer
+        .write_batch(generation, first, &[13, 17], &[])
+        .unwrap();
+    let second = writer.next_column(generation).unwrap();
+    writer
+        .write_batch(generation, second, &[19], &[1, 0])
+        .unwrap();
+    writer.metadata("lazy".into(), "true".into()).unwrap();
+    let handle = Box::into_raw(Box::new(Mutex::new(writer))).cast();
+    let mut result = std::ptr::null_mut();
+    let mut length = 0;
+    let mut error = std::ptr::null_mut();
+    unsafe {
+        assert_eq!(psr_writer_close(handle, &mut error), 0);
+        assert!(error.is_null());
+        assert_eq!(
+            psr_writer_close_with_metadata(handle, &mut result, &mut length, &mut error),
+            0
+        );
+        assert!(error.is_null());
+        psr_writer_free(handle);
+        let snapshot = std::slice::from_raw_parts(result, length).to_vec();
+        psr_reader_buffer_free(result, length);
+        let bytes = std::fs::read(output.path()).unwrap();
+        assert_eq!(
+            snapshot,
+            crate::parquet_reader::metadata_json(&bytes, None).unwrap()
+        );
+    }
+}

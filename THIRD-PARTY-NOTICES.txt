@@ -10,7 +10,7 @@ files and an inventory of package versions, sources, and license expressions.
 The inventory is a conservative superset including target-specific and build
 dependencies from rust/Cargo.lock for the Windows x64 and Linux x64 target triples.
 
-FlatBuffers 25.12.19 and apache/arrow-rs crates parquet-variant, parquet-variant-compute, and parquet-variant-json 60.0.0 omit standalone license files from the published Rust crates. Their Apache-2.0 license text is supplied by the shared LICENSE.txt at the package root (and by licenses/parquet-60.0.0 for arrow-rs). Source: https://github.com/google/flatbuffers/blob/7e163021e59cca4f8e1e35a7c828b5c6b7915953/LICENSE and https://github.com/apache/arrow-rs/tree/60.0.0.
+FlatBuffers 25.12.19 and apache/arrow-rs crates parquet-variant, parquet-variant-compute, and parquet-variant-json 60.1.0 omit standalone license files from the published Rust crates. Their Apache-2.0 license text is supplied by the shared LICENSE.txt at the package root (and by licenses/parquet-60.1.0 for arrow-rs). Source: https://github.com/google/flatbuffers/blob/7e163021e59cca4f8e1e35a7c828b5c6b7915953/LICENSE and https://github.com/apache/arrow-rs/tree/60.1.0.
 
 Managed runtime dependencies retain their own NuGet packages and licenses.
 See the package dependency metadata for exact applicable framework versions.
