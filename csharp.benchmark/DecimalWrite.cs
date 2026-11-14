@@ -18,7 +18,7 @@ public class DecimalWrite : WriteBenchmark
     }
 
     [Benchmark]
-    public override long Rust()
+    public override long ParquetSharpRust()
     {
         using var logical = LogicalType.Decimal(29, 3);
         using var properties = CreateRustProperties();
@@ -31,9 +31,6 @@ public class DecimalWrite : WriteBenchmark
         PhaseCompleted?.Invoke("close");
         return new FileInfo(RustPath).Length;
     }
-
-    [Benchmark]
-    public long RustWithoutDictionary() => WriteRustWithoutDictionary();
 
     [Benchmark(Baseline = true)]
     public override long ParquetSharp()

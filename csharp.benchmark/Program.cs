@@ -16,11 +16,12 @@ internal static class Program
         {
             var validWorkload = args.Length > 1 && (args[1] == "float" || args[1] == "decimal" || args[1] == "binary"
                 || args[1] == "nullable" || args[1] == "temporal" || args[1] == "arrow");
-            if ((args.Length != 4 && args.Length != 6) || !validWorkload
+            if ((args.Length != 4 && args.Length != 5 && args.Length != 6) || !validWorkload
                 || (args[2] != "rust" && args[2] != "reference" && args[2] != "parquetnet")
+                || (args.Length == 5 && args[0] != "--probe")
                 || (args.Length == 6 && (args[0] != "--probe" || args[2] != "rust"))
                 || (args[0] == "--diagnose" && args[2] == "parquetnet"))
-                throw new ArgumentException("Usage: --probe float|decimal|binary|nullable|temporal|arrow rust|reference|parquetnet rowCount [rustDictionaryEnabled rustBufferLength]; --diagnose float|decimal|binary|nullable|temporal|arrow rust|reference rowCount");
+                throw new ArgumentException("Usage: --probe float|decimal|binary|nullable|temporal|arrow rust|reference|parquetnet rowCount [compression | rustDictionaryEnabled rustBufferLength]; --diagnose float|decimal|binary|nullable|temporal|arrow rust|reference rowCount");
             WriteBenchmark benchmark = args[1] switch
             {
                 "float" => new FloatTimeSeriesWrite(),
@@ -31,7 +32,9 @@ internal static class Program
                 _ => new ArrowRecordBatchWrite()
             };
             benchmark.RowCount = int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture);
-            benchmark.Compression = Compression.Snappy;
+            benchmark.Compression = args.Length == 5
+                ? Enum.Parse<Compression>(args[4], ignoreCase: true)
+                : Compression.Snappy;
             if (args.Length == 6)
             {
                 benchmark.RustDictionaryEnabled = bool.Parse(args[4]);
@@ -43,7 +46,7 @@ internal static class Program
             {
                 if (args[0] == "--diagnose")
                 {
-                    Func<long> write = args[2] == "rust" ? benchmark.Rust : benchmark.ParquetSharp;
+                    Func<long> write = args[2] == "rust" ? benchmark.ParquetSharpRust : benchmark.ParquetSharp;
                     for (var warmup = 0; warmup < 5; ++warmup) write();
                     var samples = new List<object>();
                     for (var iteration = 0; iteration < 5; ++iteration)
@@ -71,14 +74,26 @@ internal static class Program
                     return;
                 }
                 var allocated = GC.GetTotalAllocatedBytes(true);
+                MemoryPool.ResetNativePeakMemory();
+                var rustLiveBefore = MemoryPool.NativeBytesAllocated;
+                var psPool = global::ParquetSharp.MemoryPool.GetDefaultMemoryPool();
+                var psLiveBefore = psPool.BytesAllocated;
                 var timer = Stopwatch.StartNew();
                 var size = args[2] switch
                 {
-                    "rust" => benchmark.Rust(),
+                    "rust" => benchmark.ParquetSharpRust(),
                     "reference" => benchmark.ParquetSharp(),
                     _ => await benchmark.ParquetDotNet()
                 };
                 timer.Stop();
+                var coldManagedBytes = GC.GetTotalAllocatedBytes(true) - allocated;
+                var coldNativePeakBytes = args[2] switch
+                {
+                    "rust" => Math.Max(0, MemoryPool.NativeMaxMemory - rustLiveBefore),
+                    "reference" => Math.Max(0, psPool.MaxMemory - psLiveBefore),
+                    _ => 0L
+                };
+                var warm = benchmark.MeasureMemory(args[2], benchmark.RustDictionaryEnabled);
                 using var process = Process.GetCurrentProcess();
                 process.Refresh();
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -90,7 +105,9 @@ internal static class Program
                     bufferLength = args[2] == "rust" ? benchmark.RustBufferLength : (int?)null,
                     elapsedMilliseconds = timer.Elapsed.TotalMilliseconds,
                     fileBytes = size,
-                    managedAllocatedBytes = GC.GetTotalAllocatedBytes(true) - allocated,
+                    managedAllocatedBytes = coldManagedBytes,
+                    warmManagedAllocatedBytes = warm.WarmManagedAllocatedBytes,
+                    nativePeakBytes = coldNativePeakBytes > 0 ? coldNativePeakBytes : warm.NativePeakBytes,
                     peakWorkingSetBytes = process.PeakWorkingSet64,
                     privateBytes = process.PrivateMemorySize64
                 }));

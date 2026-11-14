@@ -29,6 +29,35 @@ public sealed class TestMemoryPool
                     MemoryPool.GetDefaultMemoryPool().BytesAllocated);
     }
 
+    [Fact]
+    public void NativeMemoryCountersTrackRustHeapAllocationsAndPeakReset()
+    {
+        MemoryPool.ResetNativePeakMemory();
+        var liveBefore = MemoryPool.NativeBytesAllocated;
+
+        using var stream = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   stream,
+                   new Column[] { new Column<int>("id"), new Column<string>("label") },
+                   leaveOpen: true))
+        {
+            using var rowGroup = writer.AppendRowGroup();
+            using (var col0 = rowGroup.NextColumn().LogicalWriter<int>())
+                col0.WriteBatch(new[] { 1, 2, 3, 4 });
+            using (var col1 = rowGroup.NextColumn().LogicalWriter<string>())
+                col1.WriteBatch(new[] { "alpha", "beta", "gamma", "delta" });
+            Assert.True(MemoryPool.NativeBytesAllocated > liveBefore);
+            Assert.True(MemoryPool.NativeMaxMemory >= MemoryPool.NativeBytesAllocated);
+            writer.Close();
+        }
+
+        var peakDuringWrite = MemoryPool.NativeMaxMemory;
+        Assert.True(peakDuringWrite > liveBefore);
+
+        MemoryPool.ResetNativePeakMemory();
+        Assert.True(MemoryPool.NativeMaxMemory <= peakDuringWrite);
+    }
+
     private sealed class ReadTrackingStream : MemoryStream
     {
         internal ReadTrackingStream(byte[] data) : base(data) { }

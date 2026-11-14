@@ -137,6 +137,12 @@ extern "C" {
 
 uint32_t psr_abi_version(void);
 
+int64_t psr_memory_bytes_allocated(void);
+
+int64_t psr_memory_max_bytes(void);
+
+void psr_memory_reset_peak(void);
+
 int32_t psr_writer_create(const struct PsrColumn *columns,
                           size_t count,
                           const struct PsrOptions *options,

@@ -229,6 +229,17 @@ namespace ParquetSharpRust.Interop.Generated
         public static extern uint psr_abi_version();
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int64_t")]
+        public static extern long psr_memory_bytes_allocated();
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int64_t")]
+        public static extern long psr_memory_max_bytes();
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void psr_memory_reset_peak();
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("int32_t")]
         public static extern int psr_writer_create([NativeTypeName("const struct PsrColumn *")] PsrColumn* columns, [NativeTypeName("size_t")] nuint count, [NativeTypeName("const struct PsrOptions *")] PsrOptions* options, [NativeTypeName("const uint8_t *")] byte* created_by, [NativeTypeName("size_t")] nuint created_by_length, void* context, [NativeTypeName("WriteCallback")] delegate* unmanaged[Cdecl]<void*, byte*, nuint, int> callback, void** handle, [NativeTypeName("char **")] sbyte** error);
 

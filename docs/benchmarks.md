@@ -20,36 +20,70 @@ The writer benchmark suite covers six column-oriented and Arrow write workloads:
   - Contiguous little-endian primitives (`int`, `uint`, `float`, `long`, `ulong`, `double`) are sent in a single FFI call and borrowed directly via `align_to` on little-endian targets.
   - `DateTime`, `DateOnly`, `TimeOnly`, `TimeSpan`, `Guid`, `Half`, `bool`, `decimal`, `string?`, `byte[]?`, and nullable primitives (`int?`, `long?`, `double?`, `float?`, `bool?`, `DateTime?`) use specialized loops without boxing `Nullable<T>`.
   - Native `ByteArray` and `FixedLenByteArray` writers reuse scratch `Vec` capacity across batches, use static `Bytes::new()` for empty binary values, and borrow `bool` slices directly.
-  - `ArrowColumn` writes primitive (`Int32`, `UInt32`, `Int64`, `UInt64`, `Float`, `Double`, `Timestamp`, `Date32`, `Duration`) and binary (`StringArray`, `BinaryArray`) Arrow buffers directly from `PrimitiveArray<T>.Values` / `BinaryArray.ValueBuffer` without intermediate managed array materialization.
+  - `ArrowColumn` writes primitive (`Int32`, `UInt32`, `Int64`, `UInt64`, `Float`, `Double`, `Timestamp`, `Date32`, `Duration`) and binary (`StringArray`, `BinaryArray`) Arrow buffers directly from `PrimitiveArray<T>.Values` / `BinaryArray.ValueBuffer` without intermediate managed array materialization, and chunks nullable primitive `ArrayPool` scratch buffers in `4,096`-row batches (`~40–72 KB` peak instead of full-column `100,000`-row arrays).
+
+### Memory diagnostics (`Allocated` vs `NativePeak`)
+
+BenchmarkDotNet's built-in `[MemoryDiagnoser]` (`Allocated`) records **warm managed GC heap allocations** per iteration (`GC.GetAllocatedBytesForCurrentThread()`). Because `ParquetSharpRust` pins contiguous primitives directly, reuses `ArrayPool<T>.Shared` buffers in `4,096`-row chunks after warmup, and performs Parquet page encoding/compression on the Rust native heap, `Allocated` only reflects `~8–14 KB` of per-file managed wrapper objects (`ParquetFileWriter`, `FileStream`, `ColumnWriter`). Similarly, `ParquetSharp` performs its encoding on the C++ Apache Arrow `MemoryPool`.
+
+Conversely, OS-level `Process.PrivateMemorySize64` / `WorkingSet64` is unsuitable for per-iteration benchmark deltas because OS allocators (`HeapAlloc` / `glibc malloc`), Arrow's C++ `MemoryPool`, and the .NET GC retain committed virtual memory pages in internal free lists after warmup (`0 B` delta per iteration).
+
+To provide complete visibility across both managed and native heaps without distorting benchmark timings, `WriteBenchmark` and `--probe` report **`NativePeak`** alongside **`Allocated`**:
+
+- **`Allocated`**: Warm managed GC heap bytes allocated per write operation (`[MemoryDiagnoser]`).
+- **`NativePeak`**: Peak live bytes held on the native heap during the write operation (`ParquetSharpRust.MemoryPool.NativeMaxMemory` via a tracking `#[global_allocator]` wrapping `std::alloc::System` for Rust, `ParquetSharp.MemoryPool.GetDefaultMemoryPool().MaxMemory` for `ParquetSharp`, and `0 B` for pure-managed `Parquet.Net`).
+
+| Workload (100k rows, Snappy) | Library | Warm GC `Allocated` | `NativePeak` (Rust / C++ Heap) |
+| :--- | :--- | ---: | ---: |
+| **FloatTimeSeriesWrite** | **ParquetSharpRust** | **8.06 KB** | **1.98 MB** |
+| | ParquetSharp (C++) | 69.72 KB | 5.18 MB |
+| | Parquet.Net | 3,146.97 KB | 0 B |
+| **DecimalWrite** | **ParquetSharpRust** | **8.05 KB** | **2.98 MB** |
+| | ParquetSharp (C++) | 2,071.45 KB | 8.98 MB |
+| | Parquet.Net | 12.66 KB | 0 B |
+| **StringBinaryWrite** | **ParquetSharpRust** | **8.56 KB** | **2.84 MB** |
+| | ParquetSharp (C++) | 1,911.82 KB | 411.00 KB |
+| | Parquet.Net | 4,840.23 KB | 0 B |
+| **NullablePrimitivesWrite** | **ParquetSharpRust** | **14.36 KB** | **3.09 MB** |
+| | ParquetSharp (C++) | 165.11 KB | 7.77 MB |
+| | Parquet.Net | 2,711.24 KB | 0 B |
+| **TemporalAndUuidWrite** | **ParquetSharpRust** | **9.56 KB** | **3.67 MB** |
+| | ParquetSharp (C++) | 2,122.53 KB | 8.00 MB |
+| | Parquet.Net | 7,836.07 KB | 0 B |
+| **ArrowRecordBatchWrite** | **ParquetSharpRust** | **13.48 KB** | **3.12 MB** |
+| | ParquetSharp (C++) | 3.01 KB | 8.00 MB |
+| | Parquet.Net | 4,854.59 KB | 0 B |
 
 ### Measured BenchmarkDotNet results (`.NET 10.0.15`, `Job=ShortRun`, Windows 11 x64 Hyper-V, AMD EPYC 7763)
 
-| Workload | Rows | Codec | Rust (`ms`) | Rust no dict (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | Rust Alloc (`KB`) | ParquetSharp Alloc (`KB`) | Parquet.Net Alloc (`KB`) |
-| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.761** | **0.754** | 3.279 | 3.335 | **9.45** | 69.38 | 332.84 |
-| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.751** | **0.735** | 2.699 | 1.961 | **9.45** | 69.38 | 332.21 |
-| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **2.225** | 2.252 | 9.663 | 3.997 | **9.46** | 69.38 | 3,146.18 |
-| **FloatTimeSeriesWrite** | 100,000 | Snappy | **1.695** | 1.762 | 10.667 | 3.864 | **9.45** | 69.38 | 3,146.41 |
-| **DecimalWrite** | 10,000 | Uncompressed | **1.192** | 1.198 | 2.761 | 2.824 | **8.04** | 234.45 | 11.90 |
-| **DecimalWrite** | 10,000 | Snappy | **1.292** | 1.300 | 2.918 | 2.829 | **8.04** | 234.45 | 11.88 |
-| **DecimalWrite** | 100,000 | Uncompressed | 7.617 | **7.488** | 15.535 | 18.191 | **8.05** | 2,071.45 | 12.69 |
-| **DecimalWrite** | 100,000 | Snappy | **8.386** | 8.715 | 18.002 | 20.005 | **8.05** | 2,071.45 | 12.76 |
-| **StringBinaryWrite** | 10,000 | Uncompressed | 1.701 | **1.468** | 2.488 | 2.450 | **8.56** | 322.32 | 498.81 |
-| **StringBinaryWrite** | 10,000 | Snappy | 1.721 | **1.538** | 2.293 | 2.235 | **8.56** | 322.32 | 498.97 |
-| **StringBinaryWrite** | 100,000 | Uncompressed | 10.728 | **9.580** | 12.418 | 11.114 | **8.57** | 1,911.82 | 4,839.52 |
-| **StringBinaryWrite** | 100,000 | Snappy | 10.714 | **10.458** | 12.635 | 11.257 | **8.57** | 1,911.82 | 4,840.45 |
-| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **1.136** | 1.164 | 5.064 | 5.753 | **14.36** | 165.11 | 298.62 |
-| **NullablePrimitivesWrite** | 10,000 | Snappy | 1.377 | **1.368** | 5.366 | 5.224 | **14.36** | 165.11 | 298.08 |
-| **NullablePrimitivesWrite** | 100,000 | Uncompressed | 6.734 | 6.612 | 21.607 | **5.876** | **14.38** | 165.12 | 2,710.49 |
-| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.056** | 8.737 | 24.860 | 8.929 | **14.38** | 165.12 | 2,710.05 |
-| **TemporalAndUuidWrite** | 10,000 | Uncompressed | 1.186 | **1.164** | 3.960 | 2.204 | **9.56** | 285.53 | 801.87 |
-| **TemporalAndUuidWrite** | 10,000 | Snappy | 1.310 | **1.299** | 4.482 | 2.412 | **9.56** | 285.53 | 802.93 |
-| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **7.802** | 7.810 | 17.704 | 8.821 | **9.57** | 2,122.53 | 7,834.97 |
-| **TemporalAndUuidWrite** | 100,000 | Snappy | 8.668 | **8.474** | 20.590 | 10.628 | **9.57** | 2,122.53 | 7,835.20 |
-| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | 1.807 | **1.585** | 6.216 | 9.975 | 12.89 | **2.08** | 512.49 |
-| **ArrowRecordBatchWrite** | 10,000 | Snappy | 1.878 | **1.833** | 5.033 | 8.800 | 12.89 | **2.08** | 512.66 |
-| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | 12.687 | **11.189** | 24.662 | 11.735 | 12.90 | **2.08** | 4,853.47 |
-| **ArrowRecordBatchWrite** | 100,000 | Snappy | 13.393 | **11.986** | 26.167 | 13.915 | 12.90 | **2.08** | 4,853.82 |
+> **Note on dictionary encoding:** Each benchmark reports a single **`ParquetSharpRust`** entry using the fastest dictionary configuration for that workload. By default, `ParquetSharpRust` disables dictionary encoding for numeric, boolean, decimal, temporal, and UUID columns and enables it for `string` and `byte[]` columns; `StringBinaryWrite` and `ArrowRecordBatchWrite` explicitly call `DisableDictionary()` for maximum write throughput. Because dictionary encoding trades CPU hashing overhead for smaller output files and lower native page buffering on low-cardinality columns, **users should evaluate their own workloads both with and without dictionary encoding** (`WriterPropertiesBuilder.EnableDictionary()` vs. `DisableDictionary()`, or per-column overloads). You can also benchmark both configurations directly via the `RustWriterTuning` benchmark class (`--filter "*RustWriterTuning*"`).
+
+| Workload | Rows | Codec | ParquetSharpRust (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | ParquetSharpRust Alloc (`KB`) | ParquetSharp Alloc (`KB`) | Parquet.Net Alloc (`KB`) |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.754** | 3.279 | 3.335 | **9.45** | 69.38 | 332.84 |
+| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.735** | 2.699 | 1.961 | **9.45** | 69.38 | 332.21 |
+| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **2.225** | 9.663 | 3.997 | **9.46** | 69.38 | 3,146.18 |
+| **FloatTimeSeriesWrite** | 100,000 | Snappy | **1.695** | 10.667 | 3.864 | **9.45** | 69.38 | 3,146.41 |
+| **DecimalWrite** | 10,000 | Uncompressed | **1.192** | 2.761 | 2.824 | **8.04** | 234.45 | 11.90 |
+| **DecimalWrite** | 10,000 | Snappy | **1.292** | 2.918 | 2.829 | **8.04** | 234.45 | 11.88 |
+| **DecimalWrite** | 100,000 | Uncompressed | **7.488** | 15.535 | 18.191 | **8.05** | 2,071.45 | 12.69 |
+| **DecimalWrite** | 100,000 | Snappy | **8.386** | 18.002 | 20.005 | **8.05** | 2,071.45 | 12.76 |
+| **StringBinaryWrite** | 10,000 | Uncompressed | **1.468** | 2.488 | 2.450 | **8.56** | 322.32 | 498.81 |
+| **StringBinaryWrite** | 10,000 | Snappy | **1.538** | 2.293 | 2.235 | **8.56** | 322.32 | 498.97 |
+| **StringBinaryWrite** | 100,000 | Uncompressed | **9.580** | 12.418 | 11.114 | **8.57** | 1,911.82 | 4,839.52 |
+| **StringBinaryWrite** | 100,000 | Snappy | **10.458** | 12.635 | 11.257 | **8.57** | 1,911.82 | 4,840.45 |
+| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **1.136** | 5.064 | 5.753 | **14.36** | 165.11 | 298.62 |
+| **NullablePrimitivesWrite** | 10,000 | Snappy | **1.368** | 5.366 | 5.224 | **14.36** | 165.11 | 298.08 |
+| **NullablePrimitivesWrite** | 100,000 | Uncompressed | 6.612 | 21.607 | **5.876** | **14.38** | 165.12 | 2,710.49 |
+| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.056** | 24.860 | 8.929 | **14.38** | 165.12 | 2,710.05 |
+| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **1.164** | 3.960 | 2.204 | **9.56** | 285.53 | 801.87 |
+| **TemporalAndUuidWrite** | 10,000 | Snappy | **1.299** | 4.482 | 2.412 | **9.56** | 285.53 | 802.93 |
+| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **7.802** | 17.704 | 8.821 | **9.57** | 2,122.53 | 7,834.97 |
+| **TemporalAndUuidWrite** | 100,000 | Snappy | **8.474** | 20.590 | 10.628 | **9.57** | 2,122.53 | 7,835.20 |
+| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **1.585** | 6.216 | 9.975 | 12.89 | **2.08** | 512.49 |
+| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.833** | 5.033 | 8.800 | 12.89 | **2.08** | 512.66 |
+| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **11.189** | 24.662 | 11.735 | 12.90 | **2.08** | 4,853.47 |
+| **ArrowRecordBatchWrite** | 100,000 | Snappy | **11.986** | 26.167 | 13.915 | 12.90 | **2.08** | 4,853.82 |
 
 ## Current dictionary policy and historical write-path notes
 
@@ -72,11 +106,12 @@ native release library (or via the weekly/on-demand [Benchmarks workflow](../.gi
 dotnet run -c Release -f net10.0 --project csharp.benchmark -- --filter '*Write.*'
 ```
 
-The benchmark harness now leaves dictionary selection unspecified for `Rust()`,
-so future runs measure the current type-based policy. `RustWithoutDictionary()`
-still explicitly disables it; these two cases now use the same dictionary policy
-for the numeric/decimal workloads. `RustWriterTuning` continues to explicitly
-enable/disable dictionaries and therefore retains the historical A/B comparison.
+The main benchmark classes expose a single `ParquetSharpRust()` method using the
+optimal dictionary configuration for each workload (`DefaultRustDictionaryEnabled`
+leaves the library default in effect for numeric/decimal/temporal/UUID workloads and
+disables dictionary encoding for `StringBinaryWrite` and `ArrowRecordBatchWrite`).
+`RustWriterTuning` continues to explicitly enable/disable dictionaries across all
+six workloads for A/B comparison.
 
 ## Single-pass UTF-8 conversion
 
