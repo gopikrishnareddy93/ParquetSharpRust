@@ -201,7 +201,7 @@ Run the benchmark project from the repository root (or run the weekly/on-demand 
 dotnet run --configuration Release --framework net10.0 --project csharp.benchmark\ParquetSharpRust.Benchmark.csproj -- --filter '*Write.*'
 ```
 
-Always benchmark with your own schemas, row counts, and hardware—encoding choices, compression codecs, FFI marshaling, and temporary-file staging all influence real-world throughput.
+Always benchmark with your own schemas, row counts, and hardware—encoding choices, compression codecs, FFI marshaling, and temporary-file staging all influence real-world throughput. In particular, evaluate your workloads **both with and without dictionary encoding** (`WriterPropertiesBuilder.EnableDictionary()` vs. `DisableDictionary()`, globally or per column): while `ParquetSharpRust` defaults to dictionary encoding enabled for `string`/`byte[]` and disabled for numeric, decimal, temporal, boolean, and UUID types, disabling dictionaries on high-cardinality string/binary columns avoids hash-table overhead and improves write speed, whereas enabling dictionaries on low-cardinality columns reduces output file size and native page memory.
 
 ## Planned Support
 

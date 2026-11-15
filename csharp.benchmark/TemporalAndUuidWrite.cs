@@ -26,7 +26,7 @@ public class TemporalAndUuidWrite : WriteBenchmark
     }
 
     [Benchmark]
-    public override long Rust()
+    public override long ParquetSharpRust()
     {
         using var properties = CreateRustProperties();
         using var file = new ParquetFileWriter(RustPath, new Column[]
@@ -47,9 +47,6 @@ public class TemporalAndUuidWrite : WriteBenchmark
         PhaseCompleted?.Invoke("close");
         return new FileInfo(RustPath).Length;
     }
-
-    [Benchmark]
-    public long RustWithoutDictionary() => WriteRustWithoutDictionary();
 
     [Benchmark(Baseline = true)]
     public override long ParquetSharp()

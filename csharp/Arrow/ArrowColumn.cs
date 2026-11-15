@@ -926,14 +926,22 @@ internal abstract class ArrowColumn
                     return;
                 }
             }
+            const int BatchSize = 4096;
+            var batchLength = Math.Min(Math.Max(length, 1), BatchSize);
             if (Field.IsNullable)
             {
-                var values = ArrayPool<T?>.Shared.Rent(length);
+                var values = ArrayPool<T?>.Shared.Rent(batchLength);
                 try
                 {
-                    for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i);
                     using var logical = writer.LogicalWriter<T?>();
-                    logical.WriteBatch(values.AsSpan(0, length));
+                    var pos = 0;
+                    do
+                    {
+                        var chunk = Math.Min(length - pos, BatchSize);
+                        for (var i = 0; i < chunk; ++i) values[i] = _get(array, offset + pos + i);
+                        logical.WriteBatch(values.AsSpan(0, chunk));
+                        pos += chunk;
+                    } while (pos < length);
                 }
                 finally
                 {
@@ -942,12 +950,18 @@ internal abstract class ArrowColumn
             }
             else
             {
-                var values = ArrayPool<T>.Shared.Rent(length);
+                var values = ArrayPool<T>.Shared.Rent(batchLength);
                 try
                 {
-                    for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i)!.Value;
                     using var logical = writer.LogicalWriter<T>();
-                    logical.WriteBatch(values.AsSpan(0, length));
+                    var pos = 0;
+                    do
+                    {
+                        var chunk = Math.Min(length - pos, BatchSize);
+                        for (var i = 0; i < chunk; ++i) values[i] = _get(array, offset + pos + i)!.Value;
+                        logical.WriteBatch(values.AsSpan(0, chunk));
+                        pos += chunk;
+                    } while (pos < length);
                 }
                 finally
                 {
@@ -960,6 +974,7 @@ internal abstract class ArrowColumn
             ColumnWriter writer, PrimitiveArray<TValue> array, int offset, int length)
             where TValue : unmanaged, IEquatable<TValue>
         {
+            const int BatchSize = 4096;
             writer.BeginWrite();
             try
             {
@@ -974,39 +989,52 @@ internal abstract class ArrowColumn
                     writer.WriteBatch(MemoryMarshal.AsBytes(src), length, default);
                     return;
                 }
-                var levels = ArrayPool<short>.Shared.Rent(length);
+                var batchLength = Math.Min(length, BatchSize);
+                var levels = ArrayPool<short>.Shared.Rent(batchLength);
                 try
                 {
-                    var levelSpan = levels.AsSpan(0, length);
                     var bitmap = array.NullBitmapBuffer.Span;
                     if (array.NullCount == 0 || bitmap.IsEmpty)
                     {
-                        levelSpan.Fill(1);
-                        writer.WriteBatch(MemoryMarshal.AsBytes(src), length, levelSpan);
+                        levels.AsSpan(0, batchLength).Fill(1);
+                        for (var pos = 0; pos < length; pos += BatchSize)
+                        {
+                            var chunk = Math.Min(length - pos, BatchSize);
+                            writer.WriteBatch(
+                                MemoryMarshal.AsBytes(src.Slice(pos, chunk)),
+                                chunk,
+                                levels.AsSpan(0, chunk));
+                        }
                         return;
                     }
-                    var packed = ArrayPool<TValue>.Shared.Rent(length);
+                    var packed = ArrayPool<TValue>.Shared.Rent(batchLength);
                     try
                     {
-                        var bitOffset = array.Offset + offset;
-                        var physicalCount = 0;
-                        for (var i = 0; i < length; ++i)
+                        var baseBitOffset = array.Offset + offset;
+                        for (var pos = 0; pos < length; pos += BatchSize)
                         {
-                            var bitIndex = bitOffset + i;
-                            if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) != 0)
+                            var chunk = Math.Min(length - pos, BatchSize);
+                            var levelSpan = levels.AsSpan(0, chunk);
+                            var bitOffset = baseBitOffset + pos;
+                            var physicalCount = 0;
+                            for (var i = 0; i < chunk; ++i)
                             {
-                                levelSpan[i] = 1;
-                                packed[physicalCount++] = src[i];
+                                var bitIndex = bitOffset + i;
+                                if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) != 0)
+                                {
+                                    levelSpan[i] = 1;
+                                    packed[physicalCount++] = src[pos + i];
+                                }
+                                else
+                                {
+                                    levelSpan[i] = 0;
+                                }
                             }
-                            else
-                            {
-                                levelSpan[i] = 0;
-                            }
+                            writer.WriteBatch(
+                                MemoryMarshal.AsBytes(packed.AsSpan(0, physicalCount)),
+                                physicalCount,
+                                levelSpan);
                         }
-                        writer.WriteBatch(
-                            MemoryMarshal.AsBytes(packed.AsSpan(0, physicalCount)),
-                            physicalCount,
-                            levelSpan);
                     }
                     finally
                     {
@@ -1160,12 +1188,20 @@ internal abstract class ArrowColumn
                 WriteBinaryArrayDirect(writer, descriptor, binaryArray, offset, length);
                 return;
             }
-            var values = ArrayPool<T?>.Shared.Rent(length);
+            const int BatchSize = 4096;
+            var batchLength = Math.Min(Math.Max(length, 1), BatchSize);
+            var values = ArrayPool<T?>.Shared.Rent(batchLength);
             try
             {
-                for (var i = 0; i < length; ++i) values[i] = _get(array, offset + i);
                 using var logical = writer.LogicalWriter<T?>();
-                logical.WriteBatch(values.AsSpan(0, length));
+                var pos = 0;
+                do
+                {
+                    var chunk = Math.Min(length - pos, BatchSize);
+                    for (var i = 0; i < chunk; ++i) values[i] = _get(array, offset + pos + i);
+                    logical.WriteBatch(values.AsSpan(0, chunk));
+                    pos += chunk;
+                } while (pos < length);
             }
             finally
             {

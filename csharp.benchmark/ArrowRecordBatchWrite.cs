@@ -79,11 +79,13 @@ public class ArrowRecordBatchWrite : WriteBenchmark
         }, RowCount);
     }
 
+    protected override bool? DefaultRustDictionaryEnabled => false;
+
     [Benchmark]
-    public override long Rust()
+    public override long ParquetSharpRust()
     {
         using var properties = CreateRustProperties();
-        using var writer = new ParquetSharpRust.Arrow.FileWriter(RustPath, _schema, properties);
+        using var writer = new global::ParquetSharpRust.Arrow.FileWriter(RustPath, _schema, properties);
         PhaseCompleted?.Invoke("create");
         writer.WriteRecordBatch(_batch);
         PhaseCompleted?.Invoke("write_batch");
@@ -91,9 +93,6 @@ public class ArrowRecordBatchWrite : WriteBenchmark
         PhaseCompleted?.Invoke("close");
         return new FileInfo(RustPath).Length;
     }
-
-    [Benchmark]
-    public long RustWithoutDictionary() => WriteRustWithoutDictionary();
 
     [Benchmark(Baseline = true)]
     public override long ParquetSharp()

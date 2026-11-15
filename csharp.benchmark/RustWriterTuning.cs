@@ -37,7 +37,7 @@ public class RustWriterTuning
     }
 
     [Benchmark]
-    public long Write() => _workload.Rust();
+    public long Write() => _workload.ParquetSharpRust();
 
     [GlobalCleanup]
     public void Cleanup() => _workload.Cleanup();

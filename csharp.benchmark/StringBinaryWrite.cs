@@ -21,8 +21,10 @@ public class StringBinaryWrite : WriteBenchmark
         }
     }
 
+    protected override bool? DefaultRustDictionaryEnabled => false;
+
     [Benchmark]
-    public override long Rust()
+    public override long ParquetSharpRust()
     {
         using var properties = CreateRustProperties();
         using var file = new ParquetFileWriter(RustPath,
@@ -37,9 +39,6 @@ public class StringBinaryWrite : WriteBenchmark
         PhaseCompleted?.Invoke("close");
         return new FileInfo(RustPath).Length;
     }
-
-    [Benchmark]
-    public long RustWithoutDictionary() => WriteRustWithoutDictionary();
 
     [Benchmark(Baseline = true)]
     public override long ParquetSharp()
