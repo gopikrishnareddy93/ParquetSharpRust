@@ -13,7 +13,10 @@ public sealed class TestParquetFileWriter
     [InlineData(Compression.Uncompressed)]
     [InlineData(Compression.Snappy)]
     [InlineData(Compression.Gzip)]
+    [InlineData(Compression.Brotli)]
     [InlineData(Compression.Zstd)]
+    [InlineData(Compression.Lz4)]
+    [InlineData(Compression.Lz4Frame)]
     public void ParquetSharpReadsRepeatedBatchesAndRowGroups(Compression compression)
     {
         var path = Path.GetTempFileName();
@@ -43,6 +46,18 @@ public sealed class TestParquetFileWriter
             for (var index = 0; index < 2; ++index)
             {
                 using var group = reader.RowGroup(index);
+                using var first = group.Column(0).LogicalReader<int>();
+                using var second = group.Column(1).LogicalReader<int?>();
+                Assert.Equal(new[] { int.MinValue, 0, int.MaxValue }, first.ReadAll(3));
+                Assert.Equal(new int?[] { 7, null, 9 }, second.ReadAll(3));
+            }
+            using var ourReader = new ParquetFileReader(path);
+            var expectedCompression = compression == Compression.Lz4Frame ? Compression.Lz4 : compression;
+            for (var index = 0; index < 2; ++index)
+            {
+                using var group = ourReader.RowGroup(index);
+                using var chunkMetadata = group.MetaData.GetColumnChunkMetaData(0);
+                Assert.Equal(expectedCompression, chunkMetadata.Compression);
                 using var first = group.Column(0).LogicalReader<int>();
                 using var second = group.Column(1).LogicalReader<int?>();
                 Assert.Equal(new[] { int.MinValue, 0, int.MaxValue }, first.ReadAll(3));

@@ -60,6 +60,8 @@ Framework base: `object` (framework-inherited members excluded).
 
 Fallback encoding setters support `Plain`, `Rle`, `DeltaBinaryPacked`, `DeltaLengthByteArray`, `DeltaByteArray`, `ByteStreamSplit`, and `Alp`. Dictionary encodings are managed through dictionary settings; deprecated `BitPacked` is rejected.
 
+Compression setters support `Uncompressed`, `Snappy`, `Gzip` (levels `0..9`), `Brotli` (levels `0..11`), `Zstd` (levels `1..22`), and `Lz4` / `Lz4Frame` (`LZ4_RAW`); `Bz2`, `Lz4Hadoop`, and `Lzo` are rejected.
+
 Decimal-as-integer storage is opt-in: precision 1..9 uses INT32, 10..18 uses INT64, and 19..29 retains fixed-length bytes. Disabling restores fixed-length storage. Schema snapshots and physical/logical writers use the same selected layout.
 
 Per-column page-index overrides take precedence over the global policy, regardless of call order, and cover both column indexes and offset indexes. Only indexed columns require statistics. Mixed per-column index policies are rejected for encrypted output: the encryption backend cannot suppress offset indexes per column.

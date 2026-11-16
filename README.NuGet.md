@@ -13,7 +13,7 @@ ParquetSharpRust is an independent project that stands on the shoulders of G-Res
 - Explicit nested `LIST`/`MAP` schemas, unshredded and shredded Parquet `Variant` columns (`LogicalType.Variant()` and `VariantValue`), flat row-object mapping, and tuple APIs.
 - In-memory and stream I/O adapters (`BufferOutputStream`, `BufferReader`, `ResizableBuffer`, `RandomAccessFile`, `OutputStream`) and a full-featured [Apache Arrow record-batch/table bridge](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Arrow/README.md) supporting scalar, temporal, decimal, dictionary, large/view binary, and nested (`List`, `LargeList`, `FixedSizeList`, `Struct`, `Map`) columns.
 - Parquet modular encryption (AES-GCM V1 with 128-bit or 256-bit keys) using explicit keys or caller-supplied KMS clients.
-- Uncompressed, Snappy, Gzip, and Zstd compression codecs bundled out of the box.
+- Uncompressed, Snappy, Gzip, Brotli, Zstd, and LZ4 (`LZ4_RAW`) compression codecs bundled out of the box.
 
 Coverage varies by API. See the [API reference](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/main/docs/api) and [compatibility notes](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md#major-differences-from-parquetsharp) before choosing an API for your application.
 

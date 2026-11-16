@@ -1342,8 +1342,14 @@ mod tests {
             override_options.path = b"id".as_ptr();
             override_options.compression = 99;
             assert_ne!(create(&override_options, 1), 0);
+            override_options.compression = 3;
+            override_options.compression_level = 12;
+            assert_ne!(create(&override_options, 1), 0);
             override_options.compression = 4;
             override_options.compression_level = 0;
+            assert_ne!(create(&override_options, 1), 0);
+            override_options.compression = 5;
+            override_options.compression_level = 1;
             assert_ne!(create(&override_options, 1), 0);
             override_options.compression = 1;
             override_options.compression_level = 5;

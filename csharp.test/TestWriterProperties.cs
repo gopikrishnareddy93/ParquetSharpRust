@@ -316,7 +316,10 @@ public sealed class TestWriterProperties
     [InlineData(Compression.Uncompressed, false)]
     [InlineData(Compression.Snappy, true)]
     [InlineData(Compression.Gzip, false)]
+    [InlineData(Compression.Brotli, true)]
     [InlineData(Compression.Zstd, true)]
+    [InlineData(Compression.Lz4, false)]
+    [InlineData(Compression.Lz4Frame, true)]
     public void OptionsReachFileMetadata(Compression compression, bool enabled)
     {
         using var builder = new WriterPropertiesBuilder()
@@ -326,6 +329,7 @@ public sealed class TestWriterProperties
         if (enabled) builder.EnableDictionary().EnableStatistics();
         else builder.DisableDictionary().DisableStatistics();
         if (compression == Compression.Gzip) builder.CompressionLevel(9);
+        if (compression == Compression.Brotli) builder.CompressionLevel(11);
         if (compression == Compression.Zstd) builder.CompressionLevel(3);
         using var properties = builder.Build();
         builder.Compression(Compression.Snappy).CreatedBy("changed");
@@ -341,6 +345,7 @@ public sealed class TestWriterProperties
                 group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 1, 1, 1, 2 });
                 file.Close();
             }
+            var expectedCompression = compression == Compression.Lz4Frame ? Compression.Lz4 : compression;
             using var reader = new ParquetSharp.ParquetFileReader(path);
             Assert.Equal("property-test", reader.FileMetaData.CreatedBy);
             var descriptor = reader.FileMetaData.Schema.Column(0);
@@ -348,9 +353,13 @@ public sealed class TestWriterProperties
             Assert.IsType<ParquetSharp.IntLogicalType>(descriptor.LogicalType);
             using var groupReader = reader.RowGroup(0);
             using var metadata = groupReader.MetaData.GetColumnChunkMetaData(0);
-            Assert.Equal((ParquetSharp.Compression)compression, metadata.Compression);
+            Assert.Equal((ParquetSharp.Compression)expectedCompression, metadata.Compression);
             Assert.Equal(enabled, metadata.IsStatsSet);
             Assert.Equal(enabled, Array.Exists(metadata.Encodings, encoding => encoding == ParquetSharp.Encoding.RleDictionary));
+            using var ourReader = new ParquetFileReader(path);
+            using var ourGroupReader = ourReader.RowGroup(0);
+            using var ourMetadata = ourGroupReader.MetaData.GetColumnChunkMetaData(0);
+            Assert.Equal(expectedCompression, ourMetadata.Compression);
         }
         finally { File.Delete(path); }
     }
@@ -372,7 +381,14 @@ public sealed class TestWriterProperties
         Assert.Equal(ParquetVersion.PARQUET_1_0, versionOne.Version);
         Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder().DataPagesize(0));
         Assert.Throws<ArgumentException>(() => new WriterPropertiesBuilder().CompressionLevel(3).Build());
+        Assert.Throws<ArgumentException>(() => new WriterPropertiesBuilder().Compression(Compression.Lz4).CompressionLevel(1).Build());
+        Assert.Throws<ArgumentException>(() => new WriterPropertiesBuilder().Compression(Compression.Lz4Frame).CompressionLevel(1).Build());
         Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder().Compression(Compression.Gzip).CompressionLevel(10).Build());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder().Compression(Compression.Brotli).CompressionLevel(-1).Build());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder().Compression(Compression.Brotli).CompressionLevel(12).Build());
+        Assert.Throws<NotSupportedException>(() => new WriterPropertiesBuilder().Compression(Compression.Lzo));
+        Assert.Throws<NotSupportedException>(() => new WriterPropertiesBuilder().Compression(Compression.Bz2));
+        Assert.Throws<NotSupportedException>(() => new WriterPropertiesBuilder().Compression(Compression.Lz4Hadoop));
         using var nanos = LogicalType.Timestamp(true, TimeUnit.Nanos);
         Assert.Equal(TimeUnit.Nanos, Assert.IsType<TimestampLogicalType>(nanos).TimeUnit);
         Assert.Throws<NotSupportedException>(() => new Column<DateTime>("value", nanos));

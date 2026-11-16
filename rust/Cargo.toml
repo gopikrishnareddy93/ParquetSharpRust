@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bytes = "=1.12.1"
-parquet = { version = "=60.1.0", default-features = false, features = ["arrow", "encryption", "snap", "zstd", "flate2-zlib-rs"] }
+parquet = { version = "=60.1.0", default-features = false, features = ["arrow", "brotli", "encryption", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
 parquet-variant = { version = "=60.1.0", default-features = false }
 parquet-variant-compute = { version = "=60.1.0", default-features = false }
 parquet-variant-json = { version = "=60.1.0", default-features = false }

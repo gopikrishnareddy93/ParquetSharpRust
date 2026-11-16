@@ -107,16 +107,20 @@ public sealed class WriterPropertiesBuilder : IDisposable
     }
     internal static void ValidateLevel(Compression codec, int? level)
     {
-        if (level.HasValue && (codec != ParquetSharpRust.Compression.Gzip && codec != ParquetSharpRust.Compression.Zstd))
-            throw new ArgumentException("Compression level requires Gzip or Zstd.");
+        if (level.HasValue && (codec != ParquetSharpRust.Compression.Gzip
+            && codec != ParquetSharpRust.Compression.Brotli && codec != ParquetSharpRust.Compression.Zstd))
+            throw new ArgumentException("Compression level requires Gzip, Brotli, or Zstd.");
         if (level.HasValue && (codec == ParquetSharpRust.Compression.Gzip && (level < 0 || level > 9)
+            || codec == ParquetSharpRust.Compression.Brotli && (level < 0 || level > 11)
             || codec == ParquetSharpRust.Compression.Zstd && (level < 1 || level > 22)))
             throw new ArgumentOutOfRangeException(nameof(level));
     }
     private static void ValidateCodec(Compression codec)
     {
         if (codec != ParquetSharpRust.Compression.Uncompressed && codec != ParquetSharpRust.Compression.Snappy
-            && codec != ParquetSharpRust.Compression.Gzip && codec != ParquetSharpRust.Compression.Zstd)
+            && codec != ParquetSharpRust.Compression.Gzip && codec != ParquetSharpRust.Compression.Brotli
+            && codec != ParquetSharpRust.Compression.Zstd && codec != ParquetSharpRust.Compression.Lz4
+            && codec != ParquetSharpRust.Compression.Lz4Frame)
             throw new NotSupportedException($"Unsupported compression {codec}.");
     }
     private static Encoding ValidateEncoding(Encoding encoding) => encoding switch

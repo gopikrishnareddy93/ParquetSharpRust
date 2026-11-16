@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use parquet::basic::{Compression, Encoding, GzipLevel, ZstdLevel};
+use parquet::basic::{BrotliLevel, Compression, Encoding, GzipLevel, ZstdLevel};
 use parquet::encryption::encrypt::FileEncryptionProperties;
 use parquet::file::metadata::SortingColumn;
 use parquet::file::properties::{
@@ -58,6 +58,13 @@ fn compression(codec: u32, level: i32) -> Result<Compression> {
                 u32::try_from(level).map_err(|_| Error::Argument("invalid gzip level".into()))?,
             )?
         }),
+        3 => Compression::BROTLI(if default_level {
+            BrotliLevel::default()
+        } else {
+            BrotliLevel::try_new(
+                u32::try_from(level).map_err(|_| Error::Argument("invalid brotli level".into()))?,
+            )?
+        }),
         4 => Compression::ZSTD(if default_level {
             ZstdLevel::default()
         } else {
@@ -66,6 +73,7 @@ fn compression(codec: u32, level: i32) -> Result<Compression> {
             }
             ZstdLevel::try_new(level)?
         }),
+        5 | 6 if default_level => Compression::LZ4_RAW,
         _ => return Err(Error::Argument("unsupported compression or level".into())),
     })
 }
@@ -291,10 +299,89 @@ impl PsrOptions {
 #[cfg(test)]
 mod tests {
     use super::{ColumnOptions, PsrOptions};
-    use parquet::basic::{Compression, GzipLevel};
+    use parquet::basic::{BrotliLevel, Compression, GzipLevel};
     use parquet::file::metadata::SortingColumn;
     use parquet::file::properties::EnabledStatistics;
     use parquet::schema::types::ColumnPath;
+
+    #[test]
+    fn brotli_and_lz4_raw_compression_levels_validate_and_apply() {
+        let defaults = PsrOptions {
+            compression: 3,
+            ..Default::default()
+        }
+        .properties_with_columns(
+            "test".into(),
+            vec![],
+            vec![
+                ColumnOptions {
+                    path: "brotli_max".into(),
+                    encoding: None,
+                    compression: Some(3),
+                    compression_level: Some(11),
+                    dictionary: None,
+                    statistics: None,
+                    page_index: None,
+                },
+                ColumnOptions {
+                    path: "lz4".into(),
+                    encoding: None,
+                    compression: Some(5),
+                    compression_level: None,
+                    dictionary: None,
+                    statistics: None,
+                    page_index: None,
+                },
+                ColumnOptions {
+                    path: "lz4_frame".into(),
+                    encoding: None,
+                    compression: Some(6),
+                    compression_level: None,
+                    dictionary: None,
+                    statistics: None,
+                    page_index: None,
+                },
+            ],
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            defaults.compression(&ColumnPath::from("default")),
+            Compression::BROTLI(BrotliLevel::default())
+        );
+        assert_eq!(
+            defaults.compression(&ColumnPath::from("brotli_max")),
+            Compression::BROTLI(BrotliLevel::try_new(11).unwrap())
+        );
+        assert_eq!(
+            defaults.compression(&ColumnPath::from("lz4")),
+            Compression::LZ4_RAW
+        );
+        assert_eq!(
+            defaults.compression(&ColumnPath::from("lz4_frame")),
+            Compression::LZ4_RAW
+        );
+
+        for invalid in [
+            (3, -1),
+            (3, 12),
+            (5, 1),
+            (6, 1),
+            (7, i32::MIN),
+            (8, i32::MIN),
+            (9, i32::MIN),
+        ] {
+            assert!(
+                PsrOptions {
+                    compression: invalid.0,
+                    compression_level: invalid.1,
+                    ..Default::default()
+                }
+                .properties("test".into(), vec![])
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn column_overrides_win_over_globals_and_automatic_dictionaries() {

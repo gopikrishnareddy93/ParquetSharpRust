@@ -4,13 +4,14 @@ ParquetSharp is used as a development-time API reference, benchmark baseline,
 and independent test reader; it is not a runtime dependency of this package.
 
 Native binaries incorporate Apache arrow-rs parquet and its locked transitive
-dependencies, including compression implementations for Snappy, Gzip, and Zstd.
+dependencies, including compression implementations for Snappy, Gzip, Brotli, Zstd, and LZ4.
 The package's licenses directory contains their original license and notice
 files and an inventory of package versions, sources, and license expressions.
 The inventory is a conservative superset including target-specific and build
 dependencies from rust/Cargo.lock for the Windows x64 and Linux x64 target triples.
 
 FlatBuffers 25.12.19 and apache/arrow-rs crates parquet-variant, parquet-variant-compute, and parquet-variant-json 60.1.0 omit standalone license files from the published Rust crates. Their Apache-2.0 license text is supplied by the shared LICENSE.txt at the package root (and by licenses/parquet-60.1.0 for arrow-rs). Source: https://github.com/google/flatbuffers/blob/7e163021e59cca4f8e1e35a7c828b5c6b7915953/LICENSE and https://github.com/apache/arrow-rs/tree/60.1.0.
+alloc-stdlib 0.3.0 omits a standalone license file from the published subdirectory crate; its BSD-3-Clause license text is supplied by its companion crate from the same repository in licenses/alloc-no-stdlib-3.0.0/LICENSE (also copied to licenses/alloc-stdlib-0.3.0/LICENSE). Source: https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE.
 
 Managed runtime dependencies retain their own NuGet packages and licenses.
 See the package dependency metadata for exact applicable framework versions.

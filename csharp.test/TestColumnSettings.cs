@@ -131,8 +131,13 @@ public sealed class TestColumnSettings
         Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder()
             .Compression("missing", Compression.Gzip).CompressionLevel("missing", 10).Build());
         Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder()
+            .Compression("missing", Compression.Brotli).CompressionLevel("missing", 12).Build());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder()
             .Compression("missing", Compression.Zstd).CompressionLevel("missing", 0).Build());
+        Assert.Throws<ArgumentException>(() => new WriterPropertiesBuilder()
+            .Compression("missing", Compression.Lz4).CompressionLevel("missing", 1).Build());
         Assert.Throws<ArgumentException>(() => builder.Compression("text", Compression.Snappy).Build());
+        Assert.Throws<NotSupportedException>(() => builder.Compression("text", Compression.Lz4Hadoop));
         Assert.Throws<NotSupportedException>(() => builder.Compression("text", (Compression)123));
         Assert.Throws<ArgumentNullException>(() => builder.EnableDictionary((string)null!));
         Assert.Throws<ArgumentNullException>(() => builder.DisableStatistics((ColumnPath)null!));
