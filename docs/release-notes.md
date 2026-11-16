@@ -1,3 +1,13 @@
+# 0.6.0
+
+## Highlights
+
+- Enabled `BROTLI` (`Compression.Brotli`, compression levels `0..11`) and `LZ4_RAW` (`Compression.Lz4` and `Compression.Lz4Frame`) compression codecs across `WriterPropertiesBuilder`, `ParquetFileWriter`, and `ColumnChunkMetaData`.
+- Added Adaptive Lossless Floating-Point (`Encoding.Alp` and `Encoding.AlpRd`) and `Encoding.RleDictionary` support across `WriterPropertiesBuilder.Encoding(...)`, native column/Arrow/Variant writers, and `ColumnChunkMetaData.Encodings`.
+- Added Page CRC32 checksum writing (`WriterPropertiesBuilder.EnableWritePageChecksum` / `DisableWritePageChecksum` and `WriterProperties.WritePageChecksum`) and reader-side verification (`ReaderProperties.PageChecksumVerification`) across column, row/tuple, Variant, and Arrow readers.
+- Added global native Rust allocation tracking wired to `MemoryPool.BytesAllocated`, `MaxMemory`, and `TotalBytesAllocated`, plus `NativePeak` memory metrics in `csharp.benchmark`.
+- Added the Apache Parquet specification compatibility matrix (`docs/parquet-spec-compatibility.md`).
+
 # 0.5.0
 
 ## Highlights
