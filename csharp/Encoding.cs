@@ -11,6 +11,7 @@ public enum Encoding
     DeltaByteArray = 7,
     RleDictionary = 8,
     ByteStreamSplit = 9,
-    Undefined = 10,
+    Alp = 10,
+    Undefined = 11,
     Unknown = 999
 }

@@ -41,6 +41,7 @@ pub(crate) fn encoding(value: u32) -> Result<Encoding> {
         6 => Encoding::DELTA_LENGTH_BYTE_ARRAY,
         7 => Encoding::DELTA_BYTE_ARRAY,
         9 => Encoding::BYTE_STREAM_SPLIT,
+        10 => Encoding::ALP,
         _ => return Err(Error::Argument("unsupported fallback encoding".into())),
     })
 }
@@ -421,5 +422,35 @@ mod tests {
             .properties_with_advanced("test".into(), vec![], vec![], 0, true, vec![])
             .is_err()
         );
+    }
+
+    #[test]
+    fn alp_encoding_maps_globally_and_per_column() {
+        use parquet::basic::Encoding;
+        let properties = PsrOptions::default()
+            .properties_with_columns(
+                "test".into(),
+                vec![],
+                vec![ColumnOptions {
+                    path: "float_col".into(),
+                    encoding: Some(10),
+                    compression: None,
+                    compression_level: None,
+                    dictionary: Some(false),
+                    statistics: None,
+                    page_index: None,
+                }],
+                10,
+            )
+            .unwrap();
+        assert_eq!(
+            properties.encoding(&ColumnPath::from("float_col")),
+            Some(Encoding::ALP)
+        );
+        assert_eq!(
+            properties.encoding(&ColumnPath::from("double_col")),
+            Some(Encoding::ALP)
+        );
+        assert!(super::encoding(11).is_err());
     }
 }

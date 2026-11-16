@@ -58,7 +58,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder Version(ParquetSharp.ParquetVersion version)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder WriteBatchSize(long writeBatchSize)` | ✓ | ✓ |
 
-Fallback encoding setters support `Plain`, `Rle`, `DeltaBinaryPacked`, `DeltaLengthByteArray`, `DeltaByteArray`, and `ByteStreamSplit`. Dictionary encodings are managed through dictionary settings; deprecated `BitPacked` is rejected.
+Fallback encoding setters support `Plain`, `Rle`, `DeltaBinaryPacked`, `DeltaLengthByteArray`, `DeltaByteArray`, `ByteStreamSplit`, and `Alp`. Dictionary encodings are managed through dictionary settings; deprecated `BitPacked` is rejected.
 
 Decimal-as-integer storage is opt-in: precision 1..9 uses INT32, 10..18 uses INT64, and 19..29 retains fixed-length bytes. Disabling restores fixed-length storage. Schema snapshots and physical/logical writers use the same selected layout.
 
