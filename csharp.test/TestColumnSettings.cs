@@ -154,10 +154,12 @@ public sealed class TestColumnSettings
     {
         using var vectorPath = new ColumnPath(new[] { "literal.dot" });
         using var otherPath = new ColumnPath("other");
+        using var alpPath = new ColumnPath("alp");
         using var referenceVectorPath = new ParquetSharp.Schema.ColumnPath(new[] { "literal.dot" });
         using var referenceOtherPath = new ParquetSharp.Schema.ColumnPath("other");
         using var builder = new WriterPropertiesBuilder().Encoding(Encoding.DeltaBinaryPacked)
-            .Encoding(vectorPath, Encoding.DeltaByteArray).Encoding("other", Encoding.ByteStreamSplit);
+            .Encoding(vectorPath, Encoding.DeltaByteArray).Encoding("other", Encoding.ByteStreamSplit)
+            .Encoding(alpPath, Encoding.Alp);
         using var referenceBuilder = new ParquetSharp.WriterPropertiesBuilder()
             .Encoding((ParquetSharp.Encoding)Encoding.DeltaBinaryPacked)
             .Encoding(referenceVectorPath, (ParquetSharp.Encoding)Encoding.DeltaByteArray)
@@ -166,16 +168,140 @@ public sealed class TestColumnSettings
         using var reference = referenceBuilder.Build();
         using var otherProperties = new WriterPropertiesBuilder().Build();
         using var referenceDefaults = new ParquetSharp.WriterPropertiesBuilder().Build();
-        Assert.Equal(Enum.GetNames<ParquetSharp.Encoding>(), Enum.GetNames<Encoding>());
+        Assert.Equal(Enum.GetNames<ParquetSharp.Encoding>(),
+            Enum.GetNames<Encoding>().Where(name => name != nameof(Encoding.Alp)).ToArray());
         foreach (var value in Enum.GetValues<Encoding>())
+        {
+            if (value == Encoding.Alp)
+            {
+                Assert.Equal(10, (int)value);
+                continue;
+            }
+            if (value == Encoding.Undefined)
+            {
+                Assert.Equal(11, (int)value);
+                continue;
+            }
             Assert.Equal((int)Enum.Parse<ParquetSharp.Encoding>(value.ToString()), (int)value);
+        }
         Assert.Equal((int)reference.Encoding(referenceVectorPath), (int)properties.Encoding(vectorPath));
         Assert.Equal((int)reference.Encoding(referenceOtherPath), (int)properties.Encoding(otherPath));
+        Assert.Equal(Encoding.Alp, properties.Encoding(alpPath));
         Assert.Equal((int)referenceDefaults.Encoding(referenceOtherPath), (int)otherProperties.Encoding(otherPath));
         Assert.Throws<ArgumentException>(() => builder.Encoding(Encoding.RleDictionary));
         Assert.Throws<ArgumentException>(() => builder.Encoding("other", Encoding.PlainDictionary));
         Assert.Throws<NotSupportedException>(() => builder.Encoding(Encoding.BitPacked));
+        Assert.Throws<NotSupportedException>(() => builder.Encoding(Encoding.Undefined));
         Assert.Throws<NotSupportedException>(() => builder.Encoding((Encoding)1234));
+    }
+
+    [Fact]
+    public void AlpEncodingWritesReadsAndExposesMetadataGloballyAndPerColumn()
+    {
+        var floats = Enumerable.Range(0, 1024)
+            .Select(index => index % 17 == 0 ? float.NaN : (index - 512) * 0.125f)
+            .ToArray();
+        var nullableFloats = Enumerable.Range(0, 1024)
+            .Select(index => index % 11 == 0 ? (float?)null : index * 1.5f)
+            .ToArray();
+        var doubles = Enumerable.Range(0, 1024)
+            .Select(index => index % 19 == 0 ? double.PositiveInfinity : (index - 256) * 0.01)
+            .ToArray();
+        var nullableDoubles = Enumerable.Range(0, 1024)
+            .Select(index => index % 13 == 0 ? (double?)null : -index * 0.25)
+            .ToArray();
+
+        // 1. Global ALP encoding for FLOAT and DOUBLE columns
+        using (var globalProperties = new WriterPropertiesBuilder()
+            .DisableDictionary()
+            .Encoding(Encoding.Alp)
+            .Build())
+        {
+            Assert.Equal(Encoding.Alp, globalProperties.Encoding(new ColumnPath("f32")));
+            Assert.Equal(Encoding.Alp, globalProperties.Encoding(new ColumnPath("f64")));
+
+            using var output = new MemoryStream();
+            using (var writer = new ParquetFileWriter(output, new Column[]
+            {
+                new Column<float>("f32"),
+                new Column<float?>("f32_opt"),
+                new Column<double>("f64"),
+                new Column<double?>("f64_opt")
+            }, null, globalProperties, leaveOpen: true))
+            {
+                using var group = writer.AppendRowGroup();
+                group.NextColumn().LogicalWriter<float>(37).WriteBatch(floats);
+                group.NextColumn().LogicalWriter<float?>(37).WriteBatch(nullableFloats);
+                group.NextColumn().LogicalWriter<double>(37).WriteBatch(doubles);
+                group.NextColumn().LogicalWriter<double?>(37).WriteBatch(nullableDoubles);
+                writer.Close();
+            }
+
+            using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+            using var rowGroup = reader.RowGroup(0);
+            for (var index = 0; index < 4; ++index)
+            {
+                using var metadata = rowGroup.MetaData.GetColumnChunkMetaData(index);
+                Assert.Contains(Encoding.Alp, metadata.Encodings);
+                Assert.DoesNotContain(Encoding.Unknown, metadata.Encodings);
+            }
+
+            Assert.Equal(floats, rowGroup.Column(0).LogicalReader<float>().ReadAll(floats.Length));
+            Assert.Equal(nullableFloats, rowGroup.Column(1).LogicalReader<float?>().ReadAll(nullableFloats.Length));
+            Assert.Equal(doubles, rowGroup.Column(2).LogicalReader<double>().ReadAll(doubles.Length));
+            Assert.Equal(nullableDoubles, rowGroup.Column(3).LogicalReader<double?>().ReadAll(nullableDoubles.Length));
+        }
+
+        // 2. Per-column ALP encoding mixed with non-ALP columns
+        using var doublePath = new ColumnPath("f64_alp");
+        using (var perColumnProperties = new WriterPropertiesBuilder()
+            .DisableDictionary()
+            .Encoding("f32_alp", Encoding.Alp)
+            .Encoding(doublePath, Encoding.Alp)
+            .Encoding("f32_bss", Encoding.ByteStreamSplit)
+            .Build())
+        {
+            Assert.Equal(Encoding.Alp, perColumnProperties.Encoding(new ColumnPath("f32_alp")));
+            Assert.Equal(Encoding.Alp, perColumnProperties.Encoding(doublePath));
+            Assert.Equal(Encoding.ByteStreamSplit, perColumnProperties.Encoding(new ColumnPath("f32_bss")));
+            Assert.Equal(Encoding.Unknown, perColumnProperties.Encoding(new ColumnPath("f64_plain")));
+
+            using var output = new MemoryStream();
+            using (var writer = new ParquetFileWriter(output, new Column[]
+            {
+                new Column<float>("f32_alp"),
+                new Column<double>("f64_alp"),
+                new Column<float>("f32_bss"),
+                new Column<double>("f64_plain")
+            }, null, perColumnProperties, leaveOpen: true))
+            {
+                using var group = writer.AppendRowGroup();
+                group.NextColumn().LogicalWriter<float>(31).WriteBatch(floats);
+                group.NextColumn().LogicalWriter<double>(31).WriteBatch(doubles);
+                group.NextColumn().LogicalWriter<float>(31).WriteBatch(floats);
+                group.NextColumn().LogicalWriter<double>(31).WriteBatch(doubles);
+                writer.Close();
+            }
+
+            using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+            using var rowGroup = reader.RowGroup(0);
+            using var meta0 = rowGroup.MetaData.GetColumnChunkMetaData(0);
+            using var meta1 = rowGroup.MetaData.GetColumnChunkMetaData(1);
+            using var meta2 = rowGroup.MetaData.GetColumnChunkMetaData(2);
+            using var meta3 = rowGroup.MetaData.GetColumnChunkMetaData(3);
+
+            Assert.Contains(Encoding.Alp, meta0.Encodings);
+            Assert.Contains(Encoding.Alp, meta1.Encodings);
+            Assert.Contains(Encoding.ByteStreamSplit, meta2.Encodings);
+            Assert.DoesNotContain(Encoding.Alp, meta2.Encodings);
+            Assert.Contains(Encoding.Plain, meta3.Encodings);
+            Assert.DoesNotContain(Encoding.Alp, meta3.Encodings);
+
+            Assert.Equal(floats, rowGroup.Column(0).LogicalReader<float>().ReadAll(floats.Length));
+            Assert.Equal(doubles, rowGroup.Column(1).LogicalReader<double>().ReadAll(doubles.Length));
+            Assert.Equal(floats, rowGroup.Column(2).LogicalReader<float>().ReadAll(floats.Length));
+            Assert.Equal(doubles, rowGroup.Column(3).LogicalReader<double>().ReadAll(doubles.Length));
+        }
     }
 
     [Fact]

@@ -64,7 +64,7 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | `DELTA_BYTE_ARRAY` | 7 | 2.0.0 | ✅ | ✅ | `Encoding.DeltaByteArray` (`BYTE_ARRAY`, `FIXED_LEN_BYTE_ARRAY`) |
 | `RLE_DICTIONARY` | 8 | 2.0.0 | ✅ | ✅ | `Encoding.RleDictionary` (default dictionary encoding for `PARQUET_2_0` / `PARQUET_2_4` / `PARQUET_2_6`) |
 | `BYTE_STREAM_SPLIT` | 9 | 2.8.0 / 2.11.0 | ✅ | ✅ | `Encoding.ByteStreamSplit` (supports `FLOAT`, `DOUBLE`, `INT32`, `INT64`, and `FIXED_LEN_BYTE_ARRAY` per Parquet 2.11) |
-| `ALP` (Adaptive Lossless Floating-Point) | 10 | 2.14.0 | 🟡 | ❌ | [#17](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/17) — Supported in `parquet 60.1.0` (decoded transparently on read); not yet exposed in C# `Encoding` enum, `WriterPropertiesBuilder`, or `ColumnChunkMetaData.Encodings`. |
+| `ALP` (Adaptive Lossless Floating-Point) | 10 | 2.14.0 | ✅ | ✅ | `Encoding.Alp` (`FLOAT`, `DOUBLE`) |
 
 ---
 

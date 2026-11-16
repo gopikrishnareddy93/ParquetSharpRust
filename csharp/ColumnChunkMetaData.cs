@@ -51,6 +51,7 @@ public sealed class ColumnChunkMetaData : IDisposable
                     "DELTA_BYTE_ARRAY" => Encoding.DeltaByteArray,
                     "RLE_DICTIONARY" => Encoding.RleDictionary,
                     "BYTE_STREAM_SPLIT" => Encoding.ByteStreamSplit,
+                    "ALP" => Encoding.Alp,
                     _ => Encoding.Unknown
                 };
             }

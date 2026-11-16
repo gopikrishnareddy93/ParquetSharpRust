@@ -58,7 +58,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder Version(ParquetSharp.ParquetVersion version)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder WriteBatchSize(long writeBatchSize)` | ✓ | ✓ |
 
-Fallback encoding setters support `Plain`, `Rle`, `DeltaBinaryPacked`, `DeltaLengthByteArray`, `DeltaByteArray`, and `ByteStreamSplit`. Dictionary encodings are managed through dictionary settings; deprecated `BitPacked` is rejected.
+Fallback encoding setters support `Plain`, `Rle`, `DeltaBinaryPacked`, `DeltaLengthByteArray`, `DeltaByteArray`, `ByteStreamSplit`, and `Alp`. Dictionary encodings are managed through dictionary settings; deprecated `BitPacked` is rejected.
 
 Compression setters support `Uncompressed`, `Snappy`, `Gzip` (levels `0..9`), `Brotli` (levels `0..11`), `Zstd` (levels `1..22`), and `Lz4` / `Lz4Frame` (`LZ4_RAW`); `Bz2`, `Lz4Hadoop`, and `Lzo` are rejected.
 
