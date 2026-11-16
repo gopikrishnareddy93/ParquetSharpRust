@@ -6,6 +6,7 @@ using Xunit;
 
 namespace ParquetSharpRust.Test;
 
+[Collection("Managed memory pool")]
 public sealed class TestWriterInspection
 {
     [Theory]
@@ -212,16 +213,123 @@ public sealed class TestWriterInspection
     }
 
     [Fact]
-    public void DisabledChecksumPolicyIsSupportedAndEnableFailsExplicitly()
+    public async System.Threading.Tasks.Task PageChecksumPolicyRoundTripsAndDetectsCorruptedPagesWhenVerificationEnabled()
     {
         using var builder = new WriterPropertiesBuilder();
-        Assert.Same(builder, builder.DisablePageChecksum());
-        using var properties = builder.Build();
-        Assert.False(properties.PageChecksumEnabled);
-        Assert.Throws<NotSupportedException>(() => builder.EnablePageChecksum());
         Assert.False(builder.Build().PageChecksumEnabled);
-        using var reference = new ParquetSharp.WriterPropertiesBuilder().DisablePageChecksum().Build();
-        Assert.Equal(reference.PageChecksumEnabled, properties.PageChecksumEnabled);
+        Assert.Same(builder, builder.EnablePageChecksum());
+        using var enabledProperties = builder.Build();
+        Assert.True(enabledProperties.PageChecksumEnabled);
+        Assert.Same(builder, builder.DisablePageChecksum());
+        using var disabledProperties = builder.Build();
+        Assert.False(disabledProperties.PageChecksumEnabled);
+
+        using var referenceDisabled = new ParquetSharp.WriterPropertiesBuilder().DisablePageChecksum().Build();
+        using var referenceEnabled = new ParquetSharp.WriterPropertiesBuilder().EnablePageChecksum().Build();
+        Assert.Equal(referenceDisabled.PageChecksumEnabled, disabledProperties.PageChecksumEnabled);
+        Assert.Equal(referenceEnabled.PageChecksumEnabled, enabledProperties.PageChecksumEnabled);
+
+        var originalDefault = DefaultWriterProperties.PageChecksumEnabled;
+        try
+        {
+            DefaultWriterProperties.PageChecksumEnabled = true;
+            using var fromDefaultEnabled = new WriterPropertiesBuilder().Build();
+            Assert.True(fromDefaultEnabled.PageChecksumEnabled);
+            Assert.False(WriterProperties.GetDefaultWriterProperties().PageChecksumEnabled);
+
+            DefaultWriterProperties.PageChecksumEnabled = false;
+            using var fromDefaultDisabled = new WriterPropertiesBuilder().Build();
+            Assert.False(fromDefaultDisabled.PageChecksumEnabled);
+        }
+        finally
+        {
+            DefaultWriterProperties.PageChecksumEnabled = originalDefault;
+        }
+
+        using var writerProperties = new WriterPropertiesBuilder()
+            .Compression(Compression.Uncompressed)
+            .DisableDictionary()
+            .EnablePageChecksum()
+            .Build();
+        using var output = new MemoryStream();
+        var expected = new[] { 101, 202, 303, 404 };
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[] { new Column<int>("id") },
+                   null,
+                   writerProperties,
+                   leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(expected);
+            writer.Close();
+        }
+
+        var validBytes = output.ToArray();
+
+        using (var verifyProps = ReaderProperties.GetDefaultReaderProperties())
+        {
+            verifyProps.EnablePageChecksumVerification();
+            Assert.True(verifyProps.PageChecksumVerification);
+            using var reader = new ParquetFileReader(new MemoryStream(validBytes), verifyProps);
+            using var rg = reader.RowGroup(0);
+            Assert.Equal(expected, rg.Column(0).LogicalReader<int>().ReadAll(expected.Length));
+
+            using var arrowProps = Arrow.ArrowReaderProperties.GetDefault();
+            using var arrowReader = new Arrow.FileReader(new MemoryStream(validBytes), verifyProps, arrowProps);
+            using var batchReader = arrowReader.GetRecordBatchReader();
+            using var batch = await batchReader.ReadNextRecordBatchAsync();
+            Assert.NotNull(batch);
+            Assert.Equal(expected.Length, batch!.Length);
+        }
+
+        // Locate and corrupt the final i32 value in the data page payload.
+        var corruptedBytes = (byte[])validBytes.Clone();
+        var pattern = new byte[expected.Length * sizeof(int)];
+        Buffer.BlockCopy(expected, 0, pattern, 0, pattern.Length);
+        var payloadOffset = validBytes.AsSpan().IndexOf(pattern);
+        Assert.True(payloadOffset >= 4, "Could not locate uncompressed page payload in Parquet output.");
+        corruptedBytes[payloadOffset + pattern.Length - 1] ^= 0x01;
+
+        // Without checksum verification, reading succeeds with the corrupted value.
+        using (var unverifiedProps = ReaderProperties.GetDefaultReaderProperties())
+        {
+            unverifiedProps.DisablePageChecksumVerification();
+            Assert.False(unverifiedProps.PageChecksumVerification);
+            using var reader = new ParquetFileReader(new MemoryStream(corruptedBytes), unverifiedProps);
+            using var rg = reader.RowGroup(0);
+            var readValues = rg.Column(0).LogicalReader<int>().ReadAll(expected.Length);
+            Assert.NotEqual(expected, readValues);
+        }
+
+        // With checksum verification enabled, reading throws ParquetException across column and Arrow readers.
+        using (var verifyProps = ReaderProperties.GetDefaultReaderProperties())
+        {
+            verifyProps.EnablePageChecksumVerification();
+            using var reader = new ParquetFileReader(new MemoryStream(corruptedBytes), verifyProps);
+            using var rg = reader.RowGroup(0);
+            var ex = Assert.Throws<ParquetException>(() => rg.Column(0).LogicalReader<int>().ReadAll(expected.Length));
+            Assert.Contains("crc", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+            using var arrowProps = Arrow.ArrowReaderProperties.GetDefault();
+            using var arrowReader = new Arrow.FileReader(new MemoryStream(corruptedBytes), verifyProps, arrowProps);
+            using var batchReader = arrowReader.GetRecordBatchReader();
+            var arrowEx = await Assert.ThrowsAsync<ParquetException>(async () => await batchReader.ReadNextRecordBatchAsync());
+            Assert.Contains("crc", arrowEx.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Also verify interop with reference ParquetSharp reader when PageChecksumVerification is enabled.
+        using (var refVerifyProps = ParquetSharp.ReaderProperties.GetDefaultReaderProperties())
+        {
+            refVerifyProps.EnablePageChecksumVerification();
+            using var refValidReader = new ParquetSharp.ParquetFileReader(new MemoryStream(validBytes), refVerifyProps);
+            using var refValidRg = refValidReader.RowGroup(0);
+            Assert.Equal(expected, refValidRg.Column(0).LogicalReader<int>().ReadAll(expected.Length));
+
+            using var refCorruptReader = new ParquetSharp.ParquetFileReader(new MemoryStream(corruptedBytes), refVerifyProps);
+            using var refCorruptRg = refCorruptReader.RowGroup(0);
+            Assert.Throws<ParquetSharp.ParquetException>(() => refCorruptRg.Column(0).LogicalReader<int>().ReadAll(expected.Length));
+        }
     }
 
     [Fact]

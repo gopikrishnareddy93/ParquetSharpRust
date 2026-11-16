@@ -62,9 +62,8 @@ public sealed class WriterPropertiesBuilder : IDisposable
     public WriterPropertiesBuilder DisableWritePageIndex(ColumnPath path) => DisableWritePageIndex(Key(path));
     public WriterPropertiesBuilder EnableStoreDecimalAsInteger() { DecimalAsInteger = true; return this; }
     public WriterPropertiesBuilder DisableStoreDecimalAsInteger() { DecimalAsInteger = false; return this; }
-    public WriterPropertiesBuilder DisablePageChecksum() => this;
-    public WriterPropertiesBuilder EnablePageChecksum() =>
-        throw new NotSupportedException("Page checksums are not supported by the pinned Rust writer.");
+    public WriterPropertiesBuilder DisablePageChecksum() { PageChecksum = false; return this; }
+    public WriterPropertiesBuilder EnablePageChecksum() { PageChecksum = true; return this; }
     public WriterPropertiesBuilder MemoryPool(MemoryPool memoryPool) => throw new NotImplementedException();
     public WriterPropertiesBuilder SetMaxStatisticsSize(ulong maxStatisticsSize) => throw new NotImplementedException();
     public WriterPropertiesBuilder SetSizeStatisticsLevel(SizeStatisticsLevel level) => throw new NotImplementedException();
@@ -171,8 +170,11 @@ public sealed class WriterPropertiesBuilder : IDisposable
             if (DefaultWriterProperties.WritePageIndex.Value) EnableWritePageIndex();
             else DisableWritePageIndex();
         }
-        if (DefaultWriterProperties.PageChecksumEnabled == true)
-            throw new NotSupportedException("Page checksums are not supported by this writer.");
+        if (DefaultWriterProperties.PageChecksumEnabled.HasValue)
+        {
+            if (DefaultWriterProperties.PageChecksumEnabled.Value) EnablePageChecksum();
+            else DisablePageChecksum();
+        }
         if (DefaultWriterProperties.Version.HasValue)
             Version(DefaultWriterProperties.Version.Value);
     }
@@ -186,6 +188,7 @@ public sealed class WriterPropertiesBuilder : IDisposable
     internal ParquetDataPageVersion PageVersion = ParquetDataPageVersion.V2;
     internal ParquetVersion FormatVersion = ParquetVersion.PARQUET_2_LATEST;
     internal bool PageIndexEnabled;
+    internal bool PageChecksum;
     internal bool DecimalAsInteger;
     internal WriterProperties.SortingColumn[] Sorting = Array.Empty<WriterProperties.SortingColumn>();
     internal int? Level;

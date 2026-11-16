@@ -13,6 +13,7 @@ public sealed class WriterProperties : IDisposable
         DataPageVersion = builder.PageVersion;
         Version = builder.FormatVersion;
         WritePageIndex = builder.PageIndexEnabled;
+        PageChecksumEnabled = builder.PageChecksum;
         StoreDecimalAsInteger = builder.DecimalAsInteger;
         Sorting = (SortingColumn[])builder.Sorting.Clone();
         DefaultStatisticsEnabled = builder.StatisticsEnabled; DataPageSize = builder.PageSize;
@@ -41,7 +42,7 @@ public sealed class WriterProperties : IDisposable
     public ParquetDataPageVersion DataPageVersion { get; }
     public ParquetVersion Version { get; }
     public bool WritePageIndex { get; }
-    public bool PageChecksumEnabled => false;
+    public bool PageChecksumEnabled { get; }
     public bool StoreDecimalAsInteger { get; }
     public FileEncryptionProperties? FileEncryptionProperties { get; }
     public MemoryPool MemoryPool => throw new NotImplementedException();

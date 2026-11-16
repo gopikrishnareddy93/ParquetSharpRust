@@ -38,7 +38,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary(string path)` | ✓ | ✓ |
-| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnablePageChecksum()` | ✓ | ✗ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnablePageChecksum()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableStatistics()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableStatistics(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableStatistics(string path)` | ✓ | ✓ |
@@ -66,6 +66,6 @@ Decimal-as-integer storage is opt-in: precision 1..9 uses INT32, 10..18 uses INT
 
 Per-column page-index overrides take precedence over the global policy, regardless of call order, and cover both column indexes and offset indexes. Only indexed columns require statistics. Mixed per-column index policies are rejected for encrypted output: the encryption backend cannot suppress offset indexes per column.
 
-`DisablePageChecksum()` supports the backend's checksum-disabled policy. `EnablePageChecksum()` throws `NotSupportedException`: Parquet Rust 60 cannot emit page checksums. No option is silently accepted as enabled.
+`EnablePageChecksum()` and `DisablePageChecksum()` control whether the native Rust writer computes and writes CRC32 checksums in page headers (`PageHeader.crc`). Checksums are disabled by default unless enabled via the builder or `DefaultWriterProperties.PageChecksumEnabled`.
 
 Parquet Rust 60 has no independent size-statistics level. Its statistics truncation limit is not equivalent to ParquetSharp's maximum-statistics-size exclusion semantics. It also has no writer allocator compatible with `MemoryPool`. These placeholders do not change writer behavior.

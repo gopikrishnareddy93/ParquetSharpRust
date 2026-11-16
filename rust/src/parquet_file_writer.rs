@@ -191,6 +191,7 @@ pub(crate) struct ParquetFileWriter {
     schema_descriptor: SchemaDescriptor,
     column_properties: WriterPropertiesPtr,
     page_indexes: Vec<bool>,
+    write_page_checksum: bool,
     in_memory_staging: bool,
     encrypted_schema: Option<Arc<Schema>>,
     slots: Vec<ColumnSlot>,
@@ -366,6 +367,7 @@ impl ParquetFileWriter {
             schema_descriptor,
             column_properties,
             page_indexes,
+            write_page_checksum: options.page_checksum != 0,
             in_memory_staging: encryption.is_some(),
             encrypted_schema,
             slots: Vec::new(),
@@ -435,7 +437,12 @@ impl ParquetFileWriter {
     fn open_slot(&mut self, index: usize) -> Result<()> {
         let descriptor = self.schema_descriptor.column(index);
         let properties = Arc::clone(&self.column_properties);
-        let writer = ColumnWriter::new(descriptor, properties, self.in_memory_staging)?;
+        let writer = ColumnWriter::new(
+            descriptor,
+            properties,
+            self.in_memory_staging,
+            self.write_page_checksum && !self.in_memory_staging,
+        )?;
         self.slots[index] = ColumnSlot::Active(Box::new(writer));
         Ok(())
     }

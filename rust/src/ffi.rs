@@ -877,16 +877,49 @@ pub unsafe extern "C" fn psr_reader_column_json_with_decryption(
     error: *mut *mut c_char,
 ) -> i32 {
     unsafe {
+        psr_reader_column_json_with_options(
+            data,
+            data_length,
+            row_group_index,
+            column_index,
+            decryption_options,
+            0,
+            result,
+            result_length,
+            error,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_column_json_with_options(
+    data: *const u8,
+    data_length: usize,
+    row_group_index: u32,
+    column_index: u32,
+    decryption_options: *const PsrDecryptionOptions,
+    verify_checksums: u8,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
         boundary(error, || {
             write_output_buffer(result, result_length, || {
+                if verify_checksums > 1 {
+                    return Err(Error::Argument(
+                        "verify_checksums flag must be 0 or 1".into(),
+                    ));
+                }
                 let data = slice(data, data_length)?;
                 parquet_reader::validate_input(data)?;
                 let decryption = decryption_properties(decryption_options)?;
-                parquet_reader::column_json(
+                parquet_reader::column_json_with_options(
                     data,
                     row_group_index as usize,
                     column_index as usize,
                     decryption,
+                    verify_checksums != 0,
                 )
             })
         })
@@ -1018,15 +1051,48 @@ pub unsafe extern "C" fn psr_reader_variant_with_decryption(
     error: *mut *mut c_char,
 ) -> i32 {
     unsafe {
+        psr_reader_variant_with_options(
+            data,
+            data_length,
+            row_group_index,
+            first_column_index,
+            decryption_options,
+            0,
+            result,
+            result_length,
+            error,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_variant_with_options(
+    data: *const u8,
+    data_length: usize,
+    row_group_index: u32,
+    first_column_index: u32,
+    decryption_options: *const PsrDecryptionOptions,
+    verify_checksums: u8,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
         boundary(error, || {
             write_output_buffer(result, result_length, || {
+                if verify_checksums > 1 {
+                    return Err(Error::Argument(
+                        "verify_checksums flag must be 0 or 1".into(),
+                    ));
+                }
                 let data = slice(data, data_length)?;
                 let decryption = decryption_properties(decryption_options)?;
-                crate::variant::read_variant(
+                crate::variant::read_variant_with_options(
                     data,
                     row_group_index as usize,
                     first_column_index as usize,
                     decryption,
+                    verify_checksums != 0,
                 )
             })
         })

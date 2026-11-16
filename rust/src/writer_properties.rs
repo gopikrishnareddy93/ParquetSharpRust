@@ -86,6 +86,7 @@ pub struct PsrOptions {
     /// 0 disables dictionaries, 1 enables them, 2 enables them only for byte-array columns.
     pub dictionary: u8,
     pub statistics: u8,
+    pub page_checksum: u8,
     pub page_size: u64,
     pub dictionary_size: u64,
     pub batch_size: u64,
@@ -100,6 +101,7 @@ impl Default for PsrOptions {
             compression_level: i32::MIN,
             dictionary: 2,
             statistics: 1,
+            page_checksum: 0,
             page_size: 1024 * 1024,
             dictionary_size: 1024 * 1024,
             batch_size: 1024,
@@ -191,7 +193,7 @@ impl PsrOptions {
                 ));
             }
         }
-        if self.dictionary > 2 || self.statistics > 1 {
+        if self.dictionary > 2 || self.statistics > 1 || self.page_checksum > 1 {
             return Err(Error::Argument("invalid writer option flag".into()));
         }
         if (write_page_index && self.statistics == 0)
@@ -467,6 +469,27 @@ mod tests {
             }
             .properties("test".into(), vec![])
             .is_err()
+        );
+        assert!(
+            PsrOptions {
+                page_checksum: 2,
+                ..Default::default()
+            }
+            .properties("test".into(), vec![])
+            .is_err()
+        );
+        assert!(
+            PsrOptions::default()
+                .properties("test".into(), vec![])
+                .is_ok()
+        );
+        assert!(
+            PsrOptions {
+                page_checksum: 1,
+                ..Default::default()
+            }
+            .properties("test".into(), vec![])
+            .is_ok()
         );
     }
 
