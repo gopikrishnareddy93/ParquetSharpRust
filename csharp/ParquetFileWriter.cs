@@ -670,7 +670,9 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         if (columns == null) throw new ArgumentNullException(nameof(columns));
         if (columns.Length == 0) throw new ArgumentException("At least one column is required.", nameof(columns));
         if (compression != Compression.Uncompressed && compression != Compression.Snappy
-            && compression != Compression.Gzip && compression != Compression.Zstd)
+            && compression != Compression.Gzip && compression != Compression.Brotli
+            && compression != Compression.Zstd && compression != Compression.Lz4
+            && compression != Compression.Lz4Frame)
         {
             throw new NotSupportedException($"Compression {compression} is not supported.");
         }

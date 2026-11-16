@@ -76,10 +76,10 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | `SNAPPY` | 1 | 2.0.0 | ✅ | ✅ | ✅ | `Compression.Snappy` |
 | `GZIP` | 2 | 2.0.0 | ✅ | ✅ | ✅ | `Compression.Gzip` (supports compression levels `0..9`, pure-Rust `zlib-rs` backend) |
 | `LZO` | 3 | 2.0.0 | ❌ | ❌ | ❌ | `Compression.Lzo` (legacy codec; unsupported in `parquet` crate and intentionally not planned) |
-| `BROTLI` | 4 | 2.4.0 | ❌ | ❌ | ✅ *(feature off)* | [#16](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/16) — Available in `parquet 60.1.0` via `brotli` feature; currently rejected with `NotSupportedException`. |
-| `LZ4` *(deprecated Hadoop frame)* | 5 | 2.4.0 | ❌ | ❌ | ✅ *(feature off)* | `Compression.Lz4Hadoop` — Deprecated in Parquet 2.9.0 in favor of `LZ4_RAW`; intentionally not planned. |
+| `BROTLI` | 4 | 2.4.0 | ✅ | ✅ | ✅ | `Compression.Brotli` (supports compression levels `0..11`, pure-Rust `brotli` backend) |
+| `LZ4` *(deprecated Hadoop frame)* | 5 | 2.4.0 | ❌ | ❌ | ✅ *(not exposed)* | `Compression.Lz4Hadoop` — Deprecated in Parquet 2.9.0 in favor of `LZ4_RAW`; intentionally not planned. |
 | `ZSTD` | 6 | 2.4.0 | ✅ | ✅ | ✅ | `Compression.Zstd` (supports compression levels `1..22`) |
-| `LZ4_RAW` | 7 | 2.9.0 | ❌ | ❌ | ✅ *(feature off)* | [#16](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/16) — `Compression.Lz4` / `Lz4Frame`; available in `parquet 60.1.0` via `lz4` feature; currently rejected. |
+| `LZ4_RAW` | 7 | 2.9.0 | ✅ | ✅ | ✅ | `Compression.Lz4` / `Compression.Lz4Frame` (pure-Rust `lz4_flex` backend; `ColumnChunkMetaData.Compression` reports `Compression.Lz4`) |
 
 ---
 

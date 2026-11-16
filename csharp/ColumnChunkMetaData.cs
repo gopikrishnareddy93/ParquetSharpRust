@@ -16,7 +16,9 @@ public sealed class ColumnChunkMetaData : IDisposable
         "UNCOMPRESSED" => Compression.Uncompressed,
         "SNAPPY" => Compression.Snappy,
         "GZIP" => Compression.Gzip,
+        "BROTLI" => Compression.Brotli,
         "ZSTD" => Compression.Zstd,
+        "LZ4_RAW" => Compression.Lz4,
         _ => throw new NotSupportedException("The column uses a compression codec not represented by this facade.")
     };
     public ColumnCryptoMetaData? CryptoMetadata =>

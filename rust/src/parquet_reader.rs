@@ -279,7 +279,7 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
                 &mut output,
             );
             output.push_str(",\"compression\":");
-            string(&format!("{:?}", chunk.compression()), &mut output);
+            string(&format!("{:?}", chunk.compression_codec()), &mut output);
             output.push_str(",\"fileOffset\":");
             output.push_str(&chunk.file_offset().to_string());
             output.push_str(",\"numValues\":");

@@ -884,7 +884,7 @@ fn malformed_batches_fault_the_writer() {
 
 #[test]
 fn repeated_batches_multiple_groups_and_nullable_values_round_trip() {
-    for compression in [0, 1, 2, 4] {
+    for compression in [0, 1, 2, 3, 4, 5, 6] {
         let output = tempfile::NamedTempFile::new().unwrap();
         let sink = Mutex::new(Sink {
             file: output.reopen().unwrap(),
