@@ -123,7 +123,8 @@ public sealed class WriterPropertiesBuilder : IDisposable
     {
         ParquetSharpRust.Encoding.Plain or ParquetSharpRust.Encoding.Rle
             or ParquetSharpRust.Encoding.DeltaBinaryPacked or ParquetSharpRust.Encoding.DeltaLengthByteArray
-            or ParquetSharpRust.Encoding.DeltaByteArray or ParquetSharpRust.Encoding.ByteStreamSplit => encoding,
+            or ParquetSharpRust.Encoding.DeltaByteArray or ParquetSharpRust.Encoding.ByteStreamSplit
+            or ParquetSharpRust.Encoding.Alp => encoding,
         ParquetSharpRust.Encoding.PlainDictionary or ParquetSharpRust.Encoding.RleDictionary =>
             throw new ArgumentException("Dictionary encodings are selected by dictionary settings, not fallback encoding.", nameof(encoding)),
         ParquetSharpRust.Encoding.BitPacked =>
