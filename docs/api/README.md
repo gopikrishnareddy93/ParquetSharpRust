@@ -1,6 +1,6 @@
 # API Reference
 
-[Major differences from ParquetSharp](../../README.md#major-differences-from-parquetsharp)
+[Major differences from ParquetSharp](../../README.md#major-differences-from-parquetsharp) · [Apache Parquet specification compatibility matrix](../parquet-spec-compatibility.md)
 
 ## Namespaces
 

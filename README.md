@@ -173,7 +173,7 @@ Timestamp: 2025-01-25 10:16:25 AM, ObjectId: 2, Value: 4.56
 
 ## Documentation
 
-See the [API reference](docs/api) and [major differences from ParquetSharp](#major-differences-from-parquetsharp). Type-specific pages cover [Arrow](docs/api/Arrow/README.md), [encryption](docs/api/Encryption), [I/O](docs/api/IO), [row-oriented APIs](docs/api/RowOriented), and [schemas](docs/api/Schema).
+See the [API reference](docs/api), [Apache Parquet specification compatibility matrix](docs/parquet-spec-compatibility.md), and [major differences from ParquetSharp](#major-differences-from-parquetsharp). Type-specific pages cover [Arrow](docs/api/Arrow/README.md), [encryption](docs/api/Encryption), [I/O](docs/api/IO), [row-oriented APIs](docs/api/RowOriented), and [schemas](docs/api/Schema).
 
 API tables compare against ParquetSharp **25.0.1**. ✓ marks APIs implemented end-to-end. ✗ marks absent or unimplemented APIs, including signature-only placeholders that throw `NotImplementedException` or `NotSupportedException` and managed-only no-ops. See [Major Differences from ParquetSharp](#major-differences-from-parquetsharp) for behavioral details.
 
