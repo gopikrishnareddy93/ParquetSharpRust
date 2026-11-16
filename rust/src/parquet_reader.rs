@@ -548,10 +548,9 @@ fn read_thrift_zigzag_i64(bytes: &[u8], pos: &mut usize) -> Result<i64> {
     let mut shift = 0u32;
     loop {
         if *pos >= bytes.len() {
-            return Err(Error::Parquet(
-                parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                    .into(),
-            ));
+            return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                "truncated Thrift page header".into(),
+            )));
         }
         let b = bytes[*pos];
         *pos += 1;
@@ -561,12 +560,9 @@ fn read_thrift_zigzag_i64(bytes: &[u8], pos: &mut usize) -> Result<i64> {
         }
         shift += 7;
         if shift > 63 {
-            return Err(Error::Parquet(
-                parquet::errors::ParquetError::General(
-                    "Thrift varint overflow in page header".into(),
-                )
-                .into(),
-            ));
+            return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                "Thrift varint overflow in page header".into(),
+            )));
         }
     }
     Ok(((val >> 1) as i64) ^ -((val & 1) as i64))
@@ -577,10 +573,9 @@ fn read_thrift_vlq_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
     let mut shift = 0u32;
     loop {
         if *pos >= bytes.len() {
-            return Err(Error::Parquet(
-                parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                    .into(),
-            ));
+            return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                "truncated Thrift page header".into(),
+            )));
         }
         let b = bytes[*pos];
         *pos += 1;
@@ -590,12 +585,9 @@ fn read_thrift_vlq_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
         }
         shift += 7;
         if shift > 63 {
-            return Err(Error::Parquet(
-                parquet::errors::ParquetError::General(
-                    "Thrift varint overflow in page header".into(),
-                )
-                .into(),
-            ));
+            return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                "Thrift varint overflow in page header".into(),
+            )));
         }
     }
     Ok(val)
@@ -603,22 +595,18 @@ fn read_thrift_vlq_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
 
 fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize) -> Result<()> {
     if depth > 64 {
-        return Err(Error::Parquet(
-            parquet::errors::ParquetError::General(
-                "Thrift struct nesting depth exceeded in page header".into(),
-            )
-            .into(),
-        ));
+        return Err(Error::Parquet(parquet::errors::ParquetError::General(
+            "Thrift struct nesting depth exceeded in page header".into(),
+        )));
     }
     match field_type {
         1 | 2 => Ok(()), // BooleanTrue / BooleanFalse
         3 => {
             // Byte
             if *pos >= bytes.len() {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "truncated Thrift page header".into(),
+                )));
             }
             *pos += 1;
             Ok(())
@@ -631,10 +619,9 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
         7 => {
             // Double
             if bytes.len().saturating_sub(*pos) < 8 {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "truncated Thrift page header".into(),
+                )));
             }
             *pos += 8;
             Ok(())
@@ -642,18 +629,14 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
         8 => {
             // Binary
             let len = usize::try_from(read_thrift_vlq_u64(bytes, pos)?).map_err(|_| {
-                Error::Parquet(
-                    parquet::errors::ParquetError::General(
-                        "Thrift binary length overflow in page header".into(),
-                    )
-                    .into(),
-                )
+                Error::Parquet(parquet::errors::ParquetError::General(
+                    "Thrift binary length overflow in page header".into(),
+                ))
             })?;
             if bytes.len().saturating_sub(*pos) < len {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "truncated Thrift page header".into(),
+                )));
             }
             *pos += len;
             Ok(())
@@ -661,22 +644,18 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
         9 | 10 => {
             // List / Set
             if *pos >= bytes.len() {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "truncated Thrift page header".into(),
+                )));
             }
             let header = bytes[*pos];
             *pos += 1;
             let elem_type = header & 0x0F;
             let count = if (header >> 4) == 0x0F {
                 usize::try_from(read_thrift_vlq_u64(bytes, pos)?).map_err(|_| {
-                    Error::Parquet(
-                        parquet::errors::ParquetError::General(
-                            "Thrift list size overflow in page header".into(),
-                        )
-                        .into(),
-                    )
+                    Error::Parquet(parquet::errors::ParquetError::General(
+                        "Thrift list size overflow in page header".into(),
+                    ))
                 })?
             } else {
                 (header >> 4) as usize
@@ -689,21 +668,17 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
         11 => {
             // Map
             let count = usize::try_from(read_thrift_vlq_u64(bytes, pos)?).map_err(|_| {
-                Error::Parquet(
-                    parquet::errors::ParquetError::General(
-                        "Thrift map size overflow in page header".into(),
-                    )
-                    .into(),
-                )
+                Error::Parquet(parquet::errors::ParquetError::General(
+                    "Thrift map size overflow in page header".into(),
+                ))
             })?;
             if count == 0 {
                 return Ok(());
             }
             if *pos >= bytes.len() {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "truncated Thrift page header".into(),
+                )));
             }
             let types = bytes[*pos];
             *pos += 1;
@@ -719,12 +694,9 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
             // Struct
             loop {
                 if *pos >= bytes.len() {
-                    return Err(Error::Parquet(
-                        parquet::errors::ParquetError::General(
-                            "truncated Thrift page header".into(),
-                        )
-                        .into(),
-                    ));
+                    return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                        "truncated Thrift page header".into(),
+                    )));
                 }
                 let b = bytes[*pos];
                 *pos += 1;
@@ -742,20 +714,16 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
         13 => {
             // UUID
             if bytes.len().saturating_sub(*pos) < 16 {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "truncated Thrift page header".into(),
+                )));
             }
             *pos += 16;
             Ok(())
         }
-        _ => Err(Error::Parquet(
-            parquet::errors::ParquetError::General(format!(
-                "invalid Thrift field type {field_type} in page header"
-            ))
-            .into(),
-        )),
+        _ => Err(Error::Parquet(parquet::errors::ParquetError::General(
+            format!("invalid Thrift field type {field_type} in page header"),
+        ))),
     }
 }
 
@@ -778,25 +746,24 @@ pub(crate) fn verify_column_chunk_page_crcs(
     }
     let (start, len) = col.byte_range();
     let start = usize::try_from(start).map_err(|_| {
-        Error::Parquet(
-            parquet::errors::ParquetError::General("column chunk offset overflow".into()).into(),
-        )
+        Error::Parquet(parquet::errors::ParquetError::General(
+            "column chunk offset overflow".into(),
+        ))
     })?;
     let len = usize::try_from(len).map_err(|_| {
-        Error::Parquet(
-            parquet::errors::ParquetError::General("column chunk length overflow".into()).into(),
-        )
+        Error::Parquet(parquet::errors::ParquetError::General(
+            "column chunk length overflow".into(),
+        ))
     })?;
     let end = start.checked_add(len).ok_or_else(|| {
-        Error::Parquet(
-            parquet::errors::ParquetError::General("column chunk range overflow".into()).into(),
-        )
+        Error::Parquet(parquet::errors::ParquetError::General(
+            "column chunk range overflow".into(),
+        ))
     })?;
     if end > data.len() {
-        return Err(Error::Parquet(
-            parquet::errors::ParquetError::EOF("column chunk extends past end of file".into())
-                .into(),
-        ));
+        return Err(Error::Parquet(parquet::errors::ParquetError::EOF(
+            "column chunk extends past end of file".into(),
+        )));
     }
 
     let chunk_bytes = &data[start..end];
@@ -807,10 +774,9 @@ pub(crate) fn verify_column_chunk_page_crcs(
         let mut crc: Option<i32> = None;
         loop {
             if pos >= chunk_bytes.len() {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("truncated Thrift page header".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "truncated Thrift page header".into(),
+                )));
             }
             let b = chunk_bytes[pos];
             pos += 1;
@@ -821,45 +787,33 @@ pub(crate) fn verify_column_chunk_page_crcs(
             let delta = (b >> 4) as i16;
             let field_id = if delta == 0 {
                 i16::try_from(read_thrift_zigzag_i64(chunk_bytes, &mut pos)?).map_err(|_| {
-                    Error::Parquet(
-                        parquet::errors::ParquetError::General(
-                            "Thrift field id overflow in page header".into(),
-                        )
-                        .into(),
-                    )
+                    Error::Parquet(parquet::errors::ParquetError::General(
+                        "Thrift field id overflow in page header".into(),
+                    ))
                 })?
             } else {
                 last_field_id.checked_add(delta).ok_or_else(|| {
-                    Error::Parquet(
-                        parquet::errors::ParquetError::General(
-                            "Thrift field delta overflow in page header".into(),
-                        )
-                        .into(),
-                    )
+                    Error::Parquet(parquet::errors::ParquetError::General(
+                        "Thrift field delta overflow in page header".into(),
+                    ))
                 })?
             };
             match (field_id, field_type) {
                 (3, 5) => {
                     let val = i32::try_from(read_thrift_zigzag_i64(chunk_bytes, &mut pos)?)
                         .map_err(|_| {
-                            Error::Parquet(
-                                parquet::errors::ParquetError::General(
-                                    "compressed_page_size overflow in page header".into(),
-                                )
-                                .into(),
-                            )
+                            Error::Parquet(parquet::errors::ParquetError::General(
+                                "compressed_page_size overflow in page header".into(),
+                            ))
                         })?;
                     compressed_page_size = Some(val);
                 }
                 (4, 5) => {
                     let val = i32::try_from(read_thrift_zigzag_i64(chunk_bytes, &mut pos)?)
                         .map_err(|_| {
-                            Error::Parquet(
-                                parquet::errors::ParquetError::General(
-                                    "crc overflow in page header".into(),
-                                )
-                                .into(),
-                            )
+                            Error::Parquet(parquet::errors::ParquetError::General(
+                                "crc overflow in page header".into(),
+                            ))
                         })?;
                     crc = Some(val);
                 }
@@ -871,17 +825,14 @@ pub(crate) fn verify_column_chunk_page_crcs(
         }
 
         let page_size = compressed_page_size.ok_or_else(|| {
-            Error::Parquet(
-                parquet::errors::ParquetError::General(
-                    "Required field compressed_page_size is missing".into(),
-                )
-                .into(),
-            )
+            Error::Parquet(parquet::errors::ParquetError::General(
+                "Required field compressed_page_size is missing".into(),
+            ))
         })?;
         if page_size < 0 || chunk_bytes.len().saturating_sub(pos) < page_size as usize {
-            return Err(Error::Parquet(
-                parquet::errors::ParquetError::EOF("Invalid page header".into()).into(),
-            ));
+            return Err(Error::Parquet(parquet::errors::ParquetError::EOF(
+                "Invalid page header".into(),
+            )));
         }
         let page_data = &chunk_bytes[pos..pos + page_size as usize];
         pos += page_size as usize;
@@ -889,10 +840,9 @@ pub(crate) fn verify_column_chunk_page_crcs(
         if let Some(expected_crc) = crc {
             let actual_crc = crate::column_writer::crc32_ieee(page_data);
             if actual_crc != expected_crc as u32 {
-                return Err(Error::Parquet(
-                    parquet::errors::ParquetError::General("Page CRC checksum mismatch".into())
-                        .into(),
-                ));
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "Page CRC checksum mismatch".into(),
+                )));
             }
         }
     }
