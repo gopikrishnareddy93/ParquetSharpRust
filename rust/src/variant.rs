@@ -164,11 +164,22 @@ fn find_variant_group_in_node(
     Ok(None)
 }
 
+#[cfg(test)]
 pub(crate) fn read_variant(
     data: &[u8],
     row_group_index: usize,
     first_column_index: usize,
     decryption: Option<Arc<FileDecryptionProperties>>,
+) -> Result<Vec<u8>> {
+    read_variant_with_options(data, row_group_index, first_column_index, decryption, false)
+}
+
+pub(crate) fn read_variant_with_options(
+    data: &[u8],
+    row_group_index: usize,
+    first_column_index: usize,
+    decryption: Option<Arc<FileDecryptionProperties>>,
+    verify_checksums: bool,
 ) -> Result<Vec<u8>> {
     crate::parquet_reader::validate_input(data)?;
     let bytes = Bytes::copy_from_slice(data);
@@ -186,6 +197,18 @@ pub(crate) fn read_variant(
 
     let root_schema = builder.parquet_schema().root_schema_ptr();
     let location = find_variant_group(&root_schema, first_column_index)?;
+    if verify_checksums {
+        for col_idx in
+            location.first_column_index..location.first_column_index + location.column_count
+        {
+            crate::parquet_reader::verify_column_chunk_page_crcs(
+                data,
+                builder.metadata(),
+                row_group_index,
+                col_idx,
+            )?;
+        }
+    }
     let row_count = builder.metadata().row_group(row_group_index).num_rows() as usize;
     let total_rows_u32 = u32::try_from(row_count)
         .map_err(|_| Error::Argument("row group row count exceeds u32".into()))?;

@@ -21,7 +21,10 @@ public sealed unsafe class ParquetFileReader : IDisposable
         if (randomAccessFile == null) throw new ArgumentNullException(nameof(randomAccessFile));
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
         readerProperties.ValidateForMetadataRead();
-        Initialize(ReadRandomAccessFile(randomAccessFile, readerProperties), readerProperties.FileDecryptionProperties);
+        Initialize(
+            ReadRandomAccessFile(randomAccessFile, readerProperties),
+            readerProperties.FileDecryptionProperties,
+            readerProperties.PageChecksumVerification);
     }
 
     public ParquetFileReader(string path)
@@ -36,7 +39,10 @@ public sealed unsafe class ParquetFileReader : IDisposable
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
         readerProperties.ValidateForMetadataRead();
         using var stream = File.OpenRead(path);
-        Initialize(ReadStream(stream, readerProperties), readerProperties.FileDecryptionProperties);
+        Initialize(
+            ReadStream(stream, readerProperties),
+            readerProperties.FileDecryptionProperties,
+            readerProperties.PageChecksumVerification);
     }
 
     public ParquetFileReader(Stream stream, bool leaveOpen = false)
@@ -50,7 +56,10 @@ public sealed unsafe class ParquetFileReader : IDisposable
         readerProperties.ValidateForMetadataRead();
         try
         {
-            Initialize(ReadStream(stream, readerProperties), readerProperties.FileDecryptionProperties);
+            Initialize(
+                ReadStream(stream, readerProperties),
+                readerProperties.FileDecryptionProperties,
+                readerProperties.PageChecksumVerification);
         }
         finally
         {
@@ -99,11 +108,15 @@ public sealed unsafe class ParquetFileReader : IDisposable
         _inputData = null;
     }
 
-    private void Initialize(byte[] data, FileDecryptionProperties? decryptionProperties = null)
+    private void Initialize(
+        byte[] data,
+        FileDecryptionProperties? decryptionProperties = null,
+        bool pageChecksumVerification = false)
     {
         NativeAbi.Verify();
         _inputData = data;
         _decryptionProperties = decryptionProperties?.DeepClone();
+        _pageChecksumVerification = pageChecksumVerification;
         try
         {
             var json = InvokeNativeReader(
@@ -134,15 +147,16 @@ public sealed unsafe class ParquetFileReader : IDisposable
     {
         ThrowIfDisposed();
         var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        var verifyChecksums = _pageChecksumVerification ? (byte)1 : (byte)0;
         var json = InvokeNativeReader(
             data,
             "Read Parquet column",
             "column",
             (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
                 byte** result, nuint* resultLength, sbyte** error) =>
-                Methods.psr_reader_column_json_with_decryption(
+                Methods.psr_reader_column_json_with_options(
                     dataPointer, dataLength, (uint)rowGroupIndex, (uint)columnIndex,
-                    optionsPointer, result, resultLength, error));
+                    optionsPointer, verifyChecksums, result, resultLength, error));
         return JsonDocument.Parse(json);
     }
 
@@ -150,15 +164,16 @@ public sealed unsafe class ParquetFileReader : IDisposable
     {
         ThrowIfDisposed();
         var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        var verifyChecksums = _pageChecksumVerification ? (byte)1 : (byte)0;
         var bytes = InvokeNativeReader(
             data,
             "Read Parquet Variant",
             "Variant",
             (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
                 byte** result, nuint* resultLength, sbyte** error) =>
-                Methods.psr_reader_variant_with_decryption(
+                Methods.psr_reader_variant_with_options(
                     dataPointer, dataLength, (uint)rowGroupIndex, (uint)firstColumnIndex,
-                    optionsPointer, result, resultLength, error));
+                    optionsPointer, verifyChecksums, result, resultLength, error));
         return VariantValue.UnpackBatch(bytes);
     }
 
@@ -256,6 +271,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
     private LogicalTypeFactory _logicalTypeFactory = LogicalTypeFactory.Default;
     private LogicalReadConverterFactory _logicalReadConverterFactory = LogicalReadConverterFactory.Default;
     private FileDecryptionProperties? _decryptionProperties;
+    private bool _pageChecksumVerification;
     private long _metadataSize;
     private bool _disposed;
 }

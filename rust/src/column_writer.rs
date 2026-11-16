@@ -14,6 +14,80 @@ use parquet::schema::types::ColumnDescPtr;
 
 const MEMORY_STAGING_SPILL_BYTES: usize = 64 * 1024 * 1024;
 
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+pub(crate) fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        let idx = ((crc ^ b as u32) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+    }
+    !crc
+}
+
+fn inject_page_header_crc(header: &[u8], crc: i32) -> Result<Vec<u8>> {
+    let mut pos = 0usize;
+    for expected_field in 1..=3 {
+        if pos >= header.len() || header[pos] != 0x15 {
+            return Err(ParquetError::General(format!(
+                "unexpected Thrift PageHeader field {expected_field} marker"
+            )));
+        }
+        pos += 1;
+        while pos < header.len() && (header[pos] & 0x80) != 0 {
+            pos += 1;
+        }
+        if pos >= header.len() {
+            return Err(ParquetError::General(
+                "truncated Thrift PageHeader varint".into(),
+            ));
+        }
+        pos += 1;
+    }
+    if pos >= header.len() {
+        return Err(ParquetError::General("truncated Thrift PageHeader".into()));
+    }
+    let next_byte = header[pos];
+    if (next_byte & 0x0F) != 0x0C || (next_byte >> 4) < 2 {
+        return Err(ParquetError::General(
+            "unexpected Thrift PageHeader sub-header field marker".into(),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(header.len() + 6);
+    out.extend_from_slice(&header[..pos]);
+    out.push(0x15); // field 4 (delta = 4 - 3 = 1), type I32 (5)
+    let val = crc as i64;
+    let s = (val < 0) as i64;
+    let mut zigzag = (((val ^ -s) << 1) + s) as u64;
+    while zigzag > 0x7F {
+        out.push((zigzag as u8) | 0x80);
+        zigzag >>= 7;
+    }
+    out.push(zigzag as u8);
+    out.push(next_byte - 0x10);
+    out.extend_from_slice(&header[pos + 1..]);
+    Ok(out)
+}
+
 struct Storage {
     file: Option<TrackedWrite<StagingStorage>>,
 }
@@ -89,11 +163,14 @@ impl Write for StagingStorage {
     }
 }
 
-struct StagedPageWriter(Arc<Mutex<Storage>>);
+struct StagedPageWriter {
+    storage: Arc<Mutex<Storage>>,
+    write_page_checksum: bool,
+}
 
 impl StagedPageWriter {
     fn lock_storage(&self) -> Result<std::sync::MutexGuard<'_, Storage>> {
-        self.0
+        self.storage
             .lock()
             .map_err(|_| ParquetError::General("page storage lock poisoned".into()))
     }
@@ -106,8 +183,33 @@ impl PageWriter for StagedPageWriter {
             .file
             .as_mut()
             .ok_or_else(|| ParquetError::General("page storage missing".into()))?;
-        let mut page_writer = SerializedPageWriter::new(file);
-        page_writer.write_page(page)
+        if !self.write_page_checksum {
+            let mut page_writer = SerializedPageWriter::new(file);
+            return page_writer.write_page(page);
+        }
+
+        let start_pos = file.bytes_written() as u64;
+        let data_len = page.data().len();
+        let crc = crc32_ieee(page.data()) as i32;
+        let mut scratch = TrackedWrite::new(Vec::with_capacity(data_len + 128));
+        let mut spec = SerializedPageWriter::new(&mut scratch).write_page(page)?;
+        let serialized = scratch.into_inner()?;
+        if serialized.len() < data_len {
+            return Err(ParquetError::General(
+                "serialized page is shorter than page payload".into(),
+            ));
+        }
+        let orig_header_len = serialized.len() - data_len;
+        let new_header = inject_page_header_crc(&serialized[..orig_header_len], crc)?;
+        let extra_header_bytes = new_header.len() - orig_header_len;
+        file.write_all(&new_header)?;
+        file.write_all(&serialized[orig_header_len..])?;
+
+        spec.offset = start_pos;
+        spec.uncompressed_size += extra_header_bytes;
+        spec.compressed_size += extra_header_bytes;
+        spec.bytes_written = (new_header.len() + data_len) as u64;
+        Ok(spec)
     }
 
     fn close(&mut self) -> Result<()> {
@@ -143,6 +245,7 @@ impl ColumnWriter {
         descriptor: ColumnDescPtr,
         properties: WriterPropertiesPtr,
         in_memory: bool,
+        write_page_checksum: bool,
     ) -> Result<Self> {
         let staging = StagingStorage::Memory {
             buffer: Vec::new(),
@@ -156,7 +259,10 @@ impl ColumnWriter {
         let writer = get_column_writer(
             descriptor,
             properties,
-            Box::new(StagedPageWriter(Arc::clone(&storage))),
+            Box::new(StagedPageWriter {
+                storage: Arc::clone(&storage),
+                write_page_checksum,
+            }),
         );
         Ok(Self {
             writer,

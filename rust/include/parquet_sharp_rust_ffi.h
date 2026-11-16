@@ -40,6 +40,7 @@ typedef struct PsrOptions {
    */
   uint8_t dictionary;
   uint8_t statistics;
+  uint8_t page_checksum;
   uint64_t page_size;
   uint64_t dictionary_size;
   uint64_t batch_size;
@@ -307,6 +308,16 @@ int32_t psr_reader_column_json_with_decryption(const uint8_t *data,
                                                size_t *result_length,
                                                char **error);
 
+int32_t psr_reader_column_json_with_options(const uint8_t *data,
+                                            size_t data_length,
+                                            uint32_t row_group_index,
+                                            uint32_t column_index,
+                                            const struct PsrDecryptionOptions *decryption_options,
+                                            uint8_t verify_checksums,
+                                            uint8_t **result,
+                                            size_t *result_length,
+                                            char **error);
+
 int32_t psr_writer_write_variant(void *handle,
                                  uint64_t generation,
                                  const uint8_t *bytes,
@@ -330,6 +341,16 @@ int32_t psr_reader_variant_with_decryption(const uint8_t *data,
                                            uint8_t **result,
                                            size_t *result_length,
                                            char **error);
+
+int32_t psr_reader_variant_with_options(const uint8_t *data,
+                                        size_t data_length,
+                                        uint32_t row_group_index,
+                                        uint32_t first_column_index,
+                                        const struct PsrDecryptionOptions *decryption_options,
+                                        uint8_t verify_checksums,
+                                        uint8_t **result,
+                                        size_t *result_length,
+                                        char **error);
 
 int32_t psr_variant_from_json(const uint8_t *json,
                               size_t json_length,

@@ -13,10 +13,10 @@ Framework base: `object` (framework-inherited members excluded).
 | `ReaderProperties` | Type declaration (class) | ✓ | ✓ |
 | `ReaderProperties` | `ReaderProperties()` | ✗ | ✓ |
 | `ReaderProperties` | `void DisableBufferedStream()` | ✓ | ✗ |
-| `ReaderProperties` | `void DisablePageChecksumVerification()` | ✓ | ✗ |
+| `ReaderProperties` | `void DisablePageChecksumVerification()` | ✓ | ✓ |
 | `ReaderProperties` | `void Dispose()` | ✓ | ✓ |
 | `ReaderProperties` | `void EnableBufferedStream()` | ✓ | ✗ |
-| `ReaderProperties` | `void EnablePageChecksumVerification()` | ✓ | ✗ |
+| `ReaderProperties` | `void EnablePageChecksumVerification()` | ✓ | ✓ |
 | `ReaderProperties` | `static ParquetSharp.ReaderProperties GetDefaultReaderProperties()` | ✓ | ✓ |
 | `ReaderProperties` | `void SetFooterReadSize(long size)` | ✓ | ✗ |
 | `ReaderProperties` | `void SetThriftContainerSizeLimit(int size)` | ✓ | ✗ |
@@ -27,10 +27,10 @@ Framework base: `object` (framework-inherited members excluded).
 | `ReaderProperties` | `property long FooterReadSize { get; }` | ✓ | ✓ |
 | `ReaderProperties` | `property bool IsBufferedStreamEnabled { get; }` | ✓ | ✗ |
 | `ReaderProperties` | `property ParquetSharp.MemoryPool MemoryPool { get; }` | ✓ | ✓ |
-| `ReaderProperties` | `property bool PageChecksumVerification { get; }` | ✓ | ✗ |
+| `ReaderProperties` | `property bool PageChecksumVerification { get; }` | ✓ | ✓ |
 | `ReaderProperties` | `property int ThriftContainerSizeLimit { get; }` | ✓ | ✓ |
 | `ReaderProperties` | `property int ThriftStringSizeLimit { get; }` | ✓ | ✓ |
 
-`BufferSize`, `MemoryPool`, and `FileDecryptionProperties` are used by `ParquetFileReader` when buffering streams or `RandomAccessFile` inputs and decrypting metadata, columns, and Variants.
+`BufferSize`, `MemoryPool`, `FileDecryptionProperties`, and `PageChecksumVerification` (`EnablePageChecksumVerification` / `DisablePageChecksumVerification`) are used by `ParquetFileReader` (and `Arrow.FileReader` / `ParquetRowReader`) when buffering streams or `RandomAccessFile` inputs, decrypting metadata, columns, and Variants, and verifying page CRC32 checksums on read.
 
-`FooterReadSize` (65,536), `ThriftContainerSizeLimit` (1,000,000), and `ThriftStringSizeLimit` (100,000,000) report their default values, but setting custom values via `SetFooterReadSize`, `SetThriftContainerSizeLimit`, or `SetThriftStringSizeLimit` causes `ParquetFileReader` construction to throw `NotSupportedException`. `EnableBufferedStream`/`DisableBufferedStream` and `EnablePageChecksumVerification`/`DisablePageChecksumVerification` only toggle managed properties and do not affect the native Rust reader.
+`FooterReadSize` (65,536), `ThriftContainerSizeLimit` (1,000,000), and `ThriftStringSizeLimit` (100,000,000) report their default values, but setting custom values via `SetFooterReadSize`, `SetThriftContainerSizeLimit`, or `SetThriftStringSizeLimit` causes `ParquetFileReader` construction to throw `NotSupportedException`. `EnableBufferedStream`/`DisableBufferedStream` only toggle the managed `IsBufferedStreamEnabled` property and do not affect the native Rust reader.

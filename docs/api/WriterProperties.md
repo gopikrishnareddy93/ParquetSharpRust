@@ -39,6 +39,6 @@ Framework base: `object` (framework-inherited members excluded).
 
 `Encoding(path)` returns `Unknown` when no explicit global or per-column fallback has been selected. The native writer still uses `Plain` as its fallback in that case.
 
-`StoreDecimalAsInteger` reports the immutable, opt-in decimal layout policy; precision above 18 remains fixed-length binary. `WritePageIndex` reports the global default, while `WritePageIndexForPath(path)` resolves column overrides. `PageChecksumEnabled` is always false: the pinned backend does not write checksums, and checksum-enabling APIs remain unsupported.
+`StoreDecimalAsInteger` reports the immutable, opt-in decimal layout policy; precision above 18 remains fixed-length binary. `WritePageIndex` reports the global default, while `WritePageIndexForPath(path)` resolves column overrides. `PageChecksumEnabled` reports whether page CRC32 checksum emission (`PageHeader.crc`) is enabled.
 
 Parquet Rust 60 does not expose equivalent writer semantics; min/max truncation is not a maximum-statistics-size exclusion policy.

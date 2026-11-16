@@ -74,6 +74,7 @@ fn version_six_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(size_of::<PsrType>(), 36);
     assert_eq!(std::mem::offset_of!(PsrType, unit), 28);
     assert_eq!(size_of::<PsrOptions>(), 56);
+    assert_eq!(std::mem::offset_of!(PsrOptions, page_checksum), 10);
     assert_eq!(std::mem::offset_of!(PsrOptions, page_size), 16);
     assert_eq!(crate::psr_abi_version(), 6);
     assert_eq!(size_of::<PsrColumn>(), 80);
@@ -1076,6 +1077,75 @@ fn successful_close_removes_staged_column_files() {
     assert!(first.exists() && second.exists());
     writer.apply(ParquetFileWriter::close).unwrap();
     assert!(!first.exists() && !second.exists());
+}
+
+#[test]
+fn page_crc32_checksum_writing_and_verification_detects_corrupted_payloads() {
+    use crate::writer_properties::PsrOptions;
+    use bytes::Bytes;
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![ColumnDefinition {
+            name: "id".into(),
+            nullable: false,
+            field_id: -1,
+            data_type: crate::schema::PsrType {
+                physical: 1,
+                length: -1,
+                ..Default::default()
+            },
+        }],
+        PsrOptions {
+            compression: 0,
+            dictionary: 0,
+            page_checksum: 1,
+            ..Default::default()
+        },
+        "crc-test".into(),
+        vec![],
+        Default::default(),
+    )
+    .unwrap();
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, 0, &[10, 20, 30, 40], &[]))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let mut bytes = std::fs::read(output.path()).unwrap();
+    let valid: serde_json::Value = serde_json::from_slice(
+        &crate::parquet_reader::column_json_with_options(&bytes, 0, 0, None, true).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(valid["values"], serde_json::json!([10, 20, 30, 40]));
+
+    let reader = SerializedFileReader::new(Bytes::copy_from_slice(&bytes)).unwrap();
+    let chunk = reader.metadata().row_group(0).column(0);
+    let data_page_offset = chunk.data_page_offset() as usize;
+    let compressed_size = chunk.compressed_size() as usize;
+    // Flip a bit in the last 4 bytes of the page payload (the 4th i32 value).
+    bytes[data_page_offset + compressed_size - 1] ^= 0x01;
+
+    assert!(crate::parquet_reader::column_json_with_options(&bytes, 0, 0, None, false).is_ok());
+    let err =
+        crate::parquet_reader::column_json_with_options(&bytes, 0, 0, None, true).unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("crc"),
+        "expected CRC mismatch error, got: {err}"
+    );
 }
 
 #[test]
