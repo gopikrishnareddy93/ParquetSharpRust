@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "parquet_sharp_rust_ffi"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "arrow-array",
  "arrow-cast",
