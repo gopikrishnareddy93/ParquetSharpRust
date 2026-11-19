@@ -1,3 +1,10 @@
+# 0.6.1
+
+## Highlights
+
+- Overhauled `README.NuGet.md` and `README.md` with updated Apache Parquet specification coverage, 4-surface API overview, and latest GitHub Actions CI benchmark and memory telemetry results (`win-x64` and `linux-x64`).
+- Updated `docs/benchmarks.md` with full `.NET 11.0` CI benchmark tables (`Allocated` and `NativePeak`) across all six write workloads.
+
 # 0.6.0
 
 ## Highlights
