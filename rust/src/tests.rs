@@ -64,7 +64,7 @@ fn create(sink: &Mutex<Sink>, compression: u32) -> ParquetFileWriter {
 }
 
 #[test]
-fn version_six_struct_layout_is_stable_on_64_bit_targets() {
+fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
     use crate::{
         ffi::{PsrColumn, PsrColumnEncoding, PsrColumnOptions, PsrSortingColumn},
         schema::PsrType,
@@ -73,10 +73,13 @@ fn version_six_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(size_of::<usize>(), 8);
     assert_eq!(size_of::<PsrType>(), 36);
     assert_eq!(std::mem::offset_of!(PsrType, unit), 28);
-    assert_eq!(size_of::<PsrOptions>(), 56);
+    assert_eq!(size_of::<PsrOptions>(), 64);
     assert_eq!(std::mem::offset_of!(PsrOptions, page_checksum), 10);
+    assert_eq!(std::mem::offset_of!(PsrOptions, size_statistics_level), 11);
     assert_eq!(std::mem::offset_of!(PsrOptions, page_size), 16);
-    assert_eq!(crate::psr_abi_version(), 6);
+    assert_eq!(std::mem::offset_of!(PsrOptions, max_statistics_size), 48);
+    assert_eq!(std::mem::offset_of!(PsrOptions, writer_version), 56);
+    assert_eq!(crate::psr_abi_version(), 7);
     assert_eq!(size_of::<PsrColumn>(), 80);
     assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json), 64);
@@ -1627,3 +1630,234 @@ fn close_followed_by_close_with_metadata_returns_cached_snapshot() {
         );
     }
 }
+
+#[test]
+fn size_statistics_level_controls_chunk_and_page_index_size_statistics() {
+    use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
+    use bytes::Bytes;
+    use parquet::file::page_index::column_index::ColumnIndexMetaData;
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use parquet::file::serialized_reader::ReadOptionsBuilder;
+
+    let encode_strings = |values: &[&[u8]]| {
+        let mut encoded = Vec::new();
+        for value in values {
+            encoded.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            encoded.extend_from_slice(value);
+        }
+        encoded
+    };
+
+    for level in [0u8, 1u8, 2u8] {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let sink = Mutex::new(Sink {
+            file: output.reopen().unwrap(),
+            fail: false,
+            calls: 0,
+        });
+        let mut writer = ParquetFileWriter::with_advanced_options(
+            CallbackSink {
+                context: &sink as *const _ as usize,
+                callback: write,
+                enabled: true,
+            },
+            vec![ColumnDefinition {
+                name: "text".into(),
+                nullable: true,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 5,
+                    logical: 2,
+                    length: -1,
+                    ..Default::default()
+                },
+            }],
+            PsrOptions {
+                size_statistics_level: level,
+                ..Default::default()
+            },
+            "size-stats-test".into(),
+            vec![],
+            WriterAdvancedOptions {
+                write_page_index: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+        writer.apply(|w| w.next_column(generation)).unwrap();
+        let encoded = encode_strings(&[b"alpha", b"beta"]);
+        writer
+            .apply(|w| w.write_encoded(generation, 0, &encoded, 2, &[1, 0, 1]))
+            .unwrap();
+        writer.apply(ParquetFileWriter::close).unwrap();
+
+        let bytes = std::fs::read(output.path()).unwrap();
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&crate::parquet_reader::metadata_json(&bytes, None).unwrap())
+                .unwrap();
+        let size_stats = &metadata["rowGroups"][0]["columns"][0]["sizeStatistics"];
+        if level == 0 {
+            assert_eq!(*size_stats, serde_json::Value::Null);
+        } else {
+            assert_eq!(size_stats["unencodedByteArrayDataBytes"], 9);
+            assert_eq!(size_stats["repetitionLevelHistogram"], serde_json::json!([]));
+            assert_eq!(
+                size_stats["definitionLevelHistogram"],
+                serde_json::json!([1, 2])
+            );
+        }
+
+        let reader = SerializedFileReader::new_with_options(
+            Bytes::from(bytes),
+            ReadOptionsBuilder::new().with_page_index().build(),
+        )
+        .unwrap();
+        let chunk = reader.metadata().row_group(0).column(0);
+        assert_eq!(chunk.unencoded_byte_array_data_bytes().is_some(), level != 0);
+        assert!(chunk.repetition_level_histogram().is_none());
+        assert_eq!(chunk.definition_level_histogram().is_some(), level != 0);
+
+        let page_index = reader.metadata().page_index().unwrap();
+        let offset_index = page_index.offset_index(0, 0).unwrap();
+        assert_eq!(
+            offset_index.unencoded_byte_array_data_bytes().is_some(),
+            level == 2
+        );
+
+        let column_index = page_index.column_index(0, 0).unwrap();
+        if let ColumnIndexMetaData::BYTE_ARRAY(index) = column_index {
+            assert!(index.repetition_level_histogram(0).is_none());
+            assert_eq!(index.definition_level_histogram(0).is_some(), level == 2);
+        } else {
+            panic!("expected BYTE_ARRAY column index");
+        }
+    }
+}
+
+#[test]
+fn max_statistics_size_nan_count_and_column_order_metadata() {
+    use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
+
+    let encode_strings = |values: &[&[u8]]| {
+        let mut encoded = Vec::new();
+        for value in values {
+            encoded.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            encoded.extend_from_slice(value);
+        }
+        encoded
+    };
+
+    for (max_stats_size, expect_min_max, expect_max_exact) in
+        [(4u64, true, false), (0u64, false, false)]
+    {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let sink = Mutex::new(Sink {
+            file: output.reopen().unwrap(),
+            fail: false,
+            calls: 0,
+        });
+        let mut writer = ParquetFileWriter::with_advanced_options(
+            CallbackSink {
+                context: &sink as *const _ as usize,
+                callback: write,
+                enabled: true,
+            },
+            vec![
+                ColumnDefinition {
+                    name: "text".into(),
+                    nullable: true,
+                    field_id: -1,
+                    data_type: crate::schema::PsrType {
+                        physical: 5,
+                        logical: 2,
+                        length: -1,
+                        ..Default::default()
+                    },
+                },
+                ColumnDefinition {
+                    name: "flt".into(),
+                    nullable: false,
+                    field_id: -1,
+                    data_type: crate::schema::PsrType {
+                        physical: 3,
+                        length: -1,
+                        ..Default::default()
+                    },
+                },
+                ColumnDefinition {
+                    name: "int96_col".into(),
+                    nullable: false,
+                    field_id: -1,
+                    data_type: crate::schema::PsrType {
+                        physical: 7,
+                        length: -1,
+                        ..Default::default()
+                    },
+                },
+            ],
+            PsrOptions {
+                max_statistics_size: max_stats_size,
+                ..Default::default()
+            },
+            "stats-test".into(),
+            vec![],
+            WriterAdvancedOptions::default(),
+        )
+        .unwrap();
+
+        let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+        writer.apply(|w| w.next_column(generation)).unwrap();
+        let encoded_strings = encode_strings(&[b"aaaa", b"zzzz_truncated"]);
+        writer
+            .apply(|w| w.write_encoded(generation, 0, &encoded_strings, 2, &[1, 0, 1]))
+            .unwrap();
+
+        writer.apply(|w| w.next_column(generation)).unwrap();
+        let mut flt_bytes = Vec::new();
+        for v in [1.5f32, f32::NAN, -2.0f32] {
+            flt_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        writer
+            .apply(|w| w.write_encoded(generation, 1, &flt_bytes, 3, &[]))
+            .unwrap();
+
+        writer.apply(|w| w.next_column(generation)).unwrap();
+        writer
+            .apply(|w| w.write_encoded(generation, 2, &[0u8; 36], 3, &[]))
+            .unwrap();
+
+        writer.apply(ParquetFileWriter::close).unwrap();
+
+        let bytes = std::fs::read(output.path()).unwrap();
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&crate::parquet_reader::metadata_json(&bytes, None).unwrap())
+                .unwrap();
+
+        assert_eq!(metadata["schema"][0]["columnOrder"], "TYPE_DEFINED_ORDER");
+        assert_eq!(metadata["schema"][1]["columnOrder"], "IEEE_754_TOTAL_ORDER");
+        assert_eq!(metadata["schema"][2]["columnOrder"], "UNDEFINED");
+
+        let text_stats = &metadata["rowGroups"][0]["columns"][0]["statistics"];
+        assert_eq!(text_stats["nullCount"], 1);
+        assert_eq!(text_stats["nanCount"], serde_json::Value::Null);
+        if expect_min_max {
+            assert_eq!(text_stats["isMinValueExact"], true);
+            assert_eq!(text_stats["isMaxValueExact"], expect_max_exact);
+            assert_eq!(text_stats["min"].as_array().unwrap().len(), 4);
+            assert_eq!(text_stats["max"].as_array().unwrap().len(), 4);
+        } else {
+            assert_eq!(text_stats["min"], serde_json::Value::Null);
+            assert_eq!(text_stats["max"], serde_json::Value::Null);
+            assert_eq!(text_stats["isMinValueExact"], false);
+            assert_eq!(text_stats["isMaxValueExact"], false);
+        }
+
+        let flt_stats = &metadata["rowGroups"][0]["columns"][1]["statistics"];
+        assert_eq!(flt_stats["nanCount"], 1);
+        assert_eq!(flt_stats["isMinValueExact"], true);
+        assert_eq!(flt_stats["isMaxValueExact"], true);
+    }
+}
+

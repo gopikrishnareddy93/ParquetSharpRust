@@ -163,7 +163,7 @@ public sealed class SchemaDescriptor
         }
         var descriptor = columns[node.GetProperty("columnIndex").GetInt32()];
         return descriptor.SchemaNode = new PrimitiveNode(name, repetition, descriptor.LogicalType,
-            descriptor.PhysicalType, Math.Max(descriptor.TypeLength, 0), fieldId);
+            descriptor.PhysicalType, Math.Max(descriptor.TypeLength, 0), fieldId, descriptor.ColumnOrder);
     }
 
     private static void AddColumns(GroupNode group, List<ColumnDescriptor> columns)

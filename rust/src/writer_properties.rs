@@ -87,10 +87,12 @@ pub struct PsrOptions {
     pub dictionary: u8,
     pub statistics: u8,
     pub page_checksum: u8,
+    pub size_statistics_level: u8,
     pub page_size: u64,
     pub dictionary_size: u64,
     pub batch_size: u64,
     pub row_group_length: u64,
+    pub max_statistics_size: u64,
     pub writer_version: u32,
 }
 
@@ -102,10 +104,12 @@ impl Default for PsrOptions {
             dictionary: 2,
             statistics: 1,
             page_checksum: 0,
+            size_statistics_level: 2,
             page_size: 1024 * 1024,
             dictionary_size: 1024 * 1024,
             batch_size: 1024,
             row_group_length: 1024 * 1024,
+            max_statistics_size: 4096,
             writer_version: 3,
         }
     }
@@ -193,7 +197,11 @@ impl PsrOptions {
                 ));
             }
         }
-        if self.dictionary > 2 || self.statistics > 1 || self.page_checksum > 1 {
+        if self.dictionary > 2
+            || self.statistics > 1
+            || self.page_checksum > 1
+            || self.size_statistics_level > 2
+        {
             return Err(Error::Argument("invalid writer option flag".into()));
         }
         if (write_page_index && self.statistics == 0)
@@ -236,6 +244,10 @@ impl PsrOptions {
             } else {
                 EnabledStatistics::None
             })
+            .set_statistics_truncate_length(
+                (self.max_statistics_size > 0)
+                    .then(|| usize::try_from(self.max_statistics_size).unwrap_or(usize::MAX)),
+            )
             .set_offset_index_disabled(!any_page_index)
             .set_sorting_columns((!sorting_columns.is_empty()).then_some(sorting_columns))
             .set_data_page_size_limit(self.page_size as usize)
@@ -477,6 +489,51 @@ mod tests {
             }
             .properties("test".into(), vec![])
             .is_err()
+        );
+        assert!(
+            PsrOptions {
+                size_statistics_level: 3,
+                ..Default::default()
+            }
+            .properties("test".into(), vec![])
+            .is_err()
+        );
+        for level in 0..=2 {
+            assert!(
+                PsrOptions {
+                    size_statistics_level: level,
+                    ..Default::default()
+                }
+                .properties("test".into(), vec![])
+                .is_ok()
+            );
+        }
+        assert_eq!(
+            PsrOptions::default()
+                .properties("test".into(), vec![])
+                .unwrap()
+                .statistics_truncate_length(),
+            Some(4096)
+        );
+        assert_eq!(
+            PsrOptions {
+                max_statistics_size: 128,
+                ..Default::default()
+            }
+            .properties("test".into(), vec![])
+            .unwrap()
+            .statistics_truncate_length(),
+            Some(128)
+        );
+        assert_eq!(
+            PsrOptions {
+                max_statistics_size: 0,
+                ..Default::default()
+            }
+            .properties("test".into(), vec![])
+            .unwrap()
+            .statistics_truncate_length(),
+            None
         );
         assert!(
             PsrOptions::default()

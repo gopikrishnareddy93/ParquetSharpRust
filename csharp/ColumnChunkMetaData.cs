@@ -61,6 +61,10 @@ public sealed class ColumnChunkMetaData : IDisposable
     public long FileOffset => _metadata.GetProperty("fileOffset").GetInt64();
     public bool IsStatsSet => _metadata.GetProperty("statistics").ValueKind != JsonValueKind.Null;
     public long NumValues => _metadata.GetProperty("numValues").GetInt64();
+    public SizeStatistics? SizeStatistics => _metadata.TryGetProperty("sizeStatistics", out var sizeStatistics)
+        && sizeStatistics.ValueKind == JsonValueKind.Object
+        ? ParquetSharpRust.SizeStatistics.FromJson(sizeStatistics)
+        : null;
     public Statistics? Statistics => IsStatsSet ? Statistics.Create(_metadata.GetProperty("statistics")) : null;
     public long TotalCompressedSize => _metadata.GetProperty("totalCompressedSize").GetInt64();
     public long TotalUncompressedSize => _metadata.GetProperty("totalUncompressedSize").GetInt64();

@@ -12,8 +12,10 @@ public sealed class TestNativeLayout
     {
         Assert.Equal(8, IntPtr.Size);
         AssertLayout("PsrType", 36, "unit", 28);
-        AssertLayout("PsrOptions", 56, "page_checksum", 10);
-        AssertLayout("PsrOptions", 56, "writer_version", 48);
+        AssertLayout("PsrOptions", 64, "page_checksum", 10);
+        AssertLayout("PsrOptions", 64, "size_statistics_level", 11);
+        AssertLayout("PsrOptions", 64, "max_statistics_size", 48);
+        AssertLayout("PsrOptions", 64, "writer_version", 56);
         AssertLayout("PsrColumn", 80, "data_type", 24);
         AssertLayout("PsrColumn", 80, "schema_json", 64);
         AssertLayout("PsrColumnOptions", 32, "dictionary", 24);

@@ -15,4 +15,6 @@ public static class DefaultWriterProperties
     public static long? WriteBatchSize { get; set; }
     public static bool? WritePageIndex { get; set; }
     public static bool? PageChecksumEnabled { get; set; }
+    public static ulong? MaxStatisticsSize { get; set; }
+    public static SizeStatisticsLevel? SizeStatisticsLevel { get; set; }
 }

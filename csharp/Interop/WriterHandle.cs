@@ -63,10 +63,12 @@ internal sealed unsafe class WriterHandle : SafeHandle
                 dictionary = properties.DefaultDictionaryEnabled switch { true => (byte)1, false => (byte)0, null => (byte)2 },
                 statistics = properties.DefaultStatisticsEnabled ? (byte)1 : (byte)0,
                 page_checksum = properties.PageChecksumEnabled ? (byte)1 : (byte)0,
+                size_statistics_level = (byte)properties.SizeStatisticsLevel,
                 page_size = (ulong)properties.DataPageSize,
                 dictionary_size = (ulong)properties.DictionaryPagesizeLimit,
                 batch_size = (ulong)properties.WriteBatchSize,
                 row_group_length = (ulong)properties.MaxRowGroupLength,
+                max_statistics_size = properties.DefaultMaxStatisticsSize,
                 writer_version = (uint)properties.Version
             };
             var createdBy = new UTF8Encoding(false, true).GetBytes(properties.CreatedBy);
