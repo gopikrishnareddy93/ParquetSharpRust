@@ -37,10 +37,17 @@ public sealed class RowGroupMetaData
         return result;
     }
 
+    public long? FileOffset => _metadata.TryGetProperty("fileOffset", out var value) && value.ValueKind != JsonValueKind.Null
+        ? value.GetInt64()
+        : null;
     public int NumColumns => _metadata.GetProperty("columns").GetArrayLength();
     public long NumRows => _metadata.GetProperty("numRows").GetInt64();
+    public short? Ordinal => _metadata.TryGetProperty("ordinal", out var value) && value.ValueKind != JsonValueKind.Null
+        ? value.GetInt16()
+        : null;
     public SchemaDescriptor Schema => _schema;
     public long TotalByteSize => _metadata.GetProperty("totalByteSize").GetInt64();
+    public long TotalCompressedSize => _metadata.GetProperty("totalCompressedSize").GetInt64();
 
     private readonly JsonElement _metadata;
     private readonly SchemaDescriptor _schema;

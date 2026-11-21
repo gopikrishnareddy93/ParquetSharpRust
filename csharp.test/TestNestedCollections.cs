@@ -212,26 +212,145 @@ public sealed class TestNestedCollections
     }
 
     [Fact]
-    public void EncryptedCollectionsAreRejectedBeforeOutput()
+    public void EncryptedCollectionsRoundTripViaLogicalAndPhysicalReaders()
     {
-        using var schema = ListSchema();
-        using var encryption = new FileEncryptionPropertiesBuilder(new byte[16]).Build();
-        using var properties = new WriterPropertiesBuilder().Encryption(encryption).Build();
+        var footerKey = Enumerable.Range(1, 16).Select(i => (byte)i).ToArray();
+        var listKey = Enumerable.Range(17, 16).Select(i => (byte)i).ToArray();
+        var mapKeyKey = Enumerable.Range(33, 16).Select(i => (byte)i).ToArray();
+        var mapValueKey = Enumerable.Range(49, 16).Select(i => (byte)i).ToArray();
+        var structListKey = Enumerable.Range(65, 16).Select(i => (byte)i).ToArray();
+        var nestedListKey = Enumerable.Range(81, 16).Select(i => (byte)i).ToArray();
+
+        using var listSchema = ListSchema();
+        using var mapSchema = MapSchema();
+        using var schema = new GroupNode("schema", Repetition.Required, new Node[]
+        {
+            listSchema.Field(0).DeepClone(),
+            mapSchema.Field(0).DeepClone(),
+            new GroupNode("structs", Repetition.Optional, new Node[]
+            {
+                new GroupNode("list", Repetition.Repeated, new Node[]
+                {
+                    new GroupNode("element", Repetition.Optional, new[] { new Column<int?>("item").CreateSchemaNode() })
+                })
+            }, LogicalType.List()),
+            new GroupNode("nested", Repetition.Optional, new Node[]
+            {
+                new GroupNode("list", Repetition.Repeated, new[] { listSchema.Field(0).DeepClone() })
+            }, LogicalType.List())
+        });
+
+        var expectedList = new int?[]?[]
+        {
+            null,
+            Array.Empty<int?>(),
+            new int?[] { 10, null, 30 },
+            new int?[] { -5 }
+        };
+        var expectedMapKeys = new string[]?[]
+        {
+            null,
+            Array.Empty<string>(),
+            new[] { "k1", "k2" },
+            new[] { "k3" }
+        };
+        var expectedMapValues = new int?[]?[]
+        {
+            null,
+            Array.Empty<int?>(),
+            new int?[] { null, 200 },
+            new int?[] { 300 }
+        };
+        var expectedStructs = new Nested<int?>?[]?[]
+        {
+            null,
+            Array.Empty<Nested<int?>?>(),
+            new Nested<int?>?[] { null, new(null), new(42) },
+            new Nested<int?>?[] { new(99) }
+        };
+        var expectedNestedList = new int?[]?[]?[]
+        {
+            null,
+            Array.Empty<int?[]>(),
+            new int?[]?[] { null, Array.Empty<int?>(), new int?[] { 1, null, 2 } },
+            new int?[]?[] { new int?[] { 7 } }
+        };
+
+        using var encryption = new FileEncryptionPropertiesBuilder(footerKey)
+            .EncryptedColumns(new[]
+            {
+                new ColumnEncryptionPropertiesBuilder("values.list.element").Key(listKey).Build(),
+                new ColumnEncryptionPropertiesBuilder("map.key_value.key").Key(mapKeyKey).Build(),
+                new ColumnEncryptionPropertiesBuilder("map.key_value.value").Key(mapValueKey).Build(),
+                new ColumnEncryptionPropertiesBuilder("structs.list.element.item").Key(structListKey).Build(),
+                new ColumnEncryptionPropertiesBuilder("nested.list.values.list.element").Key(nestedListKey).Build()
+            })
+            .Build();
+        using var writerProperties = new WriterPropertiesBuilder().Encryption(encryption).Build();
         using var stream = new MemoryStream();
-        var error = Assert.Throws<NotSupportedException>(() => new ParquetFileWriter(stream, schema, properties, leaveOpen: true));
-        Assert.Contains("Encrypted repeated", error.Message);
-        Assert.Equal(0, stream.Length);
-        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".parquet");
-        try
+        using (var writer = new ParquetFileWriter(stream, schema, writerProperties, leaveOpen: true))
         {
-            File.WriteAllText(path, "existing content");
-            Assert.Throws<NotSupportedException>(() => new ParquetFileWriter(path, schema, properties));
-            Assert.Equal("existing content", File.ReadAllText(path));
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int?[]>().WriteBatch(expectedList!);
+            group.NextColumn().LogicalWriter<string[]>().WriteBatch(expectedMapKeys!);
+            group.NextColumn().LogicalWriter<int?[]>().WriteBatch(expectedMapValues!);
+            group.NextColumn().LogicalWriter<Nested<int?>?[]>().WriteBatch(expectedStructs!);
+            group.NextColumn().LogicalWriter<int?[][]>().WriteBatch(expectedNestedList!);
+            Assert.Equal(expectedList.Length, group.NumRows);
+            writer.Close();
         }
-        finally
+
+        var bytes = stream.ToArray();
+
+        // Full decryption of all columns via logical and physical readers
+        using var fullDecryption = new FileDecryptionPropertiesBuilder()
+            .FooterKey(footerKey)
+            .ColumnKeys(new[]
+            {
+                new ColumnDecryptionPropertiesBuilder("values.list.element").Key(listKey).Build(),
+                new ColumnDecryptionPropertiesBuilder("map.key_value.key").Key(mapKeyKey).Build(),
+                new ColumnDecryptionPropertiesBuilder("map.key_value.value").Key(mapValueKey).Build(),
+                new ColumnDecryptionPropertiesBuilder("structs.list.element.item").Key(structListKey).Build(),
+                new ColumnDecryptionPropertiesBuilder("nested.list.values.list.element").Key(nestedListKey).Build()
+            })
+            .Build();
+        using var readerProperties = new ReaderProperties { FileDecryptionProperties = fullDecryption };
+        using var reader = new ParquetFileReader(new MemoryStream(bytes), readerProperties);
+        using var rowGroup = reader.RowGroup(0);
+
+        AssertRows(expectedList, rowGroup.Column(0).LogicalReader<int?[]>().ReadAll(expectedList.Length));
+        AssertRows(expectedMapKeys, rowGroup.Column(1).LogicalReader<string[]>().ReadAll(expectedMapKeys.Length));
+        AssertRows(expectedMapValues, rowGroup.Column(2).LogicalReader<int?[]>().ReadAll(expectedMapValues.Length));
+        AssertRows(expectedStructs, rowGroup.Column(3).LogicalReader<Nested<int?>?[]>().ReadAll(expectedStructs.Length));
+        var actualNested = rowGroup.Column(4).LogicalReader<int?[][]>().ReadAll(expectedNestedList.Length);
+        for (var r = 0; r < expectedNestedList.Length; ++r)
         {
-            if (File.Exists(path)) File.Delete(path);
+            if (expectedNestedList[r] == null) Assert.Null(actualNested[r]);
+            else AssertRows(expectedNestedList[r]!, actualNested[r]);
         }
+
+        // Physical ColumnReader level verification on encrypted LIST column
+        using var physicalCol0 = Assert.IsType<ColumnReader<int>>(rowGroup.Column(0));
+        var defLevels = new short[6];
+        var repLevels = new short[6];
+        var physValues = new int[6];
+        Assert.Equal(6, physicalCol0.ReadBatch(6, defLevels, repLevels, physValues, out var valuesRead));
+        Assert.Equal(3, valuesRead);
+        Assert.Equal(new short[] { 0, 1, 3, 2, 3, 3 }, defLevels);
+        Assert.Equal(new short[] { 0, 0, 0, 1, 1, 0 }, repLevels);
+        Assert.Equal(new[] { 10, 30, -5 }, physValues.AsSpan(0, (int)valuesRead).ToArray());
+
+        // Single-column MAP value decryption without sibling MAP key decryption key
+        using var mapValOnlyDecryption = new FileDecryptionPropertiesBuilder()
+            .FooterKey(footerKey)
+            .ColumnKeys(new[]
+            {
+                new ColumnDecryptionPropertiesBuilder("map.key_value.value").Key(mapValueKey).Build()
+            })
+            .Build();
+        using var mapValOnlyProps = new ReaderProperties { FileDecryptionProperties = mapValOnlyDecryption };
+        using var mapValReader = new ParquetFileReader(new MemoryStream(bytes), mapValOnlyProps);
+        AssertRows(expectedMapValues, mapValReader.RowGroup(0).Column(2).LogicalReader<int?[]>().ReadAll(expectedMapValues.Length));
     }
 
     [Fact]

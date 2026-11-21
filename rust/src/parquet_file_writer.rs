@@ -2,8 +2,8 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use arrow_array::{
-    Array, ArrayRef, Decimal32Array, Decimal64Array, Decimal128Array, RecordBatch, StructArray,
-    builder::FixedSizeBinaryBuilder,
+    Array, ArrayRef, Decimal32Array, Decimal64Array, Decimal128Array, FixedSizeListArray,
+    LargeListArray, ListArray, MapArray, RecordBatch, StructArray, builder::FixedSizeBinaryBuilder,
 };
 use arrow_schema::{DataType, Field, FieldRef, Schema};
 use bytes::Bytes;
@@ -106,10 +106,18 @@ fn encrypted_arrow_field(
                 .map(|field| encrypted_arrow_field(field, columns))
                 .collect(),
         ),
+        DataType::List(item) => DataType::List(encrypted_arrow_field(item, columns)),
+        DataType::LargeList(item) => DataType::LargeList(encrypted_arrow_field(item, columns)),
+        DataType::FixedSizeList(item, size) => {
+            DataType::FixedSizeList(encrypted_arrow_field(item, columns), *size)
+        }
+        DataType::Map(entries, keys_sorted) => {
+            DataType::Map(encrypted_arrow_field(entries, columns), *keys_sorted)
+        }
         _ => {
             let column = columns
                 .next()
-                .expect("validated scalar schema has one descriptor per leaf");
+                .expect("validated schema has one descriptor per leaf");
             match field.data_type() {
                 DataType::Decimal32(_, _)
                 | DataType::Decimal64(_, _)
@@ -131,7 +139,7 @@ fn encrypted_array(array: &ArrayRef, field: &Field) -> Result<ArrayRef> {
         let values = array
             .as_any()
             .downcast_ref::<StructArray>()
-            .ok_or_else(|| Error::State("expected a struct array for a required group".into()))?;
+            .ok_or_else(|| Error::State("expected a struct array for a group".into()))?;
         let children = values
             .columns()
             .iter()
@@ -141,6 +149,83 @@ fn encrypted_array(array: &ArrayRef, field: &Field) -> Result<ArrayRef> {
         return Ok(Arc::new(
             StructArray::try_new(fields.clone(), children, values.nulls().cloned())
                 .map_err(|error| Error::Parquet(error.into()))?,
+        ));
+    }
+    if let DataType::List(item_field) = field.data_type() {
+        let values = array
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .ok_or_else(|| Error::State("expected a list array".into()))?;
+        let child = encrypted_array(values.values(), item_field)?;
+        return Ok(Arc::new(
+            ListArray::try_new(
+                Arc::clone(item_field),
+                values.offsets().clone(),
+                child,
+                values.nulls().cloned(),
+            )
+            .map_err(|error| Error::Parquet(error.into()))?,
+        ));
+    }
+    if let DataType::LargeList(item_field) = field.data_type() {
+        let values = array
+            .as_any()
+            .downcast_ref::<LargeListArray>()
+            .ok_or_else(|| Error::State("expected a large list array".into()))?;
+        let child = encrypted_array(values.values(), item_field)?;
+        return Ok(Arc::new(
+            LargeListArray::try_new(
+                Arc::clone(item_field),
+                values.offsets().clone(),
+                child,
+                values.nulls().cloned(),
+            )
+            .map_err(|error| Error::Parquet(error.into()))?,
+        ));
+    }
+    if let DataType::FixedSizeList(item_field, size) = field.data_type() {
+        let values = array
+            .as_any()
+            .downcast_ref::<FixedSizeListArray>()
+            .ok_or_else(|| Error::State("expected a fixed-size list array".into()))?;
+        let child = encrypted_array(values.values(), item_field)?;
+        return Ok(Arc::new(
+            FixedSizeListArray::try_new(
+                Arc::clone(item_field),
+                *size,
+                child,
+                values.nulls().cloned(),
+            )
+            .map_err(|error| Error::Parquet(error.into()))?,
+        ));
+    }
+    if let DataType::Map(entries_field, keys_sorted) = field.data_type() {
+        let values = array
+            .as_any()
+            .downcast_ref::<MapArray>()
+            .ok_or_else(|| Error::State("expected a map array".into()))?;
+        let DataType::Struct(entry_fields) = entries_field.data_type() else {
+            return Err(Error::State(
+                "expected a struct field for map entries".into(),
+            ));
+        };
+        let entries_array: ArrayRef = Arc::new(values.entries().clone());
+        let converted_entries = encrypted_array(&entries_array, entries_field)?;
+        let entries_struct = converted_entries
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .ok_or_else(|| Error::State("expected a struct array for map entries".into()))?
+            .clone();
+        let _ = entry_fields;
+        return Ok(Arc::new(
+            MapArray::try_new(
+                Arc::clone(entries_field),
+                values.offsets().clone(),
+                entries_struct,
+                values.nulls().cloned(),
+                *keys_sorted,
+            )
+            .map_err(|error| Error::Parquet(error.into()))?,
         ));
     }
     if let DataType::FixedSizeBinary(width) = field.data_type()
@@ -271,16 +356,6 @@ impl ParquetFileWriter {
         let schema_json = advanced_options.schema_json.take();
         let schema = crate::schema::writer_schema(&columns, schema_json.as_deref())?;
         let descriptor = SchemaDescriptor::new(Arc::clone(&schema));
-        if encryption.is_some()
-            && descriptor
-                .columns()
-                .iter()
-                .any(|column| column.max_rep_level() > 0)
-        {
-            return Err(Error::Argument(
-                "encrypted repeated columns are not supported".into(),
-            ));
-        }
         let binary_columns = columns
             .iter()
             .enumerate()
