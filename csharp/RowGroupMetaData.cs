@@ -18,6 +18,10 @@ public sealed class RowGroupMetaData
         return new ColumnChunkMetaData(columns[i]);
     }
 
+    public ColumnIndex? GetColumnIndex(int i) => GetColumnChunkMetaData(i).ColumnIndex;
+
+    public OffsetIndex? GetOffsetIndex(int i) => GetColumnChunkMetaData(i).OffsetIndex;
+
     public WriterProperties.SortingColumn[] SortingColumns()
     {
         var columns = _metadata.GetProperty("sortingColumns");

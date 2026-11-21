@@ -637,6 +637,223 @@ public sealed class TestParquetFileReader
             new ParquetFileReader(new MemoryStream(output.ToArray()), properties, leaveOpen: true));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadsColumnIndexAndOffsetIndexAcrossPagesDataTypesAndEncryption(bool encrypted)
+    {
+        var key = Enumerable.Range(1, 16).Select(value => (byte)value).ToArray();
+        using var encryption = encrypted
+            ? new FileEncryptionPropertiesBuilder(key).Build()
+            : null;
+        using var builder = new WriterPropertiesBuilder()
+            .Compression(Compression.Uncompressed)
+            .DisableDictionary()
+            .DataPagesize(64)
+            .WriteBatchSize(16)
+            .EnableWritePageIndex();
+        if (encryption != null)
+        {
+            builder.Encryption(encryption);
+        }
+        using var writerProperties = builder.Build();
+
+        const int rowCount = 64;
+        var ids = Enumerable.Range(0, rowCount).Select(i => i * 10).ToArray();
+        var descLongs = Enumerable.Range(0, rowCount).Select(i => (long?)(1000L - i)).ToArray();
+        descLongs[0] = null;
+        descLongs[5] = null;
+        var doubles = Enumerable.Range(0, rowCount).Select(i => i == 2 ? double.NaN : i * 1.5).ToArray();
+        var strings = Enumerable.Range(0, rowCount)
+            .Select(i => $"val-{i:D3}-padding-bytes-0123456789")
+            .ToArray();
+        var allNulls = new int?[rowCount];
+        var bools = Enumerable.Range(0, rowCount).Select(i => i % 2 == 0).ToArray();
+
+        using var output = new MemoryStream();
+        FileMetaData? writerMetadata;
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[]
+                   {
+                       new Column<int>("id"),
+                       new Column<long?>("desc_long"),
+                       new Column<double>("score"),
+                       new Column<string?>("label"),
+                       new Column<int?>("all_null"),
+                       new Column<bool>("flag")
+                   },
+                   null,
+                   writerProperties,
+                   leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>(bufferLength: 16).WriteBatch(ids);
+            group.NextColumn().LogicalWriter<long?>(bufferLength: 16).WriteBatch(descLongs);
+            group.NextColumn().LogicalWriter<double>(bufferLength: 16).WriteBatch(doubles);
+            group.NextColumn().LogicalWriter<string?>(bufferLength: 16).WriteBatch(strings);
+            group.NextColumn().LogicalWriter<int?>(bufferLength: 16).WriteBatch(allNulls);
+            group.NextColumn().LogicalWriter<bool>(bufferLength: 16).WriteBatch(bools);
+            writer.Close();
+            writerMetadata = writer.FileMetaData;
+        }
+
+        Assert.NotNull(writerMetadata);
+        using var decryption = encrypted
+            ? new FileDecryptionPropertiesBuilder().FooterKey(key).Build()
+            : null;
+        using var readerProperties = new ReaderProperties { FileDecryptionProperties = decryption };
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()), readerProperties);
+        Assert.True(writerMetadata!.Equals(reader.FileMetaData));
+
+        using var rowGroup = reader.RowGroup(0);
+        var rowGroupMeta = rowGroup.MetaData;
+
+        // Column 0: int (ASCENDING, multiple pages, no nulls)
+        using var col0Meta = rowGroupMeta.GetColumnChunkMetaData(0);
+        Assert.True(col0Meta.ColumnIndexOffset > 0);
+        Assert.True(col0Meta.ColumnIndexLength > 0);
+        Assert.True(col0Meta.OffsetIndexOffset > 0);
+        Assert.True(col0Meta.OffsetIndexLength > 0);
+
+        var col0Index = Assert.IsType<ColumnIndex<int>>(rowGroup.GetColumnIndex(0));
+        Assert.Equal(PhysicalType.Int32, col0Index.PhysicalType);
+        Assert.Equal(BoundaryOrder.Ascending, col0Index.BoundaryOrder);
+        Assert.True(col0Index.IsSorted);
+        Assert.True(col0Index.NumPages >= 2);
+        Assert.All(col0Index.NullPages, isNull => Assert.False(isNull));
+        Assert.True(col0Index.HasNullCounts);
+        Assert.All(col0Index.NullCounts!, count => Assert.Equal(0L, count));
+        Assert.Equal(0, col0Index.MinValues[0]);
+        Assert.Equal((rowCount - 1) * 10, col0Index.MaxValues[^1]);
+        Assert.Equal(col0Index.MinValues[0], col0Index.GetMinValue(0));
+        Assert.Equal(col0Index.MaxValues[^1], col0Index.GetMaxValue(col0Index.NumPages - 1));
+        Assert.True(col0Index.TryGetMinValue(0, out var firstPageMin));
+        Assert.Equal(0, firstPageMin);
+
+        var off0Index = Assert.IsType<OffsetIndex>(rowGroup.GetOffsetIndex(0));
+        Assert.Equal(col0Index.NumPages, off0Index.NumPages);
+        Assert.Equal(col0Index.NumPages, off0Index.PageLocations.Count);
+        Assert.Equal(0L, off0Index.PageLocations[0].FirstRowIndex);
+        for (var p = 1; p < off0Index.NumPages; ++p)
+        {
+            Assert.True(off0Index.PageLocations[p].Offset > off0Index.PageLocations[p - 1].Offset);
+            Assert.True(off0Index.PageLocations[p].CompressedPageSize > 0);
+            Assert.True(off0Index.PageLocations[p].FirstRowIndex > off0Index.PageLocations[p - 1].FirstRowIndex);
+        }
+
+        // Verify parity across reader, RowGroupMetaData, ColumnChunkMetaData, and FileMetaData
+        Assert.Equal(col0Index.MinValues, ((ColumnIndex<int>)reader.GetColumnIndex(0, 0)!).MinValues);
+        Assert.Equal(col0Index.MaxValues, ((ColumnIndex<int>)col0Meta.ColumnIndex!).MaxValues);
+        Assert.Equal(off0Index.PageLocations, reader.GetOffsetIndex(0, 0)!.PageLocations);
+        Assert.Equal(off0Index.PageLocations, col0Meta.OffsetIndex!.PageLocations);
+        Assert.Equal(off0Index.PageLocations, reader.FileMetaData.RowGroup(0).GetOffsetIndex(0)!.PageLocations);
+
+        // Column 1: long? (DESCENDING, with nulls and definition level histograms)
+        var col1Index = Assert.IsType<ColumnIndex<long>>(rowGroup.GetColumnIndex(1));
+        Assert.Equal(PhysicalType.Int64, col1Index.PhysicalType);
+        Assert.Equal(BoundaryOrder.Descending, col1Index.BoundaryOrder);
+        Assert.True(col1Index.IsSorted);
+        Assert.Equal(2L, col1Index.NullCounts!.Sum());
+        Assert.Equal(2L, Enumerable.Range(0, col1Index.NumPages).Sum(p => col1Index.GetNullCount(p) ?? 0L));
+        if (col1Index.DefinitionLevelHistograms != null)
+        {
+            var page0Hist = col1Index.GetDefinitionLevelHistogram(0);
+            Assert.NotNull(page0Hist);
+            Assert.Equal(2, page0Hist!.Count);
+        }
+
+        // Column 2: double (with NaN count)
+        var col2Index = Assert.IsType<ColumnIndex<double>>(rowGroup.GetColumnIndex(2));
+        Assert.Equal(PhysicalType.Double, col2Index.PhysicalType);
+        Assert.NotNull(col2Index.NanCounts);
+        Assert.Equal(1L, col2Index.NanCounts!.Sum());
+        Assert.Equal(1L, col2Index.GetNanCount(0));
+
+        // Column 3: string? (BYTE_ARRAY with unencoded byte array data bytes)
+        var col3Index = Assert.IsType<ColumnIndex<byte[]>>(rowGroup.GetColumnIndex(3));
+        Assert.Equal(PhysicalType.ByteArray, col3Index.PhysicalType);
+        Assert.Equal(BoundaryOrder.Ascending, col3Index.BoundaryOrder);
+        Assert.False(col3Index.IsNullPage(0));
+        Assert.Equal("val-000-padding-bytes-0123456789", TextEncoding.UTF8.GetString(col3Index.GetMinValue(0)));
+        Assert.Equal("val-063-padding-bytes-0123456789", TextEncoding.UTF8.GetString(col3Index.GetMaxValue(col3Index.NumPages - 1)));
+
+        var off3Index = Assert.IsType<OffsetIndex>(rowGroup.GetOffsetIndex(3));
+        if (off3Index.UnencodedByteArrayDataBytes != null)
+        {
+            Assert.Equal(off3Index.NumPages, off3Index.UnencodedByteArrayDataBytes.Count);
+            Assert.All(off3Index.UnencodedByteArrayDataBytes, bytes => Assert.True(bytes > 0));
+        }
+
+        // Column 4: int? (all-null page)
+        var col4Index = Assert.IsType<ColumnIndex<int>>(rowGroup.GetColumnIndex(4));
+        Assert.Equal(PhysicalType.Int32, col4Index.PhysicalType);
+        Assert.True(col4Index.IsNullPage(0));
+        Assert.Equal(default, col4Index.MinValues[0]);
+        Assert.Equal(default, col4Index.MaxValues[0]);
+        Assert.Null(col4Index.MinValuesUntyped[0]);
+        Assert.Null(col4Index.MaxValuesUntyped[0]);
+        Assert.False(col4Index.TryGetMinValue(0, out _));
+        Assert.False(col4Index.TryGetMaxValue(0, out _));
+        Assert.Throws<InvalidOperationException>(() => col4Index.GetMinValue(0));
+        Assert.Throws<InvalidOperationException>(() => col4Index.GetMaxValue(0));
+        Assert.Equal(rowCount, col4Index.NullCounts!.Sum());
+
+        // Column 5: bool
+        var col5Index = Assert.IsType<ColumnIndex<bool>>(rowGroup.GetColumnIndex(5));
+        Assert.Equal(PhysicalType.Boolean, col5Index.PhysicalType);
+        Assert.False(col5Index.GetMinValue(0));
+        Assert.True(col5Index.GetMaxValue(0));
+    }
+
+    [Fact]
+    public void SelectiveAndDisabledPageIndexesReturnNullWhenAbsent()
+    {
+        using var properties = new WriterPropertiesBuilder()
+            .DisableWritePageIndex()
+            .EnableWritePageIndex("indexed")
+            .Build();
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[] { new Column<int>("indexed"), new Column<int>("unindexed") },
+                   null,
+                   properties,
+                   leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 10, 20, 30 });
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 40, 50, 60 });
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var indexedChunk = rowGroup.MetaData.GetColumnChunkMetaData(0);
+        using var unindexedChunk = rowGroup.MetaData.GetColumnChunkMetaData(1);
+
+        Assert.NotNull(indexedChunk.ColumnIndexOffset);
+        Assert.NotNull(indexedChunk.ColumnIndexLength);
+        Assert.NotNull(indexedChunk.OffsetIndexOffset);
+        Assert.NotNull(indexedChunk.OffsetIndexLength);
+        Assert.NotNull(rowGroup.GetColumnIndex(0));
+        Assert.NotNull(rowGroup.GetOffsetIndex(0));
+
+        Assert.Null(unindexedChunk.ColumnIndexOffset);
+        Assert.Null(unindexedChunk.ColumnIndexLength);
+        Assert.Null(unindexedChunk.OffsetIndexOffset);
+        Assert.Null(unindexedChunk.OffsetIndexLength);
+        Assert.Null(unindexedChunk.ColumnIndex);
+        Assert.Null(unindexedChunk.OffsetIndex);
+        Assert.Null(rowGroup.GetColumnIndex(1));
+        Assert.Null(rowGroup.GetOffsetIndex(1));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => rowGroup.GetColumnIndex(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => rowGroup.GetColumnIndex(2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => rowGroup.GetOffsetIndex(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => rowGroup.GetOffsetIndex(2));
+    }
+
     private sealed class DisposedStream : MemoryStream
     {
         public DisposedStream() => Dispose();
