@@ -694,6 +694,40 @@ pub(crate) fn strip_non_arrow_leaf_annotations(node: &TypePtr) -> Result<TypePtr
     Ok(Arc::new(builder.build()?))
 }
 
+pub(crate) fn strip_map_annotations(node: &TypePtr) -> Result<TypePtr> {
+    if node.is_primitive() {
+        return Ok(Arc::clone(node));
+    }
+    let info = node.get_basic_info();
+    let fields = node
+        .get_fields()
+        .iter()
+        .map(strip_map_annotations)
+        .collect::<Result<Vec<_>>>()?;
+    let is_map = matches!(info.logical_type_ref(), Some(LogicalType::Map))
+        || matches!(
+            info.converted_type(),
+            parquet::basic::ConvertedType::MAP | parquet::basic::ConvertedType::MAP_KEY_VALUE
+        );
+    let mut builder = Type::group_type_builder(node.name())
+        .with_logical_type(if is_map {
+            None
+        } else {
+            info.logical_type_ref().cloned()
+        })
+        .with_converted_type(if is_map {
+            parquet::basic::ConvertedType::NONE
+        } else {
+            info.converted_type()
+        })
+        .with_id(info.has_id().then(|| info.id()))
+        .with_fields(fields);
+    if info.has_repetition() {
+        builder = builder.with_repetition(info.repetition());
+    }
+    Ok(Arc::new(builder.build()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
