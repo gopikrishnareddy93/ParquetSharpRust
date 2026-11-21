@@ -476,7 +476,7 @@ pub unsafe extern "C" fn psr_writer_create_with_encryption_options(
                     return Err(Error::Argument("invalid column option flag".into()));
                 }
                 if !column.bloom_filter_fpp.is_finite()
-                    || (column.bloom_filter_fpp > 0.0 && column.bloom_filter_fpp >= 1.0)
+                    || column.bloom_filter_fpp >= 1.0
                     || column.bloom_filter_fpp < 0.0
                 {
                     return Err(Error::Argument(
@@ -497,8 +497,7 @@ pub unsafe extern "C" fn psr_writer_create_with_encryption_options(
                     statistics: (column.statistics != 0).then_some(column.statistics == 2),
                     page_index: (column.write_page_index != 0)
                         .then_some(column.write_page_index == 2),
-                    bloom_filter: (column.bloom_filter != 0)
-                        .then_some(column.bloom_filter == 2),
+                    bloom_filter: (column.bloom_filter != 0).then_some(column.bloom_filter == 2),
                     bloom_filter_fpp: (column.bloom_filter_fpp > 0.0)
                         .then_some(column.bloom_filter_fpp),
                     bloom_filter_ndv: (column.bloom_filter_ndv > 0)

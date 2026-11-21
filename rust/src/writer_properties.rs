@@ -314,8 +314,8 @@ impl PsrOptions {
                     if self.bloom_filter_ndv > 0 {
                         #[allow(deprecated)]
                         {
-                            builder = builder
-                                .set_column_bloom_filter_ndv(path, self.bloom_filter_ndv);
+                            builder =
+                                builder.set_column_bloom_filter_ndv(path, self.bloom_filter_ndv);
                         }
                     }
                 }
@@ -684,7 +684,9 @@ mod tests {
 
     #[test]
     fn bloom_filter_properties_validate_and_apply_globally_and_per_column() {
-        let default_props = PsrOptions::default().properties("test".into(), vec![]).unwrap();
+        let default_props = PsrOptions::default()
+            .properties("test".into(), vec![])
+            .unwrap();
         assert!(
             default_props
                 .bloom_filter_properties(&ColumnPath::from("id"))

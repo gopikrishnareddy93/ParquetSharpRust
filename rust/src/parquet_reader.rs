@@ -5,15 +5,17 @@ use arrow_array::{
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
-use parquet::basic::{ConvertedType, LogicalType, Repetition};
+use parquet::basic::{BoundaryOrder, ConvertedType, LogicalType, Repetition};
 use parquet::bloom_filter::Sbbf;
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
 use parquet::data_type::{
-    ByteArray, ByteArrayType, DataType, DoubleType, FixedLenByteArray, FixedLenByteArrayType,
-    FloatType, Int32Type, Int64Type,
+    AsBytes, ByteArray, ByteArrayType, DataType, DoubleType, FixedLenByteArray,
+    FixedLenByteArrayType, FloatType, Int32Type, Int64Type,
 };
 use parquet::encryption::decrypt::FileDecryptionProperties;
-use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
+use parquet::file::metadata::{PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader};
+use parquet::file::page_index::column_index::ColumnIndexMetaData;
+use parquet::file::page_index::offset_index::OffsetIndexMetaData;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::schema::types::Type;
 use std::sync::Arc;
@@ -52,6 +54,299 @@ fn optional_bytes(value: Option<&[u8]>, output: &mut String) {
         }
         None => output.push_str("null"),
     }
+}
+
+fn optional_i64(value: Option<i64>, output: &mut String) {
+    match value {
+        Some(value) => output.push_str(&value.to_string()),
+        None => output.push_str("null"),
+    }
+}
+
+fn optional_i32(value: Option<i32>, output: &mut String) {
+    match value {
+        Some(value) => output.push_str(&value.to_string()),
+        None => output.push_str("null"),
+    }
+}
+
+fn optional_i64_slice(value: Option<&[i64]>, output: &mut String) {
+    match value {
+        Some(values) => {
+            output.push('[');
+            for (index, item) in values.iter().enumerate() {
+                if index != 0 {
+                    output.push(',');
+                }
+                output.push_str(&item.to_string());
+            }
+            output.push(']');
+        }
+        None => output.push_str("null"),
+    }
+}
+
+fn boundary_order_str(boundary_order: BoundaryOrder) -> &'static str {
+    if boundary_order == BoundaryOrder::ASCENDING {
+        "ASCENDING"
+    } else if boundary_order == BoundaryOrder::DESCENDING {
+        "DESCENDING"
+    } else {
+        "UNORDERED"
+    }
+}
+
+fn column_index_common_json(
+    column_index: &ColumnIndexMetaData,
+    physical_type: &str,
+    output: &mut String,
+) {
+    let num_pages = column_index.num_pages() as usize;
+    output.push_str("{\"physicalType\":");
+    string(physical_type, output);
+    output.push_str(",\"nullPages\":[");
+    for page_idx in 0..num_pages {
+        if page_idx != 0 {
+            output.push(',');
+        }
+        output.push_str(if column_index.is_null_page(page_idx) {
+            "true"
+        } else {
+            "false"
+        });
+    }
+    output.push_str("],\"boundaryOrder\":");
+    string(
+        boundary_order_str(
+            column_index
+                .get_boundary_order()
+                .unwrap_or(BoundaryOrder::UNORDERED),
+        ),
+        output,
+    );
+    output.push_str(",\"nullCounts\":");
+    optional_i64_slice(column_index.null_counts().map(|v| v.as_slice()), output);
+    output.push_str(",\"nanCounts\":");
+    optional_i64_slice(column_index.nan_counts().map(|v| v.as_slice()), output);
+    output.push_str(",\"repetitionLevelHistograms\":");
+    if num_pages > 0 && column_index.repetition_level_histogram(0).is_some() {
+        output.push('[');
+        let mut first = true;
+        for page_idx in 0..num_pages {
+            if let Some(hist) = column_index.repetition_level_histogram(page_idx) {
+                for val in hist {
+                    if !first {
+                        output.push(',');
+                    }
+                    first = false;
+                    output.push_str(&val.to_string());
+                }
+            }
+        }
+        output.push(']');
+    } else {
+        output.push_str("null");
+    }
+    output.push_str(",\"definitionLevelHistograms\":");
+    if num_pages > 0 && column_index.definition_level_histogram(0).is_some() {
+        output.push('[');
+        let mut first = true;
+        for page_idx in 0..num_pages {
+            if let Some(hist) = column_index.definition_level_histogram(page_idx) {
+                for val in hist {
+                    if !first {
+                        output.push(',');
+                    }
+                    first = false;
+                    output.push_str(&val.to_string());
+                }
+            }
+        }
+        output.push(']');
+    } else {
+        output.push_str("null");
+    }
+}
+
+fn column_index_json(column_index: &ColumnIndexMetaData, output: &mut String) {
+    match column_index {
+        ColumnIndexMetaData::BOOLEAN(idx) => {
+            column_index_common_json(column_index, "BOOLEAN", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("]}");
+        }
+        ColumnIndexMetaData::INT32(idx) => {
+            column_index_common_json(column_index, "INT32", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("]}");
+        }
+        ColumnIndexMetaData::INT64(idx) => {
+            column_index_common_json(column_index, "INT64", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("]}");
+        }
+        ColumnIndexMetaData::INT96(idx) => {
+            column_index_common_json(column_index, "INT96", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("]}");
+        }
+        ColumnIndexMetaData::FLOAT(idx) => {
+            column_index_common_json(column_index, "FLOAT", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("]}");
+        }
+        ColumnIndexMetaData::DOUBLE(idx) => {
+            column_index_common_json(column_index, "DOUBLE", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx).map(|v| v.as_bytes()), output);
+            }
+            output.push_str("]}");
+        }
+        ColumnIndexMetaData::BYTE_ARRAY(idx) => {
+            column_index_common_json(column_index, "BYTE_ARRAY", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx), output);
+            }
+            output.push_str("]}");
+        }
+        ColumnIndexMetaData::FIXED_LEN_BYTE_ARRAY(idx) => {
+            column_index_common_json(column_index, "FIXED_LEN_BYTE_ARRAY", output);
+            let num_pages = idx.num_pages() as usize;
+            output.push_str(",\"minValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.min_value(page_idx), output);
+            }
+            output.push_str("],\"maxValues\":[");
+            for page_idx in 0..num_pages {
+                if page_idx != 0 {
+                    output.push(',');
+                }
+                optional_bytes(idx.max_value(page_idx), output);
+            }
+            output.push_str("]}");
+        }
+    }
+}
+
+fn offset_index_json(offset_index: &OffsetIndexMetaData, output: &mut String) {
+    output.push_str("{\"pageLocations\":[");
+    for (page_idx, location) in offset_index.page_locations().iter().enumerate() {
+        if page_idx != 0 {
+            output.push(',');
+        }
+        output.push_str("{\"offset\":");
+        output.push_str(&location.offset.to_string());
+        output.push_str(",\"compressedPageSize\":");
+        output.push_str(&location.compressed_page_size.to_string());
+        output.push_str(",\"firstRowIndex\":");
+        output.push_str(&location.first_row_index.to_string());
+        output.push('}');
+    }
+    output.push_str("],\"unencodedByteArrayDataBytes\":");
+    optional_i64_slice(
+        offset_index
+            .unencoded_byte_array_data_bytes()
+            .map(|v| v.as_slice()),
+        output,
+    );
+    output.push('}');
 }
 
 fn schema_element_count(node: &Type) -> usize {
@@ -126,6 +421,7 @@ pub(crate) fn metadata_json(
 ) -> Result<Vec<u8>> {
     let bytes = Bytes::copy_from_slice(data);
     let metadata = ParquetMetaDataReader::new()
+        .with_page_index_policy(PageIndexPolicy::Optional)
         .with_decryption_properties(decryption)
         .parse_and_finish(&bytes)?;
     metadata_snapshot_json(&metadata)
@@ -363,6 +659,30 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
                     );
                     output.push('}');
                 }
+                None => output.push_str("null"),
+            }
+            output.push_str(",\"columnIndexOffset\":");
+            optional_i64(chunk.column_index_offset(), &mut output);
+            output.push_str(",\"columnIndexLength\":");
+            optional_i32(chunk.column_index_length(), &mut output);
+            output.push_str(",\"offsetIndexOffset\":");
+            optional_i64(chunk.offset_index_offset(), &mut output);
+            output.push_str(",\"offsetIndexLength\":");
+            optional_i32(chunk.offset_index_length(), &mut output);
+            output.push_str(",\"columnIndex\":");
+            match metadata
+                .page_index()
+                .and_then(|page_index| page_index.column_index(group_index, column_index))
+            {
+                Some(col_idx) => column_index_json(col_idx, &mut output),
+                None => output.push_str("null"),
+            }
+            output.push_str(",\"offsetIndex\":");
+            match metadata
+                .page_index()
+                .and_then(|page_index| page_index.offset_index(group_index, column_index))
+            {
+                Some(off_idx) => offset_index_json(off_idx, &mut output),
                 None => output.push_str("null"),
             }
             output.push('}');
@@ -1229,13 +1549,13 @@ pub(crate) fn bloom_filter_bytes(
 }
 
 pub(crate) fn bloom_filter_hash(value: &[u8]) -> u64 {
-    let mut k1 = value.chunks_exact(32);
-    let mut h64 = if k1.len() > 0 {
+    let (chunks, mut rem) = value.as_chunks::<32>();
+    let mut h64 = if !chunks.is_empty() {
         let mut v1 = PRIME64_1.wrapping_add(PRIME64_2);
         let mut v2 = PRIME64_2;
         let mut v3 = 0u64;
         let mut v4 = 0u64.wrapping_sub(PRIME64_1);
-        for chunk in &mut k1 {
+        for chunk in chunks {
             v1 = xxh64_round(v1, u64::from_le_bytes(chunk[0..8].try_into().unwrap()));
             v2 = xxh64_round(v2, u64::from_le_bytes(chunk[8..16].try_into().unwrap()));
             v3 = xxh64_round(v3, u64::from_le_bytes(chunk[16..24].try_into().unwrap()));
@@ -1256,8 +1576,6 @@ pub(crate) fn bloom_filter_hash(value: &[u8]) -> u64 {
     };
 
     h64 = h64.wrapping_add(value.len() as u64);
-
-    let mut rem = k1.remainder();
     while rem.len() >= 8 {
         let k = xxh64_round(0, u64::from_le_bytes(rem[0..8].try_into().unwrap()));
         h64 ^= k;
@@ -1349,7 +1667,9 @@ pub(crate) fn bloom_filter_find_hash(bitset: &[u8], hash: u64) -> Result<bool> {
 }
 
 fn validate_bloom_filter_bitset(bitset: &[u8]) -> Result<()> {
-    if bitset.len() < 32 || !bitset.len().is_multiple_of(32) || !(bitset.len() / 32).is_power_of_two()
+    if bitset.len() < 32
+        || !bitset.len().is_multiple_of(32)
+        || !(bitset.len() / 32).is_power_of_two()
     {
         return Err(Error::Argument(
             "Bloom filter bitset length must be a power-of-two multiple of 32 bytes".into(),
@@ -1357,4 +1677,3 @@ fn validate_bloom_filter_bitset(bitset: &[u8]) -> Result<()> {
     }
     Ok(())
 }
-

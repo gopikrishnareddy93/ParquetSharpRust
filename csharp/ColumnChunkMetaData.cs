@@ -59,6 +59,30 @@ public sealed class ColumnChunkMetaData : IDisposable
         }
     }
     public long FileOffset => _metadata.GetProperty("fileOffset").GetInt64();
+    public long? ColumnIndexOffset =>
+        _metadata.TryGetProperty("columnIndexOffset", out var value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetInt64()
+            : null;
+    public int? ColumnIndexLength =>
+        _metadata.TryGetProperty("columnIndexLength", out var value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetInt32()
+            : null;
+    public long? OffsetIndexOffset =>
+        _metadata.TryGetProperty("offsetIndexOffset", out var value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetInt64()
+            : null;
+    public int? OffsetIndexLength =>
+        _metadata.TryGetProperty("offsetIndexLength", out var value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetInt32()
+            : null;
+    public ColumnIndex? ColumnIndex =>
+        _metadata.TryGetProperty("columnIndex", out var value) && value.ValueKind == JsonValueKind.Object
+            ? ColumnIndex.Create(value)
+            : null;
+    public OffsetIndex? OffsetIndex =>
+        _metadata.TryGetProperty("offsetIndex", out var value) && value.ValueKind == JsonValueKind.Object
+            ? new OffsetIndex(value)
+            : null;
     public bool IsStatsSet => _metadata.GetProperty("statistics").ValueKind != JsonValueKind.Null;
     public long NumValues => _metadata.GetProperty("numValues").GetInt64();
     public Statistics? Statistics => IsStatsSet ? Statistics.Create(_metadata.GetProperty("statistics")) : null;

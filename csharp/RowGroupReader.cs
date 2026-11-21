@@ -37,6 +37,10 @@ public sealed class RowGroupReader : IDisposable
         return new BloomFilter(bitset, _schema.Column(columnIndex).TypeLength);
     }
 
+    public ColumnIndex? GetColumnIndex(int i) => MetaData.GetColumnIndex(i);
+
+    public OffsetIndex? GetOffsetIndex(int i) => MetaData.GetOffsetIndex(i);
+
     public ColumnReader Column(int i)
     {
         if ((uint)i >= (uint)_schema.NumColumns) throw new ArgumentOutOfRangeException(nameof(i));

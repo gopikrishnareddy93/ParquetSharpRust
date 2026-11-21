@@ -96,6 +96,12 @@ public sealed unsafe class ParquetFileReader : IDisposable
             groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant, ReadBloomFilter, _logicalTypeFactory, _logicalReadConverterFactory);
     }
 
+    public ColumnIndex? GetColumnIndex(int rowGroupIndex, int columnIndex) =>
+        RowGroup(rowGroupIndex).GetColumnIndex(columnIndex);
+
+    public OffsetIndex? GetOffsetIndex(int rowGroupIndex, int columnIndex) =>
+        RowGroup(rowGroupIndex).GetOffsetIndex(columnIndex);
+
     public void Close() => Dispose();
 
     public void Dispose()
