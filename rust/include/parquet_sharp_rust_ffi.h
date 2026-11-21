@@ -41,11 +41,14 @@ typedef struct PsrOptions {
   uint8_t dictionary;
   uint8_t statistics;
   uint8_t page_checksum;
+  uint8_t bloom_filter_enabled;
   uint64_t page_size;
   uint64_t dictionary_size;
   uint64_t batch_size;
   uint64_t row_group_length;
   uint32_t writer_version;
+  double bloom_filter_fpp;
+  uint64_t bloom_filter_ndv;
 } PsrOptions;
 
 typedef int32_t (*WriteCallback)(void *context, const uint8_t *data, size_t length);
@@ -73,6 +76,18 @@ typedef struct PsrColumnOptions {
    * 0 inherits, 1 disables, 2 enables.
    */
   uint8_t write_page_index;
+  /**
+   * 0 inherits, 1 disables, 2 enables.
+   */
+  uint8_t bloom_filter;
+  /**
+   * <= 0.0 inherits the global FPP.
+   */
+  double bloom_filter_fpp;
+  /**
+   * 0 inherits the global NDV.
+   */
+  uint64_t bloom_filter_ndv;
 } PsrColumnOptions;
 
 typedef struct PsrColumnEncoding {
@@ -371,6 +386,41 @@ int32_t psr_variant_validate(const uint8_t *metadata,
                              const uint8_t *value,
                              size_t value_length,
                              char **error);
+
+int32_t psr_reader_bloom_filter(const uint8_t *data,
+                                size_t data_length,
+                                uint32_t row_group_index,
+                                uint32_t column_index,
+                                uint8_t **result,
+                                size_t *result_length,
+                                char **error);
+
+int32_t psr_reader_bloom_filter_with_decryption(const uint8_t *data,
+                                                size_t data_length,
+                                                uint32_t row_group_index,
+                                                uint32_t column_index,
+                                                const struct PsrDecryptionOptions *decryption_options,
+                                                uint8_t **result,
+                                                size_t *result_length,
+                                                char **error);
+
+int32_t psr_bloom_filter_hash(const uint8_t *value,
+                              size_t value_length,
+                              uint64_t *hash,
+                              char **error);
+
+int32_t psr_bloom_filter_find_hash(const uint8_t *bitset,
+                                   size_t bitset_length,
+                                   uint64_t hash,
+                                   uint8_t *found,
+                                   char **error);
+
+int32_t psr_bloom_filter_check(const uint8_t *bitset,
+                               size_t bitset_length,
+                               const uint8_t *value,
+                               size_t value_length,
+                               uint8_t *found,
+                               char **error);
 
 void psr_reader_buffer_free(uint8_t *data, size_t data_length);
 

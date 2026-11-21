@@ -64,6 +64,14 @@ public sealed class ColumnChunkMetaData : IDisposable
     public Statistics? Statistics => IsStatsSet ? Statistics.Create(_metadata.GetProperty("statistics")) : null;
     public long TotalCompressedSize => _metadata.GetProperty("totalCompressedSize").GetInt64();
     public long TotalUncompressedSize => _metadata.GetProperty("totalUncompressedSize").GetInt64();
+    public long? BloomFilterOffset =>
+        _metadata.TryGetProperty("bloomFilterOffset", out var offset) && offset.ValueKind != JsonValueKind.Null
+            ? offset.GetInt64()
+            : null;
+    public long? BloomFilterLength =>
+        _metadata.TryGetProperty("bloomFilterLength", out var length) && length.ValueKind != JsonValueKind.Null
+            ? length.GetInt64()
+            : null;
     public PhysicalType Type => _metadata.GetProperty("physicalType").GetString() switch
     {
         "BOOLEAN" => PhysicalType.Boolean,

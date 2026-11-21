@@ -12,6 +12,7 @@ public sealed class RowGroupReader : IDisposable
         int rowGroupIndex,
         Func<int, int, JsonDocument> readColumn,
         Func<int, int, VariantValue?[]> readVariant,
+        Func<int, int, byte[]>? readBloomFilter = null,
         LogicalTypeFactory? logicalTypeFactory = null,
         LogicalReadConverterFactory? logicalReadConverterFactory = null)
     {
@@ -20,11 +21,21 @@ public sealed class RowGroupReader : IDisposable
         _rowGroupIndex = rowGroupIndex;
         _readColumn = readColumn;
         _readVariant = readVariant;
+        _readBloomFilter = readBloomFilter;
         _logicalTypeFactory = logicalTypeFactory ?? LogicalTypeFactory.Default;
         _logicalReadConverterFactory = logicalReadConverterFactory ?? LogicalReadConverterFactory.Default;
     }
 
     public RowGroupMetaData MetaData => new RowGroupMetaData(_metadata, _schema);
+
+    public BloomFilter? GetBloomFilter(int columnIndex)
+    {
+        if ((uint)columnIndex >= (uint)_schema.NumColumns) throw new ArgumentOutOfRangeException(nameof(columnIndex));
+        if (_readBloomFilter == null) return null;
+        var bitset = _readBloomFilter(_rowGroupIndex, columnIndex);
+        if (bitset.Length == 0) return null;
+        return new BloomFilter(bitset, _schema.Column(columnIndex).TypeLength);
+    }
 
     public ColumnReader Column(int i)
     {
@@ -137,6 +148,7 @@ public sealed class RowGroupReader : IDisposable
     private readonly int _rowGroupIndex;
     private readonly Func<int, int, JsonDocument> _readColumn;
     private readonly Func<int, int, VariantValue?[]> _readVariant;
+    private readonly Func<int, int, byte[]>? _readBloomFilter;
     private readonly LogicalTypeFactory _logicalTypeFactory;
     private readonly LogicalReadConverterFactory _logicalReadConverterFactory;
 }

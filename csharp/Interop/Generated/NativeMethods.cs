@@ -78,6 +78,9 @@ namespace ParquetSharpRust.Interop.Generated
         [NativeTypeName("uint8_t")]
         public byte page_checksum;
 
+        [NativeTypeName("uint8_t")]
+        public byte bloom_filter_enabled;
+
         [NativeTypeName("uint64_t")]
         public ulong page_size;
 
@@ -92,6 +95,11 @@ namespace ParquetSharpRust.Interop.Generated
 
         [NativeTypeName("uint32_t")]
         public uint writer_version;
+
+        public double bloom_filter_fpp;
+
+        [NativeTypeName("uint64_t")]
+        public ulong bloom_filter_ndv;
     }
 
     internal unsafe partial struct PsrColumnOptions
@@ -116,6 +124,14 @@ namespace ParquetSharpRust.Interop.Generated
 
         [NativeTypeName("uint8_t")]
         public byte write_page_index;
+
+        [NativeTypeName("uint8_t")]
+        public byte bloom_filter;
+
+        public double bloom_filter_fpp;
+
+        [NativeTypeName("uint64_t")]
+        public ulong bloom_filter_ndv;
     }
 
     internal unsafe partial struct PsrColumnEncoding
@@ -359,6 +375,26 @@ namespace ParquetSharpRust.Interop.Generated
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("int32_t")]
         public static extern int psr_variant_validate([NativeTypeName("const uint8_t *")] byte* metadata, [NativeTypeName("size_t")] nuint metadata_length, [NativeTypeName("const uint8_t *")] byte* value, [NativeTypeName("size_t")] nuint value_length, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_reader_bloom_filter([NativeTypeName("const uint8_t *")] byte* data, [NativeTypeName("size_t")] nuint data_length, [NativeTypeName("uint32_t")] uint row_group_index, [NativeTypeName("uint32_t")] uint column_index, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_reader_bloom_filter_with_decryption([NativeTypeName("const uint8_t *")] byte* data, [NativeTypeName("size_t")] nuint data_length, [NativeTypeName("uint32_t")] uint row_group_index, [NativeTypeName("uint32_t")] uint column_index, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption_options, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_bloom_filter_hash([NativeTypeName("const uint8_t *")] byte* value, [NativeTypeName("size_t")] nuint value_length, [NativeTypeName("uint64_t *")] ulong* hash, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_bloom_filter_find_hash([NativeTypeName("const uint8_t *")] byte* bitset, [NativeTypeName("size_t")] nuint bitset_length, [NativeTypeName("uint64_t")] ulong hash, [NativeTypeName("uint8_t *")] byte* found, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_bloom_filter_check([NativeTypeName("const uint8_t *")] byte* bitset, [NativeTypeName("size_t")] nuint bitset_length, [NativeTypeName("const uint8_t *")] byte* value, [NativeTypeName("size_t")] nuint value_length, [NativeTypeName("uint8_t *")] byte* found, [NativeTypeName("char **")] sbyte** error);
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void psr_reader_buffer_free([NativeTypeName("uint8_t *")] byte* data, [NativeTypeName("size_t")] nuint data_length);

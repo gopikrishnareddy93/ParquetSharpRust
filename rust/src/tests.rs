@@ -73,18 +73,24 @@ fn version_six_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(size_of::<usize>(), 8);
     assert_eq!(size_of::<PsrType>(), 36);
     assert_eq!(std::mem::offset_of!(PsrType, unit), 28);
-    assert_eq!(size_of::<PsrOptions>(), 56);
+    assert_eq!(size_of::<PsrOptions>(), 72);
     assert_eq!(std::mem::offset_of!(PsrOptions, page_checksum), 10);
+    assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_enabled), 11);
     assert_eq!(std::mem::offset_of!(PsrOptions, page_size), 16);
-    assert_eq!(crate::psr_abi_version(), 6);
+    assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_fpp), 56);
+    assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_ndv), 64);
+    assert_eq!(crate::psr_abi_version(), 7);
     assert_eq!(size_of::<PsrColumn>(), 80);
     assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json), 64);
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json_length), 72);
     assert_eq!(size_of::<PsrColumnEncoding>(), 24);
     assert_eq!(std::mem::offset_of!(PsrColumnEncoding, encoding), 16);
-    assert_eq!(size_of::<PsrColumnOptions>(), 32);
+    assert_eq!(size_of::<PsrColumnOptions>(), 48);
     assert_eq!(std::mem::offset_of!(PsrColumnOptions, write_page_index), 26);
+    assert_eq!(std::mem::offset_of!(PsrColumnOptions, bloom_filter), 27);
+    assert_eq!(std::mem::offset_of!(PsrColumnOptions, bloom_filter_fpp), 32);
+    assert_eq!(std::mem::offset_of!(PsrColumnOptions, bloom_filter_ndv), 40);
     assert_eq!(size_of::<PsrSortingColumn>(), 8);
     assert_eq!(std::mem::offset_of!(PsrSortingColumn, descending), 4);
     assert_eq!(std::mem::offset_of!(PsrSortingColumn, nulls_first), 5);
@@ -250,6 +256,9 @@ fn ffi_required_groups_roundtrip_values_paths_and_schema_tree() {
         dictionary: 0,
         statistics: 0,
         write_page_index: 0,
+        bloom_filter: 0,
+        bloom_filter_fpp: 0.0,
+        bloom_filter_ndv: 0,
     };
     let options = PsrOptions {
         compression: 0,
@@ -692,6 +701,9 @@ fn per_column_page_indexes_write_only_the_selected_column_indexes_and_offsets() 
                 dictionary: None,
                 statistics: if global { Some(false) } else { None },
                 page_index: Some(!global),
+                bloom_filter: None,
+                bloom_filter_fpp: None,
+                bloom_filter_ndv: None,
             }],
             WriterAdvancedOptions {
                 write_page_index: global,
@@ -1627,3 +1639,117 @@ fn close_followed_by_close_with_metadata_returns_cached_snapshot() {
         );
     }
 }
+
+#[test]
+fn bloom_filter_writing_metadata_reading_and_xxhash_probing_round_trip() {
+    use crate::writer_properties::{ColumnOptions, PsrOptions, WriterAdvancedOptions};
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "id".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "no_bloom".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ],
+        PsrOptions {
+            bloom_filter_enabled: 1,
+            bloom_filter_fpp: 0.001,
+            bloom_filter_ndv: 256,
+            ..Default::default()
+        },
+        "bloom-test".into(),
+        vec![ColumnOptions {
+            path: "no_bloom".into(),
+            encoding: None,
+            compression: None,
+            compression_level: None,
+            dictionary: None,
+            statistics: None,
+            page_index: None,
+            bloom_filter: Some(false),
+            bloom_filter_fpp: None,
+            bloom_filter_ndv: None,
+        }],
+        WriterAdvancedOptions::default(),
+    )
+    .unwrap();
+
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    let first = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, first, &[101, 202, 303], &[]))
+        .unwrap();
+    let second = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, second, &[404, 505, 606], &[]))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let bytes = std::fs::read(output.path()).unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&crate::parquet_reader::metadata_json(&bytes, None).unwrap())
+            .unwrap();
+    let col0 = &metadata["rowGroups"][0]["columns"][0];
+    let col1 = &metadata["rowGroups"][0]["columns"][1];
+    assert!(col0["bloomFilterOffset"].as_i64().unwrap() > 0);
+    assert!(col0["bloomFilterLength"].as_i64().unwrap() > 0);
+    assert!(col1["bloomFilterOffset"].is_null());
+    assert!(col1["bloomFilterLength"].is_null());
+
+    let bitset = crate::parquet_reader::bloom_filter_bytes(&bytes, 0, 0, None).unwrap();
+    assert!(!bitset.is_empty());
+    assert!(
+        crate::parquet_reader::bloom_filter_bytes(&bytes, 0, 1, None)
+            .unwrap()
+            .is_empty()
+    );
+
+    for present in [101i32, 202, 303] {
+        let val_bytes = present.to_le_bytes();
+        assert!(crate::parquet_reader::bloom_filter_check(&bitset, &val_bytes).unwrap());
+        let hash = crate::parquet_reader::bloom_filter_hash(&val_bytes);
+        assert!(crate::parquet_reader::bloom_filter_find_hash(&bitset, hash).unwrap());
+    }
+    let absent_bytes = 999_999i32.to_le_bytes();
+    assert!(!crate::parquet_reader::bloom_filter_check(&bitset, &absent_bytes).unwrap());
+    let absent_hash = crate::parquet_reader::bloom_filter_hash(&absent_bytes);
+    assert!(!crate::parquet_reader::bloom_filter_find_hash(&bitset, absent_hash).unwrap());
+
+    // Also test long input (> 32 bytes) to exercise the 32-byte loop in bloom_filter_hash.
+    let long_input = [0x5Au8; 100];
+    let mut sbbf = parquet::bloom_filter::Sbbf::new_with_ndv_fpp(100, 0.001).unwrap();
+    sbbf.insert(&long_input[..]);
+    let mut long_bitset = Vec::new();
+    sbbf.write_bitset(&mut long_bitset).unwrap();
+    let long_hash = crate::parquet_reader::bloom_filter_hash(&long_input);
+    assert!(crate::parquet_reader::bloom_filter_find_hash(&long_bitset, long_hash).unwrap());
+    assert!(crate::parquet_reader::bloom_filter_check(&long_bitset, &long_input).unwrap());
+}
+

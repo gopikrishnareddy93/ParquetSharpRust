@@ -93,7 +93,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
         var groups = _metadata.RootElement.GetProperty("rowGroups");
         if ((uint)i >= (uint)groups.GetArrayLength()) throw new ArgumentOutOfRangeException(nameof(i));
         return new RowGroupReader(
-            groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant, _logicalTypeFactory, _logicalReadConverterFactory);
+            groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant, ReadBloomFilter, _logicalTypeFactory, _logicalReadConverterFactory);
     }
 
     public void Close() => Dispose();
@@ -175,6 +175,21 @@ public sealed unsafe class ParquetFileReader : IDisposable
                     dataPointer, dataLength, (uint)rowGroupIndex, (uint)firstColumnIndex,
                     optionsPointer, verifyChecksums, result, resultLength, error));
         return VariantValue.UnpackBatch(bytes);
+    }
+
+    private byte[] ReadBloomFilter(int rowGroupIndex, int columnIndex)
+    {
+        ThrowIfDisposed();
+        var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        return InvokeNativeReader(
+            data,
+            "Read Parquet Bloom filter",
+            "Bloom filter",
+            (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
+                byte** result, nuint* resultLength, sbyte** error) =>
+                Methods.psr_reader_bloom_filter_with_decryption(
+                    dataPointer, dataLength, (uint)rowGroupIndex, (uint)columnIndex,
+                    optionsPointer, result, resultLength, error));
     }
 
     private delegate int NativeBufferReader(

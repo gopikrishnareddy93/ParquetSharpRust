@@ -14,6 +14,9 @@ public sealed class WriterProperties : IDisposable
         Version = builder.FormatVersion;
         WritePageIndex = builder.PageIndexEnabled;
         PageChecksumEnabled = builder.PageChecksum;
+        DefaultBloomFilterEnabled = builder.BloomFilterEnabled;
+        DefaultBloomFilterFpp = builder.DefaultBloomFilterFpp;
+        DefaultBloomFilterNdv = builder.DefaultBloomFilterNdv;
         StoreDecimalAsInteger = builder.DecimalAsInteger;
         Sorting = (SortingColumn[])builder.Sorting.Clone();
         DefaultStatisticsEnabled = builder.StatisticsEnabled; DataPageSize = builder.PageSize;
@@ -39,10 +42,19 @@ public sealed class WriterProperties : IDisposable
     public Encoding DictionaryIndexEncoding => ParquetSharpRust.Encoding.RleDictionary;
     public Encoding DictionaryPageEncoding => ParquetSharpRust.Encoding.Plain;
     public bool WritePageIndexForPath(ColumnPath path) => Options(path)?.PageIndex ?? WritePageIndex;
+    public bool BloomFilterEnabled(ColumnPath path) => Options(path)?.BloomFilter ?? DefaultBloomFilterEnabled;
+    public bool BloomFilterEnabled(string path) => BloomFilterEnabled(new ColumnPath(path ?? throw new ArgumentNullException(nameof(path))));
+    public double BloomFilterFpp(ColumnPath path) => Options(path)?.BloomFilterFpp ?? DefaultBloomFilterFpp;
+    public double BloomFilterFpp(string path) => BloomFilterFpp(new ColumnPath(path ?? throw new ArgumentNullException(nameof(path))));
+    public ulong BloomFilterNdv(ColumnPath path) => Options(path)?.BloomFilterNdv ?? DefaultBloomFilterNdv ?? (ulong)MaxRowGroupLength;
+    public ulong BloomFilterNdv(string path) => BloomFilterNdv(new ColumnPath(path ?? throw new ArgumentNullException(nameof(path))));
     public ParquetDataPageVersion DataPageVersion { get; }
     public ParquetVersion Version { get; }
     public bool WritePageIndex { get; }
     public bool PageChecksumEnabled { get; }
+    public bool DefaultBloomFilterEnabled { get; }
+    public double DefaultBloomFilterFpp { get; }
+    public ulong? DefaultBloomFilterNdv { get; }
     public bool StoreDecimalAsInteger { get; }
     public FileEncryptionProperties? FileEncryptionProperties { get; }
     public MemoryPool MemoryPool => throw new NotImplementedException();
