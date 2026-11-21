@@ -508,6 +508,21 @@ public sealed class TestWriterProperties
             Assert.Equal(new[] { 3L, 3L }, listSizeStats.RepetitionLevelHistogram);
             Assert.Equal(new[] { 0L, 1L, 5L }, listSizeStats.DefinitionLevelHistogram);
         }
+
+        if (level == SizeStatisticsLevel.PageAndColumnChunk)
+        {
+            Assert.Equal(new[] { 11L }, textChunk.OffsetIndex!.UnencodedByteArrayDataBytes);
+            Assert.Equal(new[] { 1L, 2L }, textChunk.ColumnIndex!.DefinitionLevelHistograms);
+            Assert.Equal(new[] { 3L, 3L }, listChunk.ColumnIndex!.RepetitionLevelHistograms);
+            Assert.Equal(new[] { 0L, 1L, 5L }, listChunk.ColumnIndex!.DefinitionLevelHistograms);
+        }
+        else
+        {
+            Assert.Null(textChunk.OffsetIndex!.UnencodedByteArrayDataBytes);
+            Assert.Null(textChunk.ColumnIndex!.DefinitionLevelHistograms);
+            Assert.Null(listChunk.ColumnIndex!.RepetitionLevelHistograms);
+            Assert.Null(listChunk.ColumnIndex!.DefinitionLevelHistograms);
+        }
     }
 
     [Fact]

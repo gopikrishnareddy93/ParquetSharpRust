@@ -868,27 +868,15 @@ impl ParquetFileWriter {
             use parquet::file::statistics::{Statistics as FStats, ValueStatistics};
             let stripped = match stats {
                 FStats::ByteArray(s) => Some(FStats::ByteArray(
-                    ValueStatistics::new(
-                        None,
-                        None,
-                        s.distinct_count(),
-                        s.null_count_opt(),
-                        false,
-                    )
-                    .with_min_is_exact(false)
-                    .with_max_is_exact(false),
+                    ValueStatistics::new(None, None, s.distinct_count(), s.null_count_opt(), false)
+                        .with_min_is_exact(false)
+                        .with_max_is_exact(false),
                 )),
                 FStats::FixedLenByteArray(s) => Some(FStats::FixedLenByteArray(
-                    ValueStatistics::new(
-                        None,
-                        None,
-                        s.distinct_count(),
-                        s.null_count_opt(),
-                        false,
-                    )
-                    .with_nan_count(s.nan_count_opt())
-                    .with_min_is_exact(false)
-                    .with_max_is_exact(false),
+                    ValueStatistics::new(None, None, s.distinct_count(), s.null_count_opt(), false)
+                        .with_nan_count(s.nan_count_opt())
+                        .with_min_is_exact(false)
+                        .with_max_is_exact(false),
                 )),
                 _ => None,
             };

@@ -1632,6 +1632,138 @@ fn close_followed_by_close_with_metadata_returns_cached_snapshot() {
 }
 
 #[test]
+fn page_index_metadata_json_serializes_column_and_offset_indexes_across_pages_and_encryption() {
+    use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
+    use parquet::encryption::decrypt::FileDecryptionProperties;
+    use parquet::encryption::encrypt::FileEncryptionProperties;
+
+    for encrypted in [false, true] {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let sink = Mutex::new(Sink {
+            file: output.reopen().unwrap(),
+            fail: false,
+            calls: 0,
+        });
+        let footer_key = vec![7u8; 16];
+        let encryption = encrypted.then(|| {
+            FileEncryptionProperties::builder(footer_key.clone())
+                .build()
+                .unwrap()
+        });
+        let mut writer = ParquetFileWriter::with_advanced_options_and_encryption(
+            CallbackSink {
+                context: &sink as *const _ as usize,
+                callback: write,
+                enabled: true,
+            },
+            vec![
+                ColumnDefinition {
+                    name: "id".into(),
+                    nullable: false,
+                    field_id: -1,
+                    data_type: crate::schema::PsrType {
+                        physical: 1,
+                        length: -1,
+                        ..Default::default()
+                    },
+                },
+                ColumnDefinition {
+                    name: "value".into(),
+                    nullable: true,
+                    field_id: -1,
+                    data_type: crate::schema::PsrType {
+                        physical: 4,
+                        length: -1,
+                        ..Default::default()
+                    },
+                },
+            ],
+            PsrOptions {
+                compression: 0,
+                dictionary: 0,
+                page_size: 64,
+                batch_size: 16,
+                ..Default::default()
+            },
+            "page-index-test".into(),
+            vec![],
+            WriterAdvancedOptions {
+                write_page_index: true,
+                ..Default::default()
+            },
+            encryption,
+        )
+        .unwrap();
+
+        let ids: Vec<i32> = (0..64).collect();
+        let mut defs = Vec::with_capacity(64);
+        let mut vals = Vec::new();
+        for i in 0..64 {
+            if i % 4 == 0 {
+                defs.push(0i16);
+            } else {
+                defs.push(1i16);
+                if i == 1 {
+                    vals.push(f64::NAN);
+                } else {
+                    vals.push((64 - i) as f64);
+                }
+            }
+        }
+        let mut val_bytes = Vec::with_capacity(vals.len() * 8);
+        for v in &vals {
+            val_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+
+        let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+        let col0 = writer.apply(|w| w.next_column(generation)).unwrap();
+        writer
+            .apply(|w| w.write_batch(generation, col0, &ids, &[]))
+            .unwrap();
+        let col1 = writer.apply(|w| w.next_column(generation)).unwrap();
+        writer
+            .apply(|w| w.write_encoded(generation, col1, &val_bytes, vals.len(), &defs))
+            .unwrap();
+        let writer_snapshot = writer
+            .apply(ParquetFileWriter::close_with_metadata)
+            .unwrap();
+
+        let bytes = std::fs::read(output.path()).unwrap();
+        let decryption = encrypted.then(|| {
+            FileDecryptionProperties::builder(footer_key)
+                .build()
+                .unwrap()
+        });
+        let reader_snapshot = crate::parquet_reader::metadata_json(&bytes, decryption).unwrap();
+        assert_eq!(writer_snapshot, reader_snapshot);
+
+        let parsed: serde_json::Value = serde_json::from_slice(&reader_snapshot).unwrap();
+        let col0_json = &parsed["rowGroups"][0]["columns"][0];
+        assert!(col0_json["columnIndexOffset"].as_i64().unwrap() > 0);
+        assert!(col0_json["columnIndexLength"].as_i64().unwrap() > 0);
+        assert!(col0_json["offsetIndexOffset"].as_i64().unwrap() > 0);
+        assert!(col0_json["offsetIndexLength"].as_i64().unwrap() > 0);
+
+        let col0_idx = &col0_json["columnIndex"];
+        assert_eq!(col0_idx["physicalType"], "INT32");
+        assert_eq!(col0_idx["boundaryOrder"], "ASCENDING");
+        let num_pages = col0_idx["nullPages"].as_array().unwrap().len();
+        assert!(num_pages >= 2, "expected multiple pages, got {num_pages}");
+        let off0_idx = &col0_json["offsetIndex"];
+        let locations = off0_idx["pageLocations"].as_array().unwrap();
+        assert_eq!(locations.len(), num_pages);
+        assert_eq!(locations[0]["firstRowIndex"], 0);
+        assert!(locations[1]["firstRowIndex"].as_i64().unwrap() > 0);
+
+        let col1_json = &parsed["rowGroups"][0]["columns"][1];
+        let col1_idx = &col1_json["columnIndex"];
+        assert_eq!(col1_idx["physicalType"], "DOUBLE");
+        let nan_counts = col1_idx["nanCounts"].as_array().unwrap();
+        assert_eq!(nan_counts[0], 1);
+    }
+}
+
+#[test]
 fn size_statistics_level_controls_chunk_and_page_index_size_statistics() {
     use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
     use bytes::Bytes;
@@ -1702,7 +1834,10 @@ fn size_statistics_level_controls_chunk_and_page_index_size_statistics() {
             assert_eq!(*size_stats, serde_json::Value::Null);
         } else {
             assert_eq!(size_stats["unencodedByteArrayDataBytes"], 9);
-            assert_eq!(size_stats["repetitionLevelHistogram"], serde_json::json!([]));
+            assert_eq!(
+                size_stats["repetitionLevelHistogram"],
+                serde_json::json!([])
+            );
             assert_eq!(
                 size_stats["definitionLevelHistogram"],
                 serde_json::json!([1, 2])
@@ -1715,7 +1850,10 @@ fn size_statistics_level_controls_chunk_and_page_index_size_statistics() {
         )
         .unwrap();
         let chunk = reader.metadata().row_group(0).column(0);
-        assert_eq!(chunk.unencoded_byte_array_data_bytes().is_some(), level != 0);
+        assert_eq!(
+            chunk.unencoded_byte_array_data_bytes().is_some(),
+            level != 0
+        );
         assert!(chunk.repetition_level_histogram().is_none());
         assert_eq!(chunk.definition_level_histogram().is_some(), level != 0);
 
@@ -1860,4 +1998,3 @@ fn max_statistics_size_nan_count_and_column_order_metadata() {
         assert_eq!(flt_stats["isMaxValueExact"], true);
     }
 }
-

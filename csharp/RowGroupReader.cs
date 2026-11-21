@@ -26,6 +26,10 @@ public sealed class RowGroupReader : IDisposable
 
     public RowGroupMetaData MetaData => new RowGroupMetaData(_metadata, _schema);
 
+    public ColumnIndex? GetColumnIndex(int i) => MetaData.GetColumnIndex(i);
+
+    public OffsetIndex? GetOffsetIndex(int i) => MetaData.GetOffsetIndex(i);
+
     public ColumnReader Column(int i)
     {
         if ((uint)i >= (uint)_schema.NumColumns) throw new ArgumentOutOfRangeException(nameof(i));

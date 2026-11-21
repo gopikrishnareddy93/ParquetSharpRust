@@ -1,0 +1,8 @@
+namespace ParquetSharpRust;
+
+public enum BoundaryOrder
+{
+    Unordered = 0,
+    Ascending = 1,
+    Descending = 2
+}

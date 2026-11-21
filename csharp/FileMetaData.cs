@@ -27,6 +27,12 @@ public sealed class FileMetaData : IDisposable, IEquatable<FileMetaData>
     public int NumRowGroups => _root.GetProperty("numRowGroups").GetInt32();
     public long NumRows => _root.GetProperty("numRows").GetInt64();
     public int NumSchemaElements => _root.GetProperty("numSchemaElements").GetInt32();
+    public RowGroupMetaData RowGroup(int i)
+    {
+        var groups = _root.GetProperty("rowGroups");
+        if ((uint)i >= (uint)groups.GetArrayLength()) throw new ArgumentOutOfRangeException(nameof(i));
+        return new RowGroupMetaData(groups[i], Schema);
+    }
     public SchemaDescriptor Schema => new SchemaDescriptor(GetColumns(),
         _root.GetProperty("schemaName").GetString() ?? "schema", _root.GetProperty("schemaTree"));
     public int Size => checked((int)_size);
