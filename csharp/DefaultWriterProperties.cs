@@ -18,4 +18,6 @@ public static class DefaultWriterProperties
     public static bool? EnableBloomFilter { get; set; }
     public static double? BloomFilterFpp { get; set; }
     public static ulong? BloomFilterNdv { get; set; }
+    public static ulong? MaxStatisticsSize { get; set; }
+    public static SizeStatisticsLevel? SizeStatisticsLevel { get; set; }
 }

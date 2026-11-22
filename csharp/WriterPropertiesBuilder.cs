@@ -112,8 +112,17 @@ public sealed class WriterPropertiesBuilder : IDisposable
     public WriterPropertiesBuilder BloomFilterNdv(ColumnPath path, ulong ndv) => BloomFilterNdv(Key(path), ndv);
     public WriterPropertiesBuilder BloomFilterNdv(ColumnPath path, long ndv) => BloomFilterNdv(Key(path), ndv);
     public WriterPropertiesBuilder MemoryPool(MemoryPool memoryPool) => throw new NotImplementedException();
-    public WriterPropertiesBuilder SetMaxStatisticsSize(ulong maxStatisticsSize) => throw new NotImplementedException();
-    public WriterPropertiesBuilder SetSizeStatisticsLevel(SizeStatisticsLevel level) => throw new NotImplementedException();
+    public WriterPropertiesBuilder SetMaxStatisticsSize(ulong maxStatisticsSize)
+    {
+        MaxStatisticsSize = maxStatisticsSize;
+        return this;
+    }
+    public WriterPropertiesBuilder SetSizeStatisticsLevel(SizeStatisticsLevel level)
+    {
+        if (!Enum.IsDefined(level)) throw new ArgumentOutOfRangeException(nameof(level));
+        SizeStatisticsLevel = level;
+        return this;
+    }
     public WriterPropertiesBuilder Encryption(FileEncryptionProperties fileEncryptionProperties)
     {
         FileEncryption = fileEncryptionProperties ?? throw new ArgumentNullException(nameof(fileEncryptionProperties));
@@ -233,6 +242,10 @@ public sealed class WriterPropertiesBuilder : IDisposable
         }
         if (DefaultWriterProperties.Version.HasValue)
             Version(DefaultWriterProperties.Version.Value);
+        if (DefaultWriterProperties.MaxStatisticsSize.HasValue)
+            SetMaxStatisticsSize(DefaultWriterProperties.MaxStatisticsSize.Value);
+        if (DefaultWriterProperties.SizeStatisticsLevel.HasValue)
+            SetSizeStatisticsLevel(DefaultWriterProperties.SizeStatisticsLevel.Value);
     }
     private static double ValidateFpp(double fpp)
     {
@@ -261,6 +274,8 @@ public sealed class WriterPropertiesBuilder : IDisposable
     internal double DefaultBloomFilterFpp = 0.05;
     internal ulong? DefaultBloomFilterNdv;
     internal bool DecimalAsInteger;
+    internal SizeStatisticsLevel SizeStatisticsLevel = SizeStatisticsLevel.PageAndColumnChunk;
+    internal ulong MaxStatisticsSize = 4096;
     internal WriterProperties.SortingColumn[] Sorting = Array.Empty<WriterProperties.SortingColumn>();
     internal int? Level;
     internal bool? DictionaryEnabled;

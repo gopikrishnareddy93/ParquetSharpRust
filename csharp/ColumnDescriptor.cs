@@ -15,6 +15,7 @@ public sealed class ColumnDescriptor
     {
         Nullable = node.Repetition == Repetition.Optional;
         SchemaNode = node;
+        ColumnOrder = node.ColumnOrder;
         if (PhysicalType != node.PhysicalType || !LogicalType.Equals(node.LogicalType))
             throw new NotSupportedException($"Unsupported physical/logical combination for schema leaf '{node.Name}'.");
     }
@@ -242,6 +243,14 @@ public sealed class ColumnDescriptor
             : unit?.Contains("NANO", StringComparison.OrdinalIgnoreCase) == true ? TimeUnit.Nanos
             : TimeUnit.Unknown;
         Adjusted = column.GetProperty("adjusted").GetBoolean();
+        ColumnOrder = column.TryGetProperty("columnOrder", out var columnOrder)
+            ? columnOrder.GetString() switch
+            {
+                "IEEE_754_TOTAL_ORDER" => ParquetSharpRust.ColumnOrder.Ieee754TotalOrder,
+                "UNDEFINED" => ParquetSharpRust.ColumnOrder.Undefined,
+                _ => ParquetSharpRust.ColumnOrder.TypeDefinedOrder
+            }
+            : ParquetSharpRust.ColumnOrder.TypeDefinedOrder;
         _maxDefinitionLevel = column.GetProperty("maxDefinitionLevel").GetInt16();
         _maxRepetitionLevel = column.GetProperty("maxRepetitionLevel").GetInt16();
     }
@@ -257,7 +266,7 @@ public sealed class ColumnDescriptor
     public SortOrder SortOrder => Logical is 12 or 13 ? SortOrder.Unknown
         : Logical is 3 or 11 ? SortOrder.Signed
         : Physical == 5 || Physical == 6 || Logical == 1 && !Signed ? SortOrder.Unsigned : SortOrder.Signed;
-    public ColumnOrder ColumnOrder => ParquetSharpRust.ColumnOrder.TypeDefinedOrder;
+    public ColumnOrder ColumnOrder { get; } = ParquetSharpRust.ColumnOrder.TypeDefinedOrder;
     public Schema.Node SchemaNode { get; internal set; } = null!;
     public (Type physicalType, Type logicalType, Type elementType) GetSystemTypes(LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride) =>
         GetSystemTypes(typeFactory, columnLogicalTypeOverride, false);

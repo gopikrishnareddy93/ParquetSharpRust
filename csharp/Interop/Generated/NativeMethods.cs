@@ -81,6 +81,9 @@ namespace ParquetSharpRust.Interop.Generated
         [NativeTypeName("uint8_t")]
         public byte bloom_filter_enabled;
 
+        [NativeTypeName("uint8_t")]
+        public byte size_statistics_level;
+
         [NativeTypeName("uint64_t")]
         public ulong page_size;
 
@@ -92,6 +95,9 @@ namespace ParquetSharpRust.Interop.Generated
 
         [NativeTypeName("uint64_t")]
         public ulong row_group_length;
+
+        [NativeTypeName("uint64_t")]
+        public ulong max_statistics_size;
 
         [NativeTypeName("uint32_t")]
         public uint writer_version;

@@ -18,6 +18,8 @@ public sealed class WriterProperties : IDisposable
         DefaultBloomFilterFpp = builder.DefaultBloomFilterFpp;
         DefaultBloomFilterNdv = builder.DefaultBloomFilterNdv;
         StoreDecimalAsInteger = builder.DecimalAsInteger;
+        SizeStatisticsLevel = builder.SizeStatisticsLevel;
+        DefaultMaxStatisticsSize = builder.MaxStatisticsSize;
         Sorting = (SortingColumn[])builder.Sorting.Clone();
         DefaultStatisticsEnabled = builder.StatisticsEnabled; DataPageSize = builder.PageSize;
         DictionaryPagesizeLimit = builder.DictionarySize; MaxRowGroupLength = builder.RowGroupLength;
@@ -58,13 +60,18 @@ public sealed class WriterProperties : IDisposable
     public bool StoreDecimalAsInteger { get; }
     public FileEncryptionProperties? FileEncryptionProperties { get; }
     public MemoryPool MemoryPool => throw new NotImplementedException();
-    public SizeStatisticsLevel SizeStatisticsLevel => throw new NotImplementedException();
-    public ulong MaxStatisticsSize(ColumnPath path) => throw new NotImplementedException();
+    public SizeStatisticsLevel SizeStatisticsLevel { get; }
+    public ulong MaxStatisticsSize(ColumnPath path)
+    {
+        _ = WriterPropertiesBuilder.Key(path);
+        return DefaultMaxStatisticsSize;
+    }
 
     public SortingColumn[] SortingColumns() => (SortingColumn[])Sorting.Clone();
     private ColumnOptions? Options(ColumnPath path) => Columns.TryGetValue(WriterPropertiesBuilder.Key(path), out var options) ? options : null;
     internal Compression Codec { get; }
     internal Encoding DefaultEncoding { get; }
+    internal ulong DefaultMaxStatisticsSize { get; }
     private SortingColumn[] Sorting { get; }
     internal int? Level { get; }
     internal bool? DefaultDictionaryEnabled { get; }

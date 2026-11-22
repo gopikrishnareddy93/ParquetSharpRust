@@ -42,10 +42,12 @@ typedef struct PsrOptions {
   uint8_t statistics;
   uint8_t page_checksum;
   uint8_t bloom_filter_enabled;
+  uint8_t size_statistics_level;
   uint64_t page_size;
   uint64_t dictionary_size;
   uint64_t batch_size;
   uint64_t row_group_length;
+  uint64_t max_statistics_size;
   uint32_t writer_version;
   double bloom_filter_fpp;
   uint64_t bloom_filter_ndv;

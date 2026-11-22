@@ -15,8 +15,18 @@ public class Statistics : IDisposable
         ? -1 : _metadata.GetProperty("distinctCount").GetInt64();
     public bool HasMinMax => _metadata.GetProperty("min").ValueKind != JsonValueKind.Null &&
         _metadata.GetProperty("max").ValueKind != JsonValueKind.Null;
+    public bool HasNanCount => _metadata.TryGetProperty("nanCount", out var prop)
+        && prop.ValueKind == JsonValueKind.Number;
+    public bool IsMaxValueExact => _metadata.TryGetProperty("isMaxValueExact", out var prop)
+        && prop.ValueKind == JsonValueKind.True;
+    public bool IsMinValueExact => _metadata.TryGetProperty("isMinValueExact", out var prop)
+        && prop.ValueKind == JsonValueKind.True;
     public virtual object MaxUntyped => Decode("max");
     public virtual object MinUntyped => Decode("min");
+    public long? NanCount => _metadata.TryGetProperty("nanCount", out var prop)
+        && prop.ValueKind == JsonValueKind.Number
+        ? prop.GetInt64()
+        : null;
     public long NullCount => _metadata.GetProperty("nullCount").ValueKind == JsonValueKind.Null
         ? -1 : _metadata.GetProperty("nullCount").GetInt64();
     public long NumValues => _metadata.GetProperty("numValues").GetInt64();

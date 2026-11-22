@@ -34,13 +34,8 @@ public sealed class TestUnimplementedApiPlaceholders
     {
         using var builder = new WriterPropertiesBuilder();
         Assert.Throws<NotImplementedException>(() => builder.MemoryPool(null!));
-        Assert.Throws<NotImplementedException>(() => builder.SetMaxStatisticsSize(1024));
-        Assert.Throws<NotImplementedException>(() => builder.SetSizeStatisticsLevel(SizeStatisticsLevel.None));
 
         using var properties = builder.Build();
-        using var path = new ColumnPath("value");
-        Assert.Throws<NotImplementedException>(() => properties.MaxStatisticsSize(path));
         Assert.Throws<NotImplementedException>(() => properties.MemoryPool);
-        Assert.Throws<NotImplementedException>(() => properties.SizeStatisticsLevel);
     }
 }

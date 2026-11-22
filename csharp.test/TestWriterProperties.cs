@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using ParquetSharpRust.Schema;
 using Xunit;
 
 namespace ParquetSharpRust.Test;
@@ -374,12 +375,18 @@ public sealed class TestWriterProperties
         Assert.Equal(reference.DictionaryPagesizeLimit, ours.DictionaryPagesizeLimit);
         Assert.Equal(reference.MaxRowGroupLength, ours.MaxRowGroupLength);
         Assert.Equal(reference.WriteBatchSize, ours.WriteBatchSize);
+        Assert.Equal((SizeStatisticsLevel)reference.SizeStatisticsLevel, ours.SizeStatisticsLevel);
+        using var colPath = new ColumnPath("value");
+        using var refColPath = new ParquetSharp.Schema.ColumnPath("value");
+        Assert.Equal(reference.MaxStatisticsSize(refColPath), ours.MaxStatisticsSize(colPath));
         Assert.Equal(ParquetVersion.PARQUET_2_LATEST, ours.Version);
         Assert.Equal(Encoding.RleDictionary, ours.DictionaryIndexEncoding);
         Assert.Equal(Encoding.Plain, ours.DictionaryPageEncoding);
         using var versionOne = new WriterPropertiesBuilder().Version(ParquetVersion.PARQUET_1_0).Build();
         Assert.Equal(ParquetVersion.PARQUET_1_0, versionOne.Version);
         Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder().DataPagesize(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new WriterPropertiesBuilder().SetSizeStatisticsLevel((SizeStatisticsLevel)99));
+        Assert.Throws<ArgumentNullException>(() => ours.MaxStatisticsSize(null!));
         Assert.Throws<ArgumentException>(() => new WriterPropertiesBuilder().CompressionLevel(3).Build());
         Assert.Throws<ArgumentException>(() => new WriterPropertiesBuilder().Compression(Compression.Lz4).CompressionLevel(1).Build());
         Assert.Throws<ArgumentException>(() => new WriterPropertiesBuilder().Compression(Compression.Lz4Frame).CompressionLevel(1).Build());
@@ -406,5 +413,239 @@ public sealed class TestWriterProperties
         writer.WriteBatch(new[] { 1, 2, 3 });
         Assert.Throws<ParquetException>(() => writer.WriteBatch(new[] { 4 }));
         Assert.Throws<InvalidOperationException>(() => file.Close());
+    }
+
+    [Theory]
+    [InlineData(SizeStatisticsLevel.None)]
+    [InlineData(SizeStatisticsLevel.ColumnChunk)]
+    [InlineData(SizeStatisticsLevel.PageAndColumnChunk)]
+    public void SizeStatisticsLevelControlsChunkAndPageIndexSizeStatistics(SizeStatisticsLevel level)
+    {
+        try
+        {
+            DefaultWriterProperties.SizeStatisticsLevel = level;
+            DefaultWriterProperties.MaxStatisticsSize = 2048;
+
+            using var defaulted = new WriterPropertiesBuilder().Build();
+            using var path = new ColumnPath("text");
+            Assert.Equal(level, defaulted.SizeStatisticsLevel);
+            Assert.Equal(2048UL, defaulted.MaxStatisticsSize(path));
+
+            using var ignoredDefaults = WriterProperties.GetDefaultWriterProperties();
+            Assert.Equal(SizeStatisticsLevel.PageAndColumnChunk, ignoredDefaults.SizeStatisticsLevel);
+            Assert.Equal(4096UL, ignoredDefaults.MaxStatisticsSize(path));
+        }
+        finally
+        {
+            DefaultWriterProperties.SizeStatisticsLevel = null;
+            DefaultWriterProperties.MaxStatisticsSize = null;
+        }
+
+        using var properties = new WriterPropertiesBuilder()
+            .EnableWritePageIndex()
+            .SetSizeStatisticsLevel(level)
+            .Build();
+        using var schema = new GroupNode("schema", Repetition.Required, new Node[]
+        {
+            new PrimitiveNode("text", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray),
+            new PrimitiveNode("num", Repetition.Optional, LogicalType.None(), PhysicalType.Int32),
+            new GroupNode("items", Repetition.Optional, new Node[]
+            {
+                new GroupNode("list", Repetition.Repeated, new Node[]
+                {
+                    new PrimitiveNode("element", Repetition.Required, LogicalType.None(), PhysicalType.Int32)
+                })
+            }, LogicalType.List())
+        });
+
+        using var stream = new MemoryStream();
+        using (var writer = new ParquetFileWriter(stream, schema, properties, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<string?>().WriteBatch(new[] { "hello", null, "world!" });
+            group.NextColumn().LogicalWriter<int?>().WriteBatch(new int?[] { 10, null, 20 });
+            group.NextColumn().LogicalWriter<int[]>().WriteBatch(new[]
+            {
+                new[] { 1, 2 },
+                Array.Empty<int>(),
+                new[] { 3, 4, 5 }
+            });
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(stream.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var textChunk = rowGroup.MetaData.GetColumnChunkMetaData(0);
+        using var numChunk = rowGroup.MetaData.GetColumnChunkMetaData(1);
+        using var listChunk = rowGroup.MetaData.GetColumnChunkMetaData(2);
+
+        if (level == SizeStatisticsLevel.None)
+        {
+            Assert.Null(textChunk.SizeStatistics);
+            Assert.Null(numChunk.SizeStatistics);
+            Assert.Null(listChunk.SizeStatistics);
+        }
+        else
+        {
+            var textSizeStats = textChunk.SizeStatistics!;
+            Assert.NotNull(textSizeStats);
+            Assert.True(textSizeStats.IsValid);
+            Assert.Equal(11L, textSizeStats.UnencodedByteArrayDataBytes);
+            Assert.Empty(textSizeStats.RepetitionLevelHistogram);
+            Assert.Equal(new[] { 1L, 2L }, textSizeStats.DefinitionLevelHistogram);
+
+            var numSizeStats = numChunk.SizeStatistics!;
+            Assert.NotNull(numSizeStats);
+            Assert.True(numSizeStats.IsValid);
+            Assert.Null(numSizeStats.UnencodedByteArrayDataBytes);
+            Assert.Empty(numSizeStats.RepetitionLevelHistogram);
+            Assert.Equal(new[] { 1L, 2L }, numSizeStats.DefinitionLevelHistogram);
+
+            var listSizeStats = listChunk.SizeStatistics!;
+            Assert.NotNull(listSizeStats);
+            Assert.True(listSizeStats.IsValid);
+            Assert.Null(listSizeStats.UnencodedByteArrayDataBytes);
+            Assert.Equal(new[] { 3L, 3L }, listSizeStats.RepetitionLevelHistogram);
+            Assert.Equal(new[] { 0L, 1L, 5L }, listSizeStats.DefinitionLevelHistogram);
+        }
+
+        if (level == SizeStatisticsLevel.PageAndColumnChunk)
+        {
+            Assert.Equal(new[] { 11L }, textChunk.OffsetIndex!.UnencodedByteArrayDataBytes);
+            Assert.Equal(new[] { 1L, 2L }, textChunk.ColumnIndex!.DefinitionLevelHistograms);
+            Assert.Equal(new[] { 3L, 3L }, listChunk.ColumnIndex!.RepetitionLevelHistograms);
+            Assert.Equal(new[] { 0L, 1L, 5L }, listChunk.ColumnIndex!.DefinitionLevelHistograms);
+        }
+        else
+        {
+            Assert.Null(textChunk.OffsetIndex!.UnencodedByteArrayDataBytes);
+            Assert.Null(textChunk.ColumnIndex!.DefinitionLevelHistograms);
+            Assert.Null(listChunk.ColumnIndex!.RepetitionLevelHistograms);
+            Assert.Null(listChunk.ColumnIndex!.DefinitionLevelHistograms);
+        }
+    }
+
+    [Fact]
+    public void MaxStatisticsSizeNanCountExactFlagsAndColumnOrderRoundTrip()
+    {
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, ColumnOrder.IEEE_754_TOTAL_ORDER);
+        Assert.Equal(2, (int)ColumnOrder.Ieee754TotalOrder);
+
+        using var customPrimitive = new PrimitiveNode(
+            "custom_flt",
+            Repetition.Required,
+            LogicalType.None(),
+            PhysicalType.Float,
+            -1,
+            -1,
+            ColumnOrder.Ieee754TotalOrder);
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, customPrimitive.ColumnOrder);
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, ((PrimitiveNode)customPrimitive.DeepClone()).ColumnOrder);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PrimitiveNode(
+            "invalid",
+            Repetition.Required,
+            LogicalType.None(),
+            PhysicalType.Float,
+            -1,
+            -1,
+            (ColumnOrder)99));
+
+        using var truncatedProps = new WriterPropertiesBuilder()
+            .SetMaxStatisticsSize(4)
+            .Build();
+        using var truncatedStream = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+            truncatedStream,
+            new Column[]
+            {
+                new Column<string?>("text"),
+                new Column<float>("flt"),
+                new Column<double>("dbl"),
+                new Column<Half>("f16"),
+                new Column<Int96>("int96_col"),
+                new Column<int>("int_col")
+            },
+            null,
+            truncatedProps,
+            leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<string?>().WriteBatch(new[] { "aaaa", null, "bbbb", "zzzz_truncated" });
+            group.NextColumn().LogicalWriter<float>().WriteBatch(new[] { -1.5f, float.NaN, 3.25f, float.NaN });
+            group.NextColumn().LogicalWriter<double>().WriteBatch(new[] { 2.0, double.NaN, 0.5, -4.0 });
+            group.NextColumn().LogicalWriter<Half>().WriteBatch(new[] { (Half)1.0f, (Half)2.0f, (Half)2.5f, (Half)3.0f });
+            group.NextColumn().LogicalWriter<Int96>().WriteBatch(new[] { new Int96(1, 2, 3), new Int96(4, 5, 6), new Int96(6, 7, 8), new Int96(7, 8, 9) });
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 1, 2, 3, 4 });
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(truncatedStream.ToArray()));
+        var schema = reader.FileMetaData.Schema;
+        Assert.Equal(ColumnOrder.TypeDefinedOrder, schema.Column(0).ColumnOrder);
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, schema.Column(1).ColumnOrder);
+        Assert.Equal(ColumnOrder.IEEE_754_TOTAL_ORDER, schema.Column(2).ColumnOrder);
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, schema.Column(3).ColumnOrder);
+        Assert.Equal(ColumnOrder.Undefined, schema.Column(4).ColumnOrder);
+        Assert.Equal(ColumnOrder.TypeDefinedOrder, schema.Column(5).ColumnOrder);
+
+        Assert.Equal(ColumnOrder.TypeDefinedOrder, ((PrimitiveNode)schema.ColumnRoot(0)).ColumnOrder);
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, ((PrimitiveNode)schema.ColumnRoot(1)).ColumnOrder);
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, ((PrimitiveNode)schema.ColumnRoot(2)).ColumnOrder);
+        Assert.Equal(ColumnOrder.Ieee754TotalOrder, ((PrimitiveNode)schema.ColumnRoot(3)).ColumnOrder);
+        Assert.Equal(ColumnOrder.Undefined, ((PrimitiveNode)schema.ColumnRoot(4)).ColumnOrder);
+        Assert.Equal(ColumnOrder.TypeDefinedOrder, ((PrimitiveNode)schema.ColumnRoot(5)).ColumnOrder);
+
+        using var rowGroup = reader.RowGroup(0);
+        using var textStats = Assert.IsType<Statistics<byte[]>>(rowGroup.MetaData.GetColumnChunkMetaData(0).Statistics);
+        Assert.True(textStats.HasMinMax);
+        Assert.True(textStats.IsMinValueExact);
+        Assert.False(textStats.IsMaxValueExact);
+        Assert.Equal(4, textStats.Min.Length);
+        Assert.Equal(4, textStats.Max.Length);
+        Assert.Equal(1L, textStats.NullCount);
+        Assert.False(textStats.HasNanCount);
+        Assert.Null(textStats.NanCount);
+
+        using var fltStats = Assert.IsType<Statistics<float>>(rowGroup.MetaData.GetColumnChunkMetaData(1).Statistics);
+        Assert.True(fltStats.HasMinMax);
+        Assert.True(fltStats.IsMinValueExact);
+        Assert.True(fltStats.IsMaxValueExact);
+        Assert.Equal(-1.5f, fltStats.Min);
+        Assert.Equal(3.25f, fltStats.Max);
+        Assert.True(fltStats.HasNanCount);
+        Assert.Equal(2L, fltStats.NanCount);
+
+        using var dblStats = Assert.IsType<Statistics<double>>(rowGroup.MetaData.GetColumnChunkMetaData(2).Statistics);
+        Assert.True(dblStats.HasMinMax);
+        Assert.True(dblStats.IsMinValueExact);
+        Assert.True(dblStats.IsMaxValueExact);
+        Assert.Equal(-4.0, dblStats.Min);
+        Assert.Equal(2.0, dblStats.Max);
+        Assert.True(dblStats.HasNanCount);
+        Assert.Equal(1L, dblStats.NanCount);
+
+        using var zeroMaxProps = new WriterPropertiesBuilder()
+            .SetMaxStatisticsSize(0)
+            .Build();
+        using var zeroMaxStream = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+            zeroMaxStream,
+            new Column[] { new Column<string?>("text") },
+            null,
+            zeroMaxProps,
+            leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<string?>().WriteBatch(new[] { "aaaa", null, "zzzz" });
+            writer.Close();
+        }
+
+        using var zeroMaxReader = new ParquetFileReader(new MemoryStream(zeroMaxStream.ToArray()));
+        using var zeroMaxGroup = zeroMaxReader.RowGroup(0);
+        using var zeroMaxStats = Assert.IsType<Statistics<byte[]>>(zeroMaxGroup.MetaData.GetColumnChunkMetaData(0).Statistics);
+        Assert.False(zeroMaxStats.HasMinMax);
+        Assert.False(zeroMaxStats.IsMinValueExact);
+        Assert.False(zeroMaxStats.IsMaxValueExact);
+        Assert.Equal(1L, zeroMaxStats.NullCount);
     }
 }

@@ -277,6 +277,8 @@ pub(crate) struct ParquetFileWriter {
     column_properties: WriterPropertiesPtr,
     page_indexes: Vec<bool>,
     write_page_checksum: bool,
+    size_statistics_level: u8,
+    max_statistics_size: u64,
     in_memory_staging: bool,
     encrypted_schema: Option<Arc<Schema>>,
     slots: Vec<ColumnSlot>,
@@ -446,6 +448,8 @@ impl ParquetFileWriter {
             column_properties,
             page_indexes,
             write_page_checksum: options.page_checksum != 0,
+            size_statistics_level: options.size_statistics_level,
+            max_statistics_size: options.max_statistics_size,
             in_memory_staging: encryption.is_some(),
             encrypted_schema,
             slots: Vec::new(),
@@ -936,6 +940,51 @@ impl ParquetFileWriter {
             encoded.result.column_index = None;
             encoded.result.offset_index = None;
         }
+        if self.max_statistics_size == 0
+            && let Some(stats) = encoded.result.metadata.statistics().cloned()
+        {
+            use parquet::file::statistics::{Statistics as FStats, ValueStatistics};
+            let stripped = match stats {
+                FStats::ByteArray(s) => Some(FStats::ByteArray(
+                    ValueStatistics::new(None, None, s.distinct_count(), s.null_count_opt(), false)
+                        .with_min_is_exact(false)
+                        .with_max_is_exact(false),
+                )),
+                FStats::FixedLenByteArray(s) => Some(FStats::FixedLenByteArray(
+                    ValueStatistics::new(None, None, s.distinct_count(), s.null_count_opt(), false)
+                        .with_nan_count(s.nan_count_opt())
+                        .with_min_is_exact(false)
+                        .with_max_is_exact(false),
+                )),
+                _ => None,
+            };
+            if let Some(stripped) = stripped {
+                encoded.result.metadata = encoded
+                    .result
+                    .metadata
+                    .into_builder()
+                    .set_statistics(stripped)
+                    .build()?;
+            }
+        }
+        if self.size_statistics_level == 0 {
+            encoded.result.metadata = encoded
+                .result
+                .metadata
+                .into_builder()
+                .set_unencoded_byte_array_data_bytes(None)
+                .set_repetition_level_histogram(None)
+                .set_definition_level_histogram(None)
+                .build()?;
+        }
+        if self.size_statistics_level < 2 {
+            if let Some(ref mut offset_index) = encoded.result.offset_index {
+                offset_index.unencoded_byte_array_data_bytes = None;
+            }
+            if let Some(column_index) = encoded.result.column_index.take() {
+                encoded.result.column_index = Some(strip_column_index_histograms(column_index)?);
+            }
+        }
         Ok(encoded)
     }
 
@@ -976,15 +1025,131 @@ impl ParquetFileWriter {
             .file
             .as_mut()
             .ok_or_else(|| Error::State("writer is closed".into()))?;
-        let metadata = match file {
+        let mut metadata = match file {
             OutputBackend::Serialized(file) => file.finish()?,
             OutputBackend::Encrypted(file) => file.finish()?,
         };
+        if self.size_statistics_level == 0 {
+            let mut builder = metadata.into_builder();
+            let row_groups = builder
+                .take_row_groups()
+                .into_iter()
+                .map(|rg| {
+                    let columns = rg
+                        .columns()
+                        .iter()
+                        .cloned()
+                        .map(|col| {
+                            col.into_builder()
+                                .set_unencoded_byte_array_data_bytes(None)
+                                .set_repetition_level_histogram(None)
+                                .set_definition_level_histogram(None)
+                                .build()
+                        })
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    rg.into_builder().set_column_metadata(columns).build()
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for rg in row_groups {
+                builder = builder.add_row_group(rg);
+            }
+            metadata = builder.build();
+        }
         file.disable_sink();
         self.file = None;
         self.closed_metadata = Some(metadata.clone());
         Ok(metadata)
     }
+}
+
+fn strip_column_index_histograms(
+    column_index: parquet::file::page_index::column_index::ColumnIndexMetaData,
+) -> Result<parquet::file::page_index::column_index::ColumnIndexMetaData> {
+    use parquet::data_type::AsBytes;
+    use parquet::file::metadata::ColumnIndexBuilder;
+    use parquet::file::page_index::column_index::ColumnIndexMetaData;
+
+    let column_type = match &column_index {
+        ColumnIndexMetaData::BOOLEAN(_) => parquet::basic::Type::BOOLEAN,
+        ColumnIndexMetaData::INT32(_) => parquet::basic::Type::INT32,
+        ColumnIndexMetaData::INT64(_) => parquet::basic::Type::INT64,
+        ColumnIndexMetaData::INT96(_) => parquet::basic::Type::INT96,
+        ColumnIndexMetaData::FLOAT(_) => parquet::basic::Type::FLOAT,
+        ColumnIndexMetaData::DOUBLE(_) => parquet::basic::Type::DOUBLE,
+        ColumnIndexMetaData::BYTE_ARRAY(_) => parquet::basic::Type::BYTE_ARRAY,
+        ColumnIndexMetaData::FIXED_LEN_BYTE_ARRAY(_) => parquet::basic::Type::FIXED_LEN_BYTE_ARRAY,
+    };
+    let mut builder = ColumnIndexBuilder::new(column_type);
+    if let Some(order) = column_index.get_boundary_order() {
+        builder.set_boundary_order(order);
+    }
+    let num_pages = column_index.num_pages() as usize;
+    for page_idx in 0..num_pages {
+        let null_page = column_index.is_null_page(page_idx);
+        let null_count = column_index.null_count(page_idx).unwrap_or(0);
+        let nan_count = column_index.nan_count(page_idx);
+        let (min_bytes, max_bytes) = match &column_index {
+            ColumnIndexMetaData::BOOLEAN(idx) => (
+                idx.min_value(page_idx)
+                    .map(|v| vec![u8::from(*v)])
+                    .unwrap_or_default(),
+                idx.max_value(page_idx)
+                    .map(|v| vec![u8::from(*v)])
+                    .unwrap_or_default(),
+            ),
+            ColumnIndexMetaData::INT32(idx) => (
+                idx.min_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+                idx.max_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
+            ColumnIndexMetaData::INT64(idx) => (
+                idx.min_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+                idx.max_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
+            ColumnIndexMetaData::INT96(idx) => (
+                idx.min_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+                idx.max_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
+            ColumnIndexMetaData::FLOAT(idx) => (
+                idx.min_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+                idx.max_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
+            ColumnIndexMetaData::DOUBLE(idx) => (
+                idx.min_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+                idx.max_value(page_idx)
+                    .map(|v| v.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
+            ColumnIndexMetaData::BYTE_ARRAY(idx)
+            | ColumnIndexMetaData::FIXED_LEN_BYTE_ARRAY(idx) => (
+                idx.min_value(page_idx)
+                    .map(|v| v.to_vec())
+                    .unwrap_or_default(),
+                idx.max_value(page_idx)
+                    .map(|v| v.to_vec())
+                    .unwrap_or_default(),
+            ),
+        };
+        builder.append(null_page, min_bytes, max_bytes, null_count, nan_count);
+    }
+    Ok(builder.build()?)
 }
 
 impl Drop for ParquetFileWriter {

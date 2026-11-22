@@ -554,6 +554,15 @@ fn metadata_snapshot_json_with_column_kv(
         output.push_str(&column.max_def_level().to_string());
         output.push_str(",\"maxRepetitionLevel\":");
         output.push_str(&column.max_rep_level().to_string());
+        let column_order = match file.column_order(index) {
+            parquet::basic::ColumnOrder::TYPE_DEFINED_ORDER(_) => "TYPE_DEFINED_ORDER",
+            parquet::basic::ColumnOrder::IEEE_754_TOTAL_ORDER => "IEEE_754_TOTAL_ORDER",
+            parquet::basic::ColumnOrder::UNDEFINED
+            | parquet::basic::ColumnOrder::INT96_TIMESTAMP_ORDER
+            | parquet::basic::ColumnOrder::UNKNOWN => "UNDEFINED",
+        };
+        output.push_str(",\"columnOrder\":");
+        string(column_order, &mut output);
         output.push('}');
     }
     output.push_str("],\"rowGroups\":[");
@@ -698,7 +707,56 @@ fn metadata_snapshot_json_with_column_kv(
                 optional_bytes(statistics.min_bytes_opt(), &mut output);
                 output.push_str(",\"max\":");
                 optional_bytes(statistics.max_bytes_opt(), &mut output);
+                output.push_str(",\"isMinValueExact\":");
+                output.push_str(if statistics.min_is_exact() {
+                    "true"
+                } else {
+                    "false"
+                });
+                output.push_str(",\"isMaxValueExact\":");
+                output.push_str(if statistics.max_is_exact() {
+                    "true"
+                } else {
+                    "false"
+                });
+                output.push_str(",\"nanCount\":");
+                match statistics.nan_count_opt() {
+                    Some(count) => output.push_str(&count.to_string()),
+                    None => output.push_str("null"),
+                }
                 output.push('}');
+            } else {
+                output.push_str("null");
+            }
+            output.push_str(",\"sizeStatistics\":");
+            if chunk.unencoded_byte_array_data_bytes().is_some()
+                || chunk.repetition_level_histogram().is_some()
+                || chunk.definition_level_histogram().is_some()
+            {
+                output.push_str("{\"unencodedByteArrayDataBytes\":");
+                match chunk.unencoded_byte_array_data_bytes() {
+                    Some(bytes) => output.push_str(&bytes.to_string()),
+                    None => output.push_str("null"),
+                }
+                output.push_str(",\"repetitionLevelHistogram\":[");
+                if let Some(hist) = chunk.repetition_level_histogram() {
+                    for (idx, val) in hist.values().iter().enumerate() {
+                        if idx != 0 {
+                            output.push(',');
+                        }
+                        output.push_str(&val.to_string());
+                    }
+                }
+                output.push_str("],\"definitionLevelHistogram\":[");
+                if let Some(hist) = chunk.definition_level_histogram() {
+                    for (idx, val) in hist.values().iter().enumerate() {
+                        if idx != 0 {
+                            output.push(',');
+                        }
+                        output.push_str(&val.to_string());
+                    }
+                }
+                output.push_str("]}");
             } else {
                 output.push_str("null");
             }

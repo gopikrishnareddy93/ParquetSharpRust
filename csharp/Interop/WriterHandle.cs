@@ -64,10 +64,12 @@ internal sealed unsafe class WriterHandle : SafeHandle
                 statistics = properties.DefaultStatisticsEnabled ? (byte)1 : (byte)0,
                 page_checksum = properties.PageChecksumEnabled ? (byte)1 : (byte)0,
                 bloom_filter_enabled = properties.DefaultBloomFilterEnabled ? (byte)1 : (byte)0,
+                size_statistics_level = (byte)properties.SizeStatisticsLevel,
                 page_size = (ulong)properties.DataPageSize,
                 dictionary_size = (ulong)properties.DictionaryPagesizeLimit,
                 batch_size = (ulong)properties.WriteBatchSize,
                 row_group_length = (ulong)properties.MaxRowGroupLength,
+                max_statistics_size = properties.DefaultMaxStatisticsSize,
                 writer_version = (uint)properties.Version,
                 bloom_filter_fpp = properties.DefaultBloomFilterFpp,
                 bloom_filter_ndv = properties.DefaultBloomFilterNdv ?? 0UL
