@@ -388,6 +388,7 @@ fn schema_tree_json(node: &Type, column_index: &mut usize, output: &mut String) 
         let logical = match info.logical_type_ref() {
             Some(LogicalType::List) => "list",
             Some(LogicalType::Map) => "map",
+            Some(LogicalType::File) => "file",
             Some(LogicalType::Variant(variant)) => {
                 specification_version = Some(variant.specification_version.unwrap_or(1));
                 "variant"

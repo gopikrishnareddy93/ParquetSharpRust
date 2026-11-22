@@ -342,10 +342,51 @@ public sealed class ColumnDescriptor
             {
                 ValidateVariantGroup(parent as GroupNode);
             }
+            else if (parent.LogicalType is FileLogicalType)
+            {
+                ValidateFileGroup(parent as GroupNode);
+            }
             else if (parent.LogicalType is not NoneLogicalType
                 || parent.Repetition == Repetition.Repeated
                     && parent.Parent?.LogicalType is not (ListLogicalType or MapLogicalType))
                 throw new NotSupportedException("Repeated groups must be children of canonical LIST or MAP groups.");
+        }
+    }
+
+    internal static void ValidateFileGroup(GroupNode? group)
+    {
+        if (group == null || group.Repetition == Repetition.Repeated || group.LogicalType is not FileLogicalType)
+            throw new NotSupportedException("File logical type requires a non-repeated group node.");
+        if (group.FieldCount == 0)
+            throw new ArgumentException($"Group '{group.Name}' must contain fields.");
+        for (var i = 0; i < group.FieldCount; ++i)
+        {
+            var field = group.Field(i);
+            if (field is not PrimitiveNode primitive)
+                throw new NotSupportedException($"FILE type field '{field.Name}' in group '{group.Name}' must be a primitive type.");
+            if (primitive.Repetition != Repetition.Optional)
+                throw new NotSupportedException($"FILE type field '{field.Name}' must be OPTIONAL in group '{group.Name}'.");
+            switch (primitive.Name)
+            {
+                case "uri":
+                case "content_type":
+                case "checksum":
+                    if (primitive.PhysicalType != PhysicalType.ByteArray || primitive.LogicalType is not StringLogicalType)
+                        throw new NotSupportedException($"FILE type field '{primitive.Name}' in group '{group.Name}' must be a STRING-annotated BYTE_ARRAY.");
+                    break;
+                case "offset":
+                case "size":
+                    if (primitive.PhysicalType != PhysicalType.Int64 || primitive.LogicalType is not NoneLogicalType)
+                        throw new NotSupportedException($"FILE type field '{primitive.Name}' in group '{group.Name}' must be an unannotated INT64.");
+                    break;
+                case "inline":
+                    if (primitive.PhysicalType != PhysicalType.ByteArray || primitive.LogicalType is not NoneLogicalType)
+                        throw new NotSupportedException($"FILE type field '{primitive.Name}' in group '{group.Name}' must be an unannotated BYTE_ARRAY.");
+                    break;
+                default:
+                    throw new NotSupportedException(
+                        $"FILE type group '{group.Name}' contains unrecognized field '{primitive.Name}'. Valid fields are: uri, offset, size, content_type, checksum, inline.");
+            }
         }
     }
 
@@ -444,7 +485,7 @@ public sealed class ColumnDescriptor
         get
         {
             for (var parent = SchemaNode?.Parent; parent?.Parent != null; parent = parent.Parent)
-                if (parent.Repetition == Repetition.Optional && parent.LogicalType is NoneLogicalType or VariantLogicalType)
+                if (parent.Repetition == Repetition.Optional && parent.LogicalType is NoneLogicalType or VariantLogicalType or FileLogicalType)
                     return true;
             return false;
         }
