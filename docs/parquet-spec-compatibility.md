@@ -44,9 +44,9 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | `UUID` | 2.4.0 | ✅ | ✅ | ✅ | `LogicalType.Uuid()` (`Guid` on 16-byte `FIXED_LEN_BYTE_ARRAY`) |
 | `FLOAT16` | 2.10.0 | ✅ | ✅ | ✅ | `LogicalType.Float16()` (`System.Half` on 2-byte `FIXED_LEN_BYTE_ARRAY`) |
 | `VARIANT` (v1, unshredded & shredded) | 2.11.0 | ✅ | ✅ | ✅ | `LogicalType.Variant(specificationVersion = 1)`, `VariantValue`, `RowGroupWriter.WriteVariant`, `RowGroupReader.ReadVariant` |
-| `GEOMETRY` (WKB, `crs`) | 2.11.0 | ❌ | ❌ | ✅ | [#15](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/15) — `LogicalTypeEnum.Geometry` (`17`) exists, but `GeometryLogicalType` and Rust FFI mappings are not yet implemented. |
-| `GEOGRAPHY` (WKB, `crs`, `algorithm`) | 2.11.0 | ❌ | ❌ | ✅ | [#15](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/15) — `LogicalTypeEnum.Geography` (`18`) exists, but `GeographyLogicalType`, `EdgeInterpolationAlgorithm`, and Rust FFI mappings are not yet implemented. |
-| `FILE` (`FileType` group annotation) | 2.14.0 | ❌ | ❌ | ✅ | [#18](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/18) — Supported in `parquet 60.1.0`; not yet exposed in C# `LogicalType` or Rust FFI. |
+| `GEOMETRY` (WKB, `crs`) | 2.11.0 | ✅ | ✅ | ✅ | `LogicalType.Geometry(string? crs = null)` (`GeometryLogicalType` on `BYTE_ARRAY`, physical `ByteArray` / logical `byte[]` / Arrow `BinaryArray`, and automatic `GeospatialStatistics` computation) |
+| `GEOGRAPHY` (WKB, `crs`, `algorithm`) | 2.11.0 | ✅ | ✅ | ✅ | `LogicalType.Geography(string? crs = null, EdgeInterpolationAlgorithm algorithm = EdgeInterpolationAlgorithm.Spherical)` (`GeographyLogicalType` on `BYTE_ARRAY`, `EdgeInterpolationAlgorithm`: `Spherical`, `Vincenty`, `Thomas`, `Andoyer`, `Karney`) |
+| `FILE` (`FileType` group annotation) | 2.14.0 | ✅ | ✅ | ✅ | `LogicalType.File()` (`FileLogicalType` on `Schema.GroupNode` with required `uri` `STRING` leaf and optional `offset` `INT64 >= 0`, `size` `INT64 >= 0`, and `data` `BYTE_ARRAY` leaves) |
 | `FINITE_VECTOR` (`FiniteVectorType` on 3-level list) | Post-2.14 | ❌ | ❌ | ❌ | Not yet in `parquet 60.1.0` or C# `LogicalType` (Arrow `FixedSizeListArray` uses a standard `LIST` group with Arrow schema metadata). |
 
 ---
@@ -105,7 +105,7 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | `Statistics` exactness flags (`is_min_value_exact`, `is_max_value_exact`) | 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.SetMaxStatisticsSize(ulong)`, `WriterProperties.MaxStatisticsSize(ColumnPath)`, and `Statistics.IsMinValueExact` / `Statistics.IsMaxValueExact`. |
 | `Statistics.nan_count` & `ColumnIndex.nan_counts` | 2.12.0+ | ✅ | ✅ | ✅ | `Statistics.HasNanCount`, `Statistics.NanCount`, `ColumnIndex.NanCounts`, and `ColumnIndex.GetNanCount(int pageIndex)`. |
 | `SizeStatistics` (`unencoded_byte_array_data_bytes`, level histograms) | 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.SetSizeStatisticsLevel(SizeStatisticsLevel)` (`None`, `ColumnChunk`, `PageAndColumnChunk`), `ColumnChunkMetaData.SizeStatistics` (`SizeStatistics`), `OffsetIndex.UnencodedByteArrayDataBytes`, and `ColumnIndex.RepetitionLevelHistograms` / `DefinitionLevelHistograms`. |
-| `GeospatialStatistics` (`BoundingBox`, `geospatial_types`) | 2.11.0 | ❌ | ❌ | ✅ | [#15](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/15) — Supported in `parquet 60.1.0`; not yet exposed on `ColumnChunkMetaData`. |
+| `GeospatialStatistics` (`BoundingBox`, `geospatial_types`) | 2.11.0 | ✅ | ✅ | ✅ | `ColumnChunkMetaData.GeospatialStatistics` (`GeospatialStatistics` with 2D/Z/M/ZM `BoundingBox` and distinct ISO WKB `GeospatialTypes` computed automatically when writing `GEOMETRY` columns). |
 | `SortingColumn` (`RowGroup.sorting_columns`) | 2.4.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.SortingColumns(...)`, `RowGroupMetaData.SortingColumns()`. |
 | `ColumnOrder.TYPE_DEFINED_ORDER` | 2.4.0 | ✅ | ✅ | ✅ | `ColumnOrder.TypeDefinedOrder` (`SortOrder.Signed`, `SortOrder.Unsigned`, `SortOrder.Unknown`). |
 | `ColumnOrder.IEEE_754_TOTAL_ORDER` | Post-2.12 | ✅ | 🟡 | 🟡 | `ColumnOrder.Ieee754TotalOrder` / `ColumnOrder.IEEE_754_TOTAL_ORDER` exposed on `ColumnOrder`, `ColumnDescriptor.ColumnOrder`, and `PrimitiveNode.ColumnOrder` (wired from `FileMetaData.column_orders`). |

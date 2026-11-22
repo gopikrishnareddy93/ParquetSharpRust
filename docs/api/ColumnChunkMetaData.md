@@ -24,6 +24,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `ColumnChunkMetaData` | `property ParquetSharp.Encoding[] Encodings { get; }` | ✓ | ✓ |
 | `ColumnChunkMetaData` | `property ParquetSharp.PageEncodingStats[] EncodingStats { get; }` | ✓ | ✓ |
 | `ColumnChunkMetaData` | `property long FileOffset { get; }` | ✓ | ✓ |
+| `ColumnChunkMetaData` | `property ParquetSharp.GeospatialStatistics? GeospatialStatistics { get; }` | ✗ | ✓ |
 | `ColumnChunkMetaData` | `property long? IndexPageOffset { get; }` | ✓ | ✓ |
 | `ColumnChunkMetaData` | `property bool IsStatsSet { get; }` | ✓ | ✓ |
 | `ColumnChunkMetaData` | `property IReadOnlyDictionary<string, string> KeyValueMetadata { get; }` | ✓ | ✓ |

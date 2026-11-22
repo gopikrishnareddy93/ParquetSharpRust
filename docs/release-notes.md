@@ -1,3 +1,11 @@
+# 0.8.0
+
+## Highlights
+
+- Added Parquet 2.11.0 `GEOMETRY` and `GEOGRAPHY` logical type support (`GeometryLogicalType`, `GeographyLogicalType`, `EdgeInterpolationAlgorithm`, `LogicalType.Geometry(string? crs = null)`, and `LogicalType.Geography(string? crs = null, EdgeInterpolationAlgorithm algorithm = EdgeInterpolationAlgorithm.Spherical)`) across `PrimitiveNode`, `Column<ByteArray>`, `SchemaDescriptor`, `ColumnDescriptor`, physical (`ByteArray` / `byte[]`), logical (`byte[]` / `byte[]?`), and Apache Arrow (`BinaryArray` / `BinaryType`) readers and writers.
+- Added `GeospatialStatistics` and `BoundingBox` (`XMin`, `XMax`, `YMin`, `YMax`, `ZMin`, `ZMax`, `MMin`, `MMax`, `GeospatialTypes`) on `ColumnChunkMetaData.GeospatialStatistics`, backed by a zero-dependency ISO WKB `GeoStatsAccumulatorFactory` in Rust that computes 2D/Z/M/ZM spatial bounding boxes and distinct WKB geometry type codes for `GEOMETRY` columns.
+- Added Parquet 2.14.0 `FILE` logical type support on group nodes (`LogicalTypeEnum.File = 20`, `FileLogicalType`, `LogicalType.File()`) with full schema round-trip and validation for external file reference groups (`uri` required `STRING` leaf plus optional `offset`, `size`, and `data` fields).
+
 # 0.7.0
 
 ## Highlights
