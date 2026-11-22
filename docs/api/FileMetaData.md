@@ -19,6 +19,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `FileMetaData` | `property int NumRowGroups { get; }` | ✓ | ✓ |
 | `FileMetaData` | `property long NumRows { get; }` | ✓ | ✓ |
 | `FileMetaData` | `property int NumSchemaElements { get; }` | ✓ | ✓ |
+| `FileMetaData` | `ParquetSharp.RowGroupMetaData RowGroup(int i)` | ✓ | ✓ |
 | `FileMetaData` | `property ParquetSharp.SchemaDescriptor Schema { get; }` | ✓ | ✓ |
 | `FileMetaData` | `property int Size { get; }` | ✓ | ✓ |
 | `FileMetaData` | `property ParquetSharp.ParquetVersion Version { get; }` | ✓ | ✓ |

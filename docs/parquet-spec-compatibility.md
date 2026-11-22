@@ -92,8 +92,8 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | Dictionary Page (`DictionaryPageHeader`) | 2.0.0 | ✅ | ✅ | ✅ | Type-based default policy (enabled for string/binary, disabled for numeric/temporal/UUID unless overridden). |
 | Page CRC32 Checksums (`PageHeader.crc`) | 2.0.0 / 2.6.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.EnablePageChecksum()` / `DisablePageChecksum()`, `DefaultWriterProperties.PageChecksumEnabled`, `WriterProperties.PageChecksumEnabled`, and `ReaderProperties.EnablePageChecksumVerification()` / `DisablePageChecksumVerification()` (`PageChecksumVerification`). |
 | Page Index Writing (`ColumnIndex` & `OffsetIndex`) | 2.4.0 | — | ✅ | ✅ | `WriterPropertiesBuilder.EnableWritePageIndex()` / `DisableWritePageIndex()` (globally and per column). |
-| Page Index Reading / Inspection (`ColumnIndex` & `OffsetIndex`) | 2.4.0 | ❌ | — | ✅ | [#22](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/22) — Supported in `parquet 60.1.0` (`ParquetMetaDataReader::with_page_index_policy`); not yet exposed on C# metadata APIs. |
-| Split-Block Bloom Filters (`BloomFilterHeader`, `XXHASH`) | 2.7.0 / 2.10.0 | ❌ | ❌ | ✅ | [#21](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/21) — Supported in `parquet 60.1.0` (`Sbbf`, `set_bloom_filter_enabled`); not yet exposed in `WriterPropertiesBuilder` or reader APIs. |
+| Page Index Reading / Inspection (`ColumnIndex` & `OffsetIndex`) | 2.4.0 | ✅ | — | ✅ | `ColumnIndex`, `ColumnIndex<TValue>`, `OffsetIndex`, `PageLocation`, `BoundaryOrder`, `ColumnChunkMetaData.ColumnIndex` / `OffsetIndex` (plus `ColumnIndexOffset`/`Length` and `OffsetIndexOffset`/`Length`), `RowGroupMetaData.GetColumnIndex` / `GetOffsetIndex`, `RowGroupReader.GetColumnIndex` / `GetOffsetIndex`, and `ParquetFileReader.GetColumnIndex` / `GetOffsetIndex`. |
+| Split-Block Bloom Filters (`BloomFilterHeader`, `XXHASH`) | 2.7.0 / 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.EnableBloomFilter` / `DisableBloomFilter` / `BloomFilterFpp` / `BloomFilterNdv` (globally and per column), `ColumnChunkMetaData.BloomFilterOffset` / `BloomFilterLength`, and `RowGroupReader.GetBloomFilter(int columnIndex)` returning `BloomFilter?` (`Contains`, `FindHash`, `ComputeHash`, `HashBytes`, `ByteSize`, `BlockCount`, `GetBitsetBytes`). |
 
 ---
 
@@ -102,13 +102,13 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | Feature | Spec Version | Read | Write | Underlying `parquet 60.1` | Tracking Issue & Notes |
 |---|---|:---:|:---:|:---:|---|
 | `Statistics` (`min_value`, `max_value`, `null_count`, `distinct_count`) | 2.4.0 | ✅ | ✅ | ✅ | `ColumnChunkMetaData.Statistics` (`Statistics<TValue>`), `EnableStatistics` / `DisableStatistics`. |
-| `Statistics` exactness flags (`is_min_value_exact`, `is_max_value_exact`) | 2.10.0 | ❌ | ❌ | ✅ | [#20](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/20) — `WriterPropertiesBuilder.SetMaxStatisticsSize(ulong)` throws `NotImplementedException`; exactness flags are not exposed on `Statistics`. |
-| `Statistics.nan_count` & `ColumnIndex.nan_counts` | 2.12.0+ | ❌ | ❌ | ✅ | [#20](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/20) — Supported in `parquet 60.1.0`; not yet exposed on `Statistics`. |
-| `SizeStatistics` (`unencoded_byte_array_data_bytes`, level histograms) | 2.10.0 | ❌ | ❌ | ✅ | [#20](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/20) — `SizeStatisticsLevel` enum exists, but `WriterPropertiesBuilder.SetSizeStatisticsLevel` throws `NotImplementedException` and `ColumnChunkMetaData` does not expose `SizeStatistics`. |
+| `Statistics` exactness flags (`is_min_value_exact`, `is_max_value_exact`) | 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.SetMaxStatisticsSize(ulong)`, `WriterProperties.MaxStatisticsSize(ColumnPath)`, and `Statistics.IsMinValueExact` / `Statistics.IsMaxValueExact`. |
+| `Statistics.nan_count` & `ColumnIndex.nan_counts` | 2.12.0+ | ✅ | ✅ | ✅ | `Statistics.HasNanCount`, `Statistics.NanCount`, `ColumnIndex.NanCounts`, and `ColumnIndex.GetNanCount(int pageIndex)`. |
+| `SizeStatistics` (`unencoded_byte_array_data_bytes`, level histograms) | 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.SetSizeStatisticsLevel(SizeStatisticsLevel)` (`None`, `ColumnChunk`, `PageAndColumnChunk`), `ColumnChunkMetaData.SizeStatistics` (`SizeStatistics`), `OffsetIndex.UnencodedByteArrayDataBytes`, and `ColumnIndex.RepetitionLevelHistograms` / `DefinitionLevelHistograms`. |
 | `GeospatialStatistics` (`BoundingBox`, `geospatial_types`) | 2.11.0 | ❌ | ❌ | ✅ | [#15](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/15) — Supported in `parquet 60.1.0`; not yet exposed on `ColumnChunkMetaData`. |
 | `SortingColumn` (`RowGroup.sorting_columns`) | 2.4.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.SortingColumns(...)`, `RowGroupMetaData.SortingColumns()`. |
 | `ColumnOrder.TYPE_DEFINED_ORDER` | 2.4.0 | ✅ | ✅ | ✅ | `ColumnOrder.TypeDefinedOrder` (`SortOrder.Signed`, `SortOrder.Unsigned`, `SortOrder.Unknown`). |
-| `ColumnOrder.IEEE_754_TOTAL_ORDER` | Post-2.12 | ❌ | ❌ | 🟡 | [#20](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/20) — `ColumnOrder` currently only defines `Undefined` and `TypeDefinedOrder` (legacy `INT96_TIMESTAMP_ORDER` is intentionally not planned). |
+| `ColumnOrder.IEEE_754_TOTAL_ORDER` | Post-2.12 | ✅ | 🟡 | 🟡 | `ColumnOrder.Ieee754TotalOrder` / `ColumnOrder.IEEE_754_TOTAL_ORDER` exposed on `ColumnOrder`, `ColumnDescriptor.ColumnOrder`, and `PrimitiveNode.ColumnOrder` (wired from `FileMetaData.column_orders`). |
 
 ---
 
@@ -121,8 +121,8 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | Legacy 1-level repeated primitives & 2-level `LIST` | 2.0.0 | 🟡 | ❌ | `Arrow.FileReader` supports reading legacy list layouts; low-level `ColumnReader`/`ColumnWriter` enforce canonical 3-level `LIST`/`MAP` (legacy layouts are intentionally not planned). |
 | `SchemaElement.field_id` (`FieldId`) | 2.0.0 | ✅ | ✅ | Preserved on `Node`, `GroupNode`, `PrimitiveNode`, and Arrow field metadata (`PARQUET:field_id`). |
 | File `key_value_metadata` | 2.0.0 | ✅ | ✅ | `ParquetFileWriter` `keyValueMetadata` argument and `FileMetaData.KeyValueMetadata`. |
-| Extended `RowGroupMetaData` fields (`total_compressed_size`, `file_offset`, `ordinal`) | 2.6.0 / 2.7.0 | ❌ | — | [#23](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/23) — Available in Rust `RowGroupMetaData`; not yet exposed on C# `RowGroupMetaData`. |
-| Extended `ColumnChunkMetaData` fields (`encoding_stats`, `key_value_metadata`, page/index offsets) | 2.4.0 / 2.7.0 | ❌ | — | [#23](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/23) — Available in Rust `ColumnChunkMetaData`; not yet exposed on C# `ColumnChunkMetaData`. |
+| Extended `RowGroupMetaData` fields (`total_compressed_size`, `file_offset`, `ordinal`) | 2.6.0 / 2.7.0 | ✅ | — | `RowGroupMetaData.TotalCompressedSize`, `RowGroupMetaData.FileOffset`, and `RowGroupMetaData.Ordinal` (plus `FileMetaData.RowGroup(int i)`). |
+| Extended `ColumnChunkMetaData` fields (`encoding_stats`, `key_value_metadata`, page/index offsets) | 2.4.0 / 2.7.0 | ✅ | — | `ColumnChunkMetaData.DataPageOffset`, `DictionaryPageOffset`, `IndexPageOffset`, `ColumnIndexOffset`, `ColumnIndexLength`, `OffsetIndexOffset`, `OffsetIndexLength`, `BloomFilterOffset`, `BloomFilterLength`, `EncodingStats` (`PageEncodingStats[]` / `PageType`), and `KeyValueMetadata`. |
 
 ---
 
@@ -136,5 +136,5 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | Encrypted footer & plaintext footer modes | 2.7.0 | ✅ | ✅ | ✅ | `FileEncryptionPropertiesBuilder.SetPlaintextFooter()` |
 | Uniform & per-column keys (`ColumnEncryptionProperties`) | 2.7.0 | ✅ | ✅ | ✅ | `ColumnEncryptionPropertiesBuilder`, `ColumnDecryptionPropertiesBuilder`, `DecryptionKeyRetriever` |
 | KMS Client (`IKmsClient`, `CryptoFactory`, internal key material `PKMT1`) | 2.7.0 | ✅ | ✅ | ✅ | `ParquetSharpRust.Encryption.CryptoFactory`, `KeyMaterial` |
-| Encrypted repeated columns on low-level `ColumnReader` | 2.7.0 | 🟡 | ✅ | ✅ | [#23](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/23) — Supported via `Arrow.FileReader`; low-level `ColumnReader` currently rejects encrypted repeated columns (`max_rep_level > 0`). |
+| Encrypted repeated columns on low-level `ColumnReader` | 2.7.0 | ✅ | ✅ | ✅ | Canonical 3-level `LIST` and `MAP` columns (including nested lists, lists of structs, and single-column `MAP` key/value projection) are supported across `ParquetFileWriter`, `ColumnReader`, and `Arrow.FileReader`. |
 | File AAD prefix, `AadPrefixVerifier`, `PlaintextFilesAllowed`, & `RotateMasterKeys` | 2.7.0 | ❌ | ❌ | 🟡 | [#24](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/24) — `FileAad`, `AadPrefixVerifier`, `PlaintextFilesAllowed` (supported in `parquet 60.1.0`), and `CryptoFactory.RotateMasterKeys` currently throw `NotImplementedException`. |

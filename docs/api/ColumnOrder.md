@@ -11,5 +11,7 @@ Framework base: `Enum` (framework-inherited members excluded).
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |
 |---|---|:---:|:---:|
 | `ColumnOrder` | Type declaration (enum) | ✓ | ✓ |
+| `ColumnOrder` | `const ParquetSharp.ColumnOrder IEEE_754_TOTAL_ORDER = 2` | ✗ | ✓ |
+| `ColumnOrder` | `const ParquetSharp.ColumnOrder Ieee754TotalOrder = 2` | ✗ | ✓ |
 | `ColumnOrder` | `const ParquetSharp.ColumnOrder TypeDefinedOrder = 1` | ✓ | ✓ |
 | `ColumnOrder` | `const ParquetSharp.ColumnOrder Undefined = 0` | ✓ | ✓ |

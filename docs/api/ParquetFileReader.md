@@ -19,6 +19,8 @@ Framework base: `object` (framework-inherited members excluded).
 | `ParquetFileReader` | `ParquetFileReader(string path, ParquetSharp.ReaderProperties readerProperties)` | ✓ | ✓ |
 | `ParquetFileReader` | `void Close()` | ✓ | ✓ |
 | `ParquetFileReader` | `void Dispose()` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetSharp.ColumnIndex? GetColumnIndex(int rowGroupIndex, int columnIndex)` | ✗ | ✓ |
+| `ParquetFileReader` | `ParquetSharp.OffsetIndex? GetOffsetIndex(int rowGroupIndex, int columnIndex)` | ✗ | ✓ |
 | `ParquetFileReader` | `ParquetSharp.RowGroupReader RowGroup(int i)` | ✓ | ✓ |
 | `ParquetFileReader` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |
 | `ParquetFileReader` | `property ParquetSharp.LogicalReadConverterFactory LogicalReadConverterFactory { get; set; }` | ✓ | ✓ |
