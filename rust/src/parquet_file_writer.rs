@@ -419,6 +419,7 @@ impl ParquetFileWriter {
         };
         let schema_descriptor = SchemaDescriptor::new(Arc::clone(&schema));
         let mut encrypted_schema = None;
+        crate::geospatial::ensure_geo_stats_accumulator_initialized();
         let file = if encryption.is_some() {
             let arrow_schema =
                 arrow_schema_for(Arc::clone(&schema), Arc::clone(&column_properties))?;

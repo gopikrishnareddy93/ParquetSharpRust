@@ -266,7 +266,7 @@ internal abstract class ArrowColumn
                     _ => ArrowTimeUnit.Microsecond
                 },
                 timestamp.IsAdjustedToUtc ? "UTC" : (string?)null),
-            BsonLogicalType => InferBinaryType(options),
+            BsonLogicalType or GeometryLogicalType or GeographyLogicalType => InferBinaryType(options),
             NoneLogicalType => descriptor.PhysicalType switch
             {
                 PhysicalType.Boolean => BooleanType.Default,

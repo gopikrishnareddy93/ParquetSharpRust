@@ -124,6 +124,10 @@ public sealed class ColumnChunkMetaData : IDisposable
         && sizeStatistics.ValueKind == JsonValueKind.Object
         ? ParquetSharpRust.SizeStatistics.FromJson(sizeStatistics)
         : null;
+    public GeospatialStatistics? GeospatialStatistics => _metadata.TryGetProperty("geospatialStatistics", out var geoStatistics)
+        && geoStatistics.ValueKind == JsonValueKind.Object
+        ? ParquetSharpRust.GeospatialStatistics.FromJson(geoStatistics)
+        : null;
     public Statistics? Statistics => IsStatsSet ? Statistics.Create(_metadata.GetProperty("statistics")) : null;
     public long TotalCompressedSize => _metadata.GetProperty("totalCompressedSize").GetInt64();
     public long TotalUncompressedSize => _metadata.GetProperty("totalUncompressedSize").GetInt64();

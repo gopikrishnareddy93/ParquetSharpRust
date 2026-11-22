@@ -83,12 +83,12 @@ public class LogicalTypeFactory
             return (logicalType, DefaultPhysicalTypeMapping[descriptor.PhysicalType]);
         if (columnLogicalTypeOverride == null && descriptor.Logical == 6 && descriptor.Unit != TimeUnit.Nanos && !TimeAsTimeOnly)
             return (typeof(TimeSpan), descriptor.Unit == TimeUnit.Millis ? typeof(int) : typeof(long));
-        if (logicalType != typeof(decimal) && logicalType != typeof(decimal?) && !TryGetParquetTypes(logicalType, out _))
-            throw new NotSupportedException($"Logical type {logicalType} is not supported by this factory.");
         if (logicalType == typeof(ByteArray) || logicalType == typeof(ByteArray?))
             return (logicalType, typeof(ByteArray));
         if (logicalType == typeof(FixedLenByteArray) || logicalType == typeof(FixedLenByteArray?))
             return (logicalType, typeof(FixedLenByteArray));
+        if (logicalType != typeof(decimal) && logicalType != typeof(decimal?) && !TryGetParquetTypes(logicalType, out _))
+            throw new NotSupportedException($"Logical type {logicalType} is not supported by this factory.");
         return (logicalType, DefaultPhysicalTypeMapping[descriptor.PhysicalType]);
     }
 

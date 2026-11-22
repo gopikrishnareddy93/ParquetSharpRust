@@ -27,6 +27,8 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         NullLogicalType => LogicalTypeEnum.Nil,
         VariantLogicalType => LogicalTypeEnum.Variant,
         FileLogicalType => LogicalTypeEnum.File,
+        GeometryLogicalType => LogicalTypeEnum.Geometry,
+        GeographyLogicalType => LogicalTypeEnum.Geography,
         _ => throw new InvalidOperationException("Unsupported logical type.")
     };
 
@@ -40,9 +42,25 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
             (TimeLogicalType left, TimeLogicalType right) => left.IsAdjustedToUtc == right.IsAdjustedToUtc && left.TimeUnit == right.TimeUnit,
             (IntLogicalType left, IntLogicalType right) => left.BitWidth == right.BitWidth && left.IsSigned == right.IsSigned,
             (VariantLogicalType left, VariantLogicalType right) => left.SpecificationVersion == right.SpecificationVersion,
+            (GeometryLogicalType left, GeometryLogicalType right) => string.Equals(left.Crs, right.Crs, StringComparison.Ordinal),
+            (GeographyLogicalType left, GeographyLogicalType right) => string.Equals(left.Crs, right.Crs, StringComparison.Ordinal) && left.Algorithm == right.Algorithm,
             _ => true
         };
     }
+
+    public override bool Equals(object? obj) => obj is LogicalType other && Equals(other);
+
+    public override int GetHashCode() => this switch
+    {
+        DecimalLogicalType d => HashCode.Combine(Type, d.Precision, d.Scale),
+        TimestampLogicalType ts => HashCode.Combine(Type, ts.IsAdjustedToUtc, ts.TimeUnit),
+        TimeLogicalType t => HashCode.Combine(Type, t.IsAdjustedToUtc, t.TimeUnit),
+        IntLogicalType i => HashCode.Combine(Type, i.BitWidth, i.IsSigned),
+        VariantLogicalType v => HashCode.Combine(Type, v.SpecificationVersion),
+        GeometryLogicalType g => HashCode.Combine(Type, g.Crs),
+        GeographyLogicalType g => HashCode.Combine(Type, g.Crs, g.Algorithm),
+        _ => Type.GetHashCode()
+    };
 
     public override string ToString() => this switch
     {
@@ -51,6 +69,12 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         TimeLogicalType time => $"Time(isAdjustedToUTC={Boolean(time.IsAdjustedToUtc)}, timeUnit={UnitName(time.TimeUnit)})",
         TimestampLogicalType timestamp => $"Timestamp(isAdjustedToUTC={Boolean(timestamp.IsAdjustedToUtc)}, timeUnit={UnitName(timestamp.TimeUnit)}, is_from_converted_type={Boolean(timestamp.IsFromConvertedType)}, force_set_converted_type={Boolean(timestamp.ForceSetConvertedType)})",
         VariantLogicalType variant => FormattableString.Invariant($"Variant({variant.SpecificationVersion})"),
+        GeometryLogicalType geometry => string.IsNullOrEmpty(geometry.Crs)
+            ? "Geometry"
+            : $"Geometry(crs={geometry.Crs})",
+        GeographyLogicalType geography => string.IsNullOrEmpty(geography.Crs)
+            ? $"Geography(algorithm={geography.Algorithm})"
+            : $"Geography(crs={geography.Crs}, algorithm={geography.Algorithm})",
         UuidLogicalType => "UUID",
         JsonLogicalType => "JSON",
         BsonLogicalType => "BSON",
@@ -91,6 +115,11 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
     public static LogicalType Variant(sbyte specificationVersion = VariantLogicalType.DefaultSpecificationVersion) =>
         new VariantLogicalType(specificationVersion);
     public static LogicalType File() => new FileLogicalType();
+    public static GeometryLogicalType Geometry(string? crs = null) => new GeometryLogicalType(crs);
+    public static GeographyLogicalType Geography(
+        string? crs = null,
+        EdgeInterpolationAlgorithm algorithm = EdgeInterpolationAlgorithm.Spherical) =>
+        new GeographyLogicalType(crs, algorithm);
 
     internal LogicalType Clone() => this switch
     {
@@ -112,6 +141,8 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         NullLogicalType => Null(),
         VariantLogicalType variant => Variant(variant.SpecificationVersion),
         FileLogicalType => File(),
+        GeometryLogicalType geometry => Geometry(geometry.Crs),
+        GeographyLogicalType geography => Geography(geography.Crs, geography.Algorithm),
         _ => None()
     };
 
@@ -203,3 +234,37 @@ public sealed class VariantLogicalType : LogicalType
 
     public sbyte SpecificationVersion { get; }
 }
+
+public enum EdgeInterpolationAlgorithm
+{
+    Spherical = 0,
+    Vincenty = 1,
+    Thomas = 2,
+    Andoyer = 3,
+    Karney = 4
+}
+
+public sealed class GeometryLogicalType : LogicalType
+{
+    internal GeometryLogicalType(string? crs = null)
+        => Crs = string.IsNullOrEmpty(crs) ? null : crs;
+
+    public string? Crs { get; }
+}
+
+public sealed class GeographyLogicalType : LogicalType
+{
+    internal GeographyLogicalType(
+        string? crs = null,
+        EdgeInterpolationAlgorithm algorithm = EdgeInterpolationAlgorithm.Spherical)
+    {
+        if (!System.Enum.IsDefined(typeof(EdgeInterpolationAlgorithm), algorithm))
+            throw new ArgumentOutOfRangeException(nameof(algorithm), $"Unsupported edge interpolation algorithm: {algorithm}.");
+        Crs = string.IsNullOrEmpty(crs) ? null : crs;
+        Algorithm = algorithm;
+    }
+
+    public string? Crs { get; }
+    public EdgeInterpolationAlgorithm Algorithm { get; }
+}
+

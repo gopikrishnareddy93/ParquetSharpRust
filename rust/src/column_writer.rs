@@ -247,6 +247,7 @@ impl ColumnWriter {
         in_memory: bool,
         write_page_checksum: bool,
     ) -> Result<Self> {
+        crate::geospatial::ensure_geo_stats_accumulator_initialized();
         let staging = StagingStorage::Memory {
             buffer: Vec::new(),
             allow_spill: !in_memory,
