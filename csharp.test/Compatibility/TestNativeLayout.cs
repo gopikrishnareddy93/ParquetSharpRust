@@ -12,12 +12,18 @@ public sealed class TestNativeLayout
     {
         Assert.Equal(8, IntPtr.Size);
         AssertLayout("PsrType", 36, "unit", 28);
-        AssertLayout("PsrOptions", 56, "page_checksum", 10);
-        AssertLayout("PsrOptions", 56, "writer_version", 48);
+        AssertLayout("PsrOptions", 72, "page_checksum", 10);
+        AssertLayout("PsrOptions", 72, "bloom_filter_enabled", 11);
+        AssertLayout("PsrOptions", 72, "writer_version", 48);
+        AssertLayout("PsrOptions", 72, "bloom_filter_fpp", 56);
+        AssertLayout("PsrOptions", 72, "bloom_filter_ndv", 64);
         AssertLayout("PsrColumn", 80, "data_type", 24);
         AssertLayout("PsrColumn", 80, "schema_json", 64);
-        AssertLayout("PsrColumnOptions", 32, "dictionary", 24);
-        AssertLayout("PsrColumnOptions", 32, "write_page_index", 26);
+        AssertLayout("PsrColumnOptions", 48, "dictionary", 24);
+        AssertLayout("PsrColumnOptions", 48, "write_page_index", 26);
+        AssertLayout("PsrColumnOptions", 48, "bloom_filter", 27);
+        AssertLayout("PsrColumnOptions", 48, "bloom_filter_fpp", 32);
+        AssertLayout("PsrColumnOptions", 48, "bloom_filter_ndv", 40);
         AssertLayout("PsrColumnEncoding", 24, "encoding", 16);
         AssertLayout("PsrSortingColumn", 8, "descending", 4);
         AssertLayout("PsrColumnKey", 48, "metadata_length", 40);

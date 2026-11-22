@@ -6,6 +6,7 @@ use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::basic::{BoundaryOrder, ConvertedType, LogicalType, Repetition};
+use parquet::bloom_filter::Sbbf;
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
 use parquet::data_type::{
     AsBytes, ByteArray, ByteArrayType, DataType, DoubleType, FixedLenByteArray,
@@ -623,6 +624,16 @@ fn metadata_snapshot_json_with_column_kv(
             output.push_str(&chunk.compressed_size().to_string());
             output.push_str(",\"totalUncompressedSize\":");
             output.push_str(&chunk.uncompressed_size().to_string());
+            output.push_str(",\"bloomFilterOffset\":");
+            match chunk.bloom_filter_offset() {
+                Some(offset) => output.push_str(&offset.to_string()),
+                None => output.push_str("null"),
+            }
+            output.push_str(",\"bloomFilterLength\":");
+            match chunk.bloom_filter_length() {
+                Some(length) => output.push_str(&length.to_string()),
+                None => output.push_str("null"),
+            }
             output.push_str(",\"encodings\":[");
             for (encoding_index, encoding) in chunk.encodings().enumerate() {
                 if encoding_index != 0 {
@@ -1924,4 +1935,163 @@ fn append_float(value: f64, output: &mut String) {
     } else {
         string("-Infinity", output);
     }
+}
+
+pub(crate) fn bloom_filter_bytes(
+    data: &[u8],
+    row_group_index: usize,
+    column_index: usize,
+    decryption: Option<Arc<FileDecryptionProperties>>,
+) -> Result<Vec<u8>> {
+    validate_input(data)?;
+    let bytes = Bytes::copy_from_slice(data);
+    let metadata = ParquetMetaDataReader::new()
+        .with_decryption_properties(decryption)
+        .parse_and_finish(&bytes)?;
+    if row_group_index >= metadata.num_row_groups() {
+        return Err(Error::Argument("row group index is out of range".into()));
+    }
+    let row_group = metadata.row_group(row_group_index);
+    if column_index >= row_group.num_columns() {
+        return Err(Error::Argument("column index is out of range".into()));
+    }
+    let column = row_group.column(column_index);
+    match Sbbf::read_from_column_chunk(column, &bytes)? {
+        Some(sbbf) => {
+            let mut bitset = Vec::new();
+            sbbf.write_bitset(&mut bitset)?;
+            Ok(bitset)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+pub(crate) fn bloom_filter_hash(value: &[u8]) -> u64 {
+    let (chunks, mut rem) = value.as_chunks::<32>();
+    let mut h64 = if !chunks.is_empty() {
+        let mut v1 = PRIME64_1.wrapping_add(PRIME64_2);
+        let mut v2 = PRIME64_2;
+        let mut v3 = 0u64;
+        let mut v4 = 0u64.wrapping_sub(PRIME64_1);
+        for chunk in chunks {
+            v1 = xxh64_round(v1, u64::from_le_bytes(chunk[0..8].try_into().unwrap()));
+            v2 = xxh64_round(v2, u64::from_le_bytes(chunk[8..16].try_into().unwrap()));
+            v3 = xxh64_round(v3, u64::from_le_bytes(chunk[16..24].try_into().unwrap()));
+            v4 = xxh64_round(v4, u64::from_le_bytes(chunk[24..32].try_into().unwrap()));
+        }
+        let mut h64 = v1
+            .rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+        h64 = xxh64_merge_round(h64, v1);
+        h64 = xxh64_merge_round(h64, v2);
+        h64 = xxh64_merge_round(h64, v3);
+        h64 = xxh64_merge_round(h64, v4);
+        h64
+    } else {
+        PRIME64_5
+    };
+
+    h64 = h64.wrapping_add(value.len() as u64);
+    while rem.len() >= 8 {
+        let k = xxh64_round(0, u64::from_le_bytes(rem[0..8].try_into().unwrap()));
+        h64 ^= k;
+        h64 = h64
+            .rotate_left(27)
+            .wrapping_mul(PRIME64_1)
+            .wrapping_add(PRIME64_4);
+        rem = &rem[8..];
+    }
+    if rem.len() >= 4 {
+        let k = (u32::from_le_bytes(rem[0..4].try_into().unwrap()) as u64).wrapping_mul(PRIME64_1);
+        h64 ^= k;
+        h64 = h64
+            .rotate_left(23)
+            .wrapping_mul(PRIME64_2)
+            .wrapping_add(PRIME64_3);
+        rem = &rem[4..];
+    }
+    for &b in rem {
+        let k = (b as u64).wrapping_mul(PRIME64_5);
+        h64 ^= k;
+        h64 = h64.rotate_left(11).wrapping_mul(PRIME64_1);
+    }
+
+    h64 ^= h64 >> 33;
+    h64 = h64.wrapping_mul(PRIME64_2);
+    h64 ^= h64 >> 29;
+    h64 = h64.wrapping_mul(PRIME64_3);
+    h64 ^= h64 >> 32;
+    h64
+}
+
+const PRIME64_1: u64 = 0x9E3779B185EBCA87;
+const PRIME64_2: u64 = 0xC2B2AE3D27D4EB4F;
+const PRIME64_3: u64 = 0x165667B19E3779F9;
+const PRIME64_4: u64 = 0x85EBCA77C2B2AE63;
+const PRIME64_5: u64 = 0x27D4EB2F165667C5;
+
+#[inline]
+fn xxh64_round(acc: u64, input: u64) -> u64 {
+    acc.wrapping_add(input.wrapping_mul(PRIME64_2))
+        .rotate_left(31)
+        .wrapping_mul(PRIME64_1)
+}
+
+#[inline]
+fn xxh64_merge_round(mut acc: u64, val: u64) -> u64 {
+    let val = xxh64_round(0, val);
+    acc ^= val;
+    acc.wrapping_mul(PRIME64_1).wrapping_add(PRIME64_4)
+}
+
+pub(crate) fn bloom_filter_check(bitset: &[u8], value: &[u8]) -> Result<bool> {
+    validate_bloom_filter_bitset(bitset)?;
+    let sbbf = Sbbf::new(bitset);
+    Ok(sbbf.check(value))
+}
+
+pub(crate) fn bloom_filter_find_hash(bitset: &[u8], hash: u64) -> Result<bool> {
+    validate_bloom_filter_bitset(bitset)?;
+    let num_blocks = bitset.len() / 32;
+    let block_index = (((hash >> 32).saturating_mul(num_blocks as u64)) >> 32) as usize;
+    let block_offset = block_index * 32;
+    let x = hash as u32;
+    const SALT: [u32; 8] = [
+        0x47b6137b_u32,
+        0x44974d91_u32,
+        0x8824ad5b_u32,
+        0xa2b7289d_u32,
+        0x705495c7_u32,
+        0x2df1424b_u32,
+        0x9efc4947_u32,
+        0x5c6bfb31_u32,
+    ];
+    for (i, &salt) in SALT.iter().enumerate() {
+        let word_offset = block_offset + i * 4;
+        let word = u32::from_le_bytes(
+            bitset[word_offset..word_offset + 4]
+                .try_into()
+                .expect("4-byte word slice"),
+        );
+        let y = x.wrapping_mul(salt) >> 27;
+        let mask = 1u32 << y;
+        if (word & mask) == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn validate_bloom_filter_bitset(bitset: &[u8]) -> Result<()> {
+    if bitset.len() < 32
+        || !bitset.len().is_multiple_of(32)
+        || !(bitset.len() / 32).is_power_of_two()
+    {
+        return Err(Error::Argument(
+            "Bloom filter bitset length must be a power-of-two multiple of 32 bytes".into(),
+        ));
+    }
+    Ok(())
 }

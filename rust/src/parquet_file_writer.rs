@@ -389,6 +389,9 @@ impl ParquetFileWriter {
                     dictionary: None,
                     statistics: None,
                     page_index: None,
+                    bloom_filter: None,
+                    bloom_filter_fpp: None,
+                    bloom_filter_ndv: None,
                 });
             }
         }

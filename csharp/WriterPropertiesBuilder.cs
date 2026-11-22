@@ -64,6 +64,53 @@ public sealed class WriterPropertiesBuilder : IDisposable
     public WriterPropertiesBuilder DisableStoreDecimalAsInteger() { DecimalAsInteger = false; return this; }
     public WriterPropertiesBuilder DisablePageChecksum() { PageChecksum = false; return this; }
     public WriterPropertiesBuilder EnablePageChecksum() { PageChecksum = true; return this; }
+    public WriterPropertiesBuilder EnableBloomFilter() { BloomFilterEnabled = true; return this; }
+    public WriterPropertiesBuilder EnableBloomFilter(string path) { Options(path).BloomFilter = true; return this; }
+    public WriterPropertiesBuilder EnableBloomFilter(ColumnPath path) => EnableBloomFilter(Key(path));
+    public WriterPropertiesBuilder DisableBloomFilter() { BloomFilterEnabled = false; return this; }
+    public WriterPropertiesBuilder DisableBloomFilter(string path) { Options(path).BloomFilter = false; return this; }
+    public WriterPropertiesBuilder DisableBloomFilter(ColumnPath path) => DisableBloomFilter(Key(path));
+    public WriterPropertiesBuilder BloomFilterFpp(double fpp)
+    {
+        DefaultBloomFilterFpp = ValidateFpp(fpp);
+        BloomFilterEnabled = true;
+        return this;
+    }
+    public WriterPropertiesBuilder BloomFilterFpp(string path, double fpp)
+    {
+        var validated = ValidateFpp(fpp);
+        var options = Options(path);
+        options.BloomFilterFpp = validated;
+        options.BloomFilter = true;
+        return this;
+    }
+    public WriterPropertiesBuilder BloomFilterFpp(ColumnPath path, double fpp) => BloomFilterFpp(Key(path), fpp);
+    public WriterPropertiesBuilder BloomFilterNdv(ulong ndv)
+    {
+        DefaultBloomFilterNdv = ValidateNdv(ndv);
+        BloomFilterEnabled = true;
+        return this;
+    }
+    public WriterPropertiesBuilder BloomFilterNdv(long ndv)
+    {
+        if (ndv <= 0) throw new ArgumentOutOfRangeException(nameof(ndv), "Bloom filter NDV must be greater than 0.");
+        return BloomFilterNdv((ulong)ndv);
+    }
+    public WriterPropertiesBuilder BloomFilterNdv(string path, ulong ndv)
+    {
+        var validated = ValidateNdv(ndv);
+        var options = Options(path);
+        options.BloomFilterNdv = validated;
+        options.BloomFilter = true;
+        return this;
+    }
+    public WriterPropertiesBuilder BloomFilterNdv(string path, long ndv)
+    {
+        if (ndv <= 0) throw new ArgumentOutOfRangeException(nameof(ndv), "Bloom filter NDV must be greater than 0.");
+        return BloomFilterNdv(path, (ulong)ndv);
+    }
+    public WriterPropertiesBuilder BloomFilterNdv(ColumnPath path, ulong ndv) => BloomFilterNdv(Key(path), ndv);
+    public WriterPropertiesBuilder BloomFilterNdv(ColumnPath path, long ndv) => BloomFilterNdv(Key(path), ndv);
     public WriterPropertiesBuilder MemoryPool(MemoryPool memoryPool) => throw new NotImplementedException();
     public WriterPropertiesBuilder SetMaxStatisticsSize(ulong maxStatisticsSize) => throw new NotImplementedException();
     public WriterPropertiesBuilder SetSizeStatisticsLevel(SizeStatisticsLevel level) => throw new NotImplementedException();
@@ -175,8 +222,29 @@ public sealed class WriterPropertiesBuilder : IDisposable
             if (DefaultWriterProperties.PageChecksumEnabled.Value) EnablePageChecksum();
             else DisablePageChecksum();
         }
+        if (DefaultWriterProperties.BloomFilterFpp.HasValue)
+            BloomFilterFpp(DefaultWriterProperties.BloomFilterFpp.Value);
+        if (DefaultWriterProperties.BloomFilterNdv.HasValue)
+            BloomFilterNdv(DefaultWriterProperties.BloomFilterNdv.Value);
+        if (DefaultWriterProperties.EnableBloomFilter.HasValue)
+        {
+            if (DefaultWriterProperties.EnableBloomFilter.Value) EnableBloomFilter();
+            else DisableBloomFilter();
+        }
         if (DefaultWriterProperties.Version.HasValue)
             Version(DefaultWriterProperties.Version.Value);
+    }
+    private static double ValidateFpp(double fpp)
+    {
+        if (!double.IsFinite(fpp) || fpp <= 0.0 || fpp >= 1.0)
+            throw new ArgumentOutOfRangeException(nameof(fpp), "Bloom filter FPP must be strictly between 0.0 and 1.0.");
+        return fpp;
+    }
+    private static ulong ValidateNdv(ulong ndv)
+    {
+        if (ndv == 0)
+            throw new ArgumentOutOfRangeException(nameof(ndv), "Bloom filter NDV must be greater than 0.");
+        return ndv;
     }
     private static long Positive(long value)
     {
@@ -189,6 +257,9 @@ public sealed class WriterPropertiesBuilder : IDisposable
     internal ParquetVersion FormatVersion = ParquetVersion.PARQUET_2_LATEST;
     internal bool PageIndexEnabled;
     internal bool PageChecksum;
+    internal bool BloomFilterEnabled;
+    internal double DefaultBloomFilterFpp = 0.05;
+    internal ulong? DefaultBloomFilterNdv;
     internal bool DecimalAsInteger;
     internal WriterProperties.SortingColumn[] Sorting = Array.Empty<WriterProperties.SortingColumn>();
     internal int? Level;
@@ -211,5 +282,19 @@ internal sealed class ColumnOptions
     internal bool? Dictionary;
     internal bool? Statistics;
     internal bool? PageIndex;
-    internal ColumnOptions Copy() => new() { Encoding = Encoding, Codec = Codec, Level = Level, Dictionary = Dictionary, Statistics = Statistics, PageIndex = PageIndex };
+    internal bool? BloomFilter;
+    internal double? BloomFilterFpp;
+    internal ulong? BloomFilterNdv;
+    internal ColumnOptions Copy() => new()
+    {
+        Encoding = Encoding,
+        Codec = Codec,
+        Level = Level,
+        Dictionary = Dictionary,
+        Statistics = Statistics,
+        PageIndex = PageIndex,
+        BloomFilter = BloomFilter,
+        BloomFilterFpp = BloomFilterFpp,
+        BloomFilterNdv = BloomFilterNdv
+    };
 }
