@@ -14,8 +14,12 @@ Framework base: `object` (framework-inherited members excluded).
 | `Statistics` | `void Dispose()` | ✓ | ✓ |
 | `Statistics` | `property long DistinctCount { get; }` | ✓ | ✓ |
 | `Statistics` | `property bool HasMinMax { get; }` | ✓ | ✓ |
+| `Statistics` | `property bool HasNanCount { get; }` | ✗ | ✓ |
+| `Statistics` | `property bool IsMaxValueExact { get; }` | ✓ | ✓ |
+| `Statistics` | `property bool IsMinValueExact { get; }` | ✓ | ✓ |
 | `Statistics` | `property object MaxUntyped { get; }` | ✓ | ✓ |
 | `Statistics` | `property object MinUntyped { get; }` | ✓ | ✓ |
+| `Statistics` | `property long? NanCount { get; }` | ✗ | ✓ |
 | `Statistics` | `property long NullCount { get; }` | ✓ | ✓ |
 | `Statistics` | `property long NumValues { get; }` | ✓ | ✓ |
 | `Statistics` | `property ParquetSharp.PhysicalType PhysicalType { get; }` | ✓ | ✓ |

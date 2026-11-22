@@ -11,16 +11,21 @@ Framework base: `object` (framework-inherited members excluded).
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |
 |---|---|:---:|:---:|
 | `DefaultWriterProperties` | Type declaration (class) | ✓ | ✓ |
+| `DefaultWriterProperties` | `property double? BloomFilterFpp { get; set; }` | ✓ | ✓ |
+| `DefaultWriterProperties` | `property ulong? BloomFilterNdv { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property ParquetSharp.Compression? Compression { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property int? CompressionLevel { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property string CreatedBy { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property long? DataPagesize { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property long? DictionaryPagesizeLimit { get; set; }` | ✓ | ✓ |
+| `DefaultWriterProperties` | `property bool? EnableBloomFilter { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property bool? EnableDictionary { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property bool? EnableStatistics { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property ParquetSharp.Encoding? Encoding { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property long? MaxRowGroupLength { get; set; }` | ✓ | ✓ |
+| `DefaultWriterProperties` | `property ulong? MaxStatisticsSize { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property bool? PageChecksumEnabled { get; set; }` | ✓ | ✓ |
+| `DefaultWriterProperties` | `property ParquetSharp.SizeStatisticsLevel? SizeStatisticsLevel { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property ParquetSharp.ParquetVersion? Version { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property long? WriteBatchSize { get; set; }` | ✓ | ✓ |
 | `DefaultWriterProperties` | `property bool? WritePageIndex { get; set; }` | ✓ | ✓ |

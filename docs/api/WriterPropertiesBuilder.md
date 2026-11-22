@@ -13,6 +13,15 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | Type declaration (class) | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `WriterPropertiesBuilder()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterProperties Build()` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterFpp(ParquetSharp.Schema.ColumnPath path, double fpp)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterFpp(double fpp)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterFpp(string path, double fpp)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterNdv(ParquetSharp.Schema.ColumnPath path, long ndv)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterNdv(ParquetSharp.Schema.ColumnPath path, ulong ndv)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterNdv(long ndv)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterNdv(string path, long ndv)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterNdv(string path, ulong ndv)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder BloomFilterNdv(ulong ndv)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder CompressionLevel(ParquetSharp.Schema.ColumnPath path, int compressionLevel)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder CompressionLevel(int compressionLevel)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder CompressionLevel(string path, int compressionLevel)` | ✓ | ✓ |
@@ -23,6 +32,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DataPageVersion(ParquetSharp.ParquetDataPageVersion dataPageVersion)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DataPagesize(long pageSize)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DictionaryPagesizeLimit(long dictionaryPagesizeLimit)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableBloomFilter()` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableBloomFilter(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableBloomFilter(string path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableDictionary()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableDictionary(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableDictionary(string path)` | ✓ | ✓ |
@@ -35,6 +47,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableWritePageIndex(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder DisableWritePageIndex(string path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `void Dispose()` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableBloomFilter()` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableBloomFilter(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableBloomFilter(string path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary()` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary(ParquetSharp.Schema.ColumnPath path)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder EnableDictionary(string path)` | ✓ | ✓ |
@@ -52,8 +67,8 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder Encryption(ParquetSharp.FileEncryptionProperties fileEncryptionProperties)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder MaxRowGroupLength(long maxRowGroupLength)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder MemoryPool(ParquetSharp.MemoryPool memoryPool)` | ✓ | ✗ |
-| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SetMaxStatisticsSize(ulong maxStatisticsSize)` | ✓ | ✗ |
-| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SetSizeStatisticsLevel(ParquetSharp.SizeStatisticsLevel level)` | ✓ | ✗ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SetMaxStatisticsSize(ulong maxStatisticsSize)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SetSizeStatisticsLevel(ParquetSharp.SizeStatisticsLevel level)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SortingColumns(ParquetSharp.WriterProperties.SortingColumn[] sortingColumns)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder Version(ParquetSharp.ParquetVersion version)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder WriteBatchSize(long writeBatchSize)` | ✓ | ✓ |
@@ -68,4 +83,6 @@ Per-column page-index overrides take precedence over the global policy, regardle
 
 `EnablePageChecksum()` and `DisablePageChecksum()` control whether the native Rust writer computes and writes CRC32 checksums in page headers (`PageHeader.crc`). Checksums are disabled by default unless enabled via the builder or `DefaultWriterProperties.PageChecksumEnabled`.
 
-Parquet Rust 60 has no independent size-statistics level. Its statistics truncation limit is not equivalent to ParquetSharp's maximum-statistics-size exclusion semantics. It also has no writer allocator compatible with `MemoryPool`. These placeholders do not change writer behavior.
+`EnableBloomFilter()`, `DisableBloomFilter()`, `BloomFilterFpp(...)`, and `BloomFilterNdv(...)` configure xxHash Split-Block Bloom filters globally or per column. Setting FPP (`(0.0, 1.0)`) or NDV (`> 0`) implicitly enables the Bloom filter for that scope.
+
+`SetMaxStatisticsSize(ulong)` configures the byte-length truncation threshold for variable-length min/max statistics, and `SetSizeStatisticsLevel(SizeStatisticsLevel)` controls whether `SizeStatistics` and page-index level histograms are emitted (`None`, `ColumnChunk`, or `PageAndColumnChunk`). `MemoryPool` remains unimplemented because the Rust writer does not accept a custom allocator.

@@ -13,6 +13,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowGroupReader` | Type declaration (class) | ✓ | ✓ |
 | `RowGroupReader` | `ParquetSharp.ColumnReader Column(int i)` | ✓ | ✓ |
 | `RowGroupReader` | `void Dispose()` | ✓ | ✓ |
+| `RowGroupReader` | `ParquetSharp.BloomFilter? GetBloomFilter(int columnIndex)` | ✓ | ✓ |
+| `RowGroupReader` | `ParquetSharp.ColumnIndex? GetColumnIndex(int i)` | ✗ | ✓ |
+| `RowGroupReader` | `ParquetSharp.OffsetIndex? GetOffsetIndex(int i)` | ✗ | ✓ |
 | `RowGroupReader` | `ParquetSharp.VariantValue?[] ReadVariant(ParquetSharp.Schema.GroupNode variantNode)` | ✗ | ✓ |
 | `RowGroupReader` | `ParquetSharp.VariantValue?[] ReadVariant(int fieldIndex)` | ✗ | ✓ |
 | `RowGroupReader` | `ParquetSharp.VariantValue?[] ReadVariant(string name)` | ✗ | ✓ |

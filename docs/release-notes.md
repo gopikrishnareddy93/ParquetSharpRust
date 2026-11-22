@@ -1,3 +1,14 @@
+# 0.7.0
+
+## Highlights
+
+- Added `SizeStatistics` (`UnencodedByteArrayDataBytes`, `RepetitionLevelHistogram`, `DefinitionLevelHistogram`, `IsValid`) on `ColumnChunkMetaData`, plus `WriterPropertiesBuilder.SetSizeStatisticsLevel(SizeStatisticsLevel)` (`None`, `ColumnChunk`, `PageAndColumnChunk`), `SetMaxStatisticsSize(ulong)`, `WriterProperties.SizeStatisticsLevel`, and `WriterProperties.MaxStatisticsSize(ColumnPath)`.
+- Exposed `Statistics.IsMinValueExact`, `Statistics.IsMaxValueExact`, `Statistics.HasNanCount`, and `Statistics.NanCount`, and added `ColumnOrder.Ieee754TotalOrder` / `ColumnOrder.IEEE_754_TOTAL_ORDER` wired to `FileMetaData.column_orders` on `ColumnDescriptor` and `PrimitiveNode`.
+- Added xxHash Split-Block Bloom Filter (`Sbbf`) writing (`WriterPropertiesBuilder.EnableBloomFilter`, `DisableBloomFilter`, `BloomFilterFpp`, `BloomFilterNdv` globally and per column), `ColumnChunkMetaData.BloomFilterOffset` and `BloomFilterLength`, and reader-side probing via `RowGroupReader.GetBloomFilter(int columnIndex)` returning `BloomFilter?` (`Contains`, `FindHash`, `ComputeHash`, `HashBytes`, `ByteSize`, `BlockCount`, `GetBitsetBytes`) including encrypted Parquet files.
+- Added Page Index (`ColumnIndex`, `ColumnIndex<TValue>`, `OffsetIndex`, `PageLocation`, `BoundaryOrder`) reader inspection APIs on `ColumnChunkMetaData`, `RowGroupMetaData`, `RowGroupReader`, `FileMetaData.RowGroup(int)`, and `ParquetFileReader` (`GetColumnIndex` / `GetOffsetIndex`), including per-page min/max bounds, null pages, null/NaN counts, repetition/definition level histograms, and unencoded byte-array data bytes.
+- Exposed extended `RowGroupMetaData` properties (`TotalCompressedSize`, `FileOffset`, `Ordinal`) and `ColumnChunkMetaData` properties (`DataPageOffset`, `DictionaryPageOffset`, `IndexPageOffset`, `ColumnIndexOffset`, `ColumnIndexLength`, `OffsetIndexOffset`, `OffsetIndexLength`, `EncodingStats` (`PageEncodingStats[]` / `PageType`), and `KeyValueMetadata`).
+- Added encrypted canonical 3-level repeated column (`LIST` and `MAP`, including nested lists, lists of structs, and single-column `MAP` key/value projection) writing and reading on `ParquetFileWriter` and low-level `ColumnReader`.
+
 # 0.6.1
 
 ## Highlights

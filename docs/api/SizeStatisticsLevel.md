@@ -10,9 +10,7 @@ Framework base: `Enum` (framework-inherited members excluded).
 
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |
 |---|---|:---:|:---:|
-| `SizeStatisticsLevel` | Type declaration (enum) | ✓ | ✗ |
-| `SizeStatisticsLevel` | `const ParquetSharp.SizeStatisticsLevel ColumnChunk = 1` | ✓ | ✗ |
-| `SizeStatisticsLevel` | `const ParquetSharp.SizeStatisticsLevel None = 0` | ✓ | ✗ |
-| `SizeStatisticsLevel` | `const ParquetSharp.SizeStatisticsLevel PageAndColumnChunk = 2` | ✓ | ✗ |
-
-Retained for signature compatibility with `WriterPropertiesBuilder.SetSizeStatisticsLevel` and `WriterProperties.SizeStatisticsLevel`, which throw `NotImplementedException`.
+| `SizeStatisticsLevel` | Type declaration (enum) | ✓ | ✓ |
+| `SizeStatisticsLevel` | `const ParquetSharp.SizeStatisticsLevel ColumnChunk = 1` | ✓ | ✓ |
+| `SizeStatisticsLevel` | `const ParquetSharp.SizeStatisticsLevel None = 0` | ✓ | ✓ |
+| `SizeStatisticsLevel` | `const ParquetSharp.SizeStatisticsLevel PageAndColumnChunk = 2` | ✓ | ✓ |

@@ -12,8 +12,13 @@ Framework base: `object` (framework-inherited members excluded).
 |---|---|:---:|:---:|
 | `RowGroupMetaData` | Type declaration (class) | ✓ | ✓ |
 | `RowGroupMetaData` | `ParquetSharp.ColumnChunkMetaData GetColumnChunkMetaData(int i)` | ✓ | ✓ |
+| `RowGroupMetaData` | `ParquetSharp.ColumnIndex? GetColumnIndex(int i)` | ✗ | ✓ |
+| `RowGroupMetaData` | `ParquetSharp.OffsetIndex? GetOffsetIndex(int i)` | ✗ | ✓ |
 | `RowGroupMetaData` | `ParquetSharp.WriterProperties.SortingColumn[] SortingColumns()` | ✓ | ✓ |
+| `RowGroupMetaData` | `property long? FileOffset { get; }` | ✓ | ✓ |
 | `RowGroupMetaData` | `property int NumColumns { get; }` | ✓ | ✓ |
 | `RowGroupMetaData` | `property long NumRows { get; }` | ✓ | ✓ |
+| `RowGroupMetaData` | `property short? Ordinal { get; }` | ✓ | ✓ |
 | `RowGroupMetaData` | `property ParquetSharp.SchemaDescriptor Schema { get; }` | ✓ | ✓ |
 | `RowGroupMetaData` | `property long TotalByteSize { get; }` | ✓ | ✓ |
+| `RowGroupMetaData` | `property long TotalCompressedSize { get; }` | ✓ | ✓ |
