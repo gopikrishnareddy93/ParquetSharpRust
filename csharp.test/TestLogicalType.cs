@@ -78,9 +78,9 @@ public sealed class TestLogicalType
     [Fact]
     public void LogicalTypeEnumValuesMatchReference()
     {
-        Assert.Equal(Enum.GetNames<ParquetSharp.LogicalTypeEnum>(), Enum.GetNames<LogicalTypeEnum>());
-        foreach (var name in Enum.GetNames<LogicalTypeEnum>())
+        foreach (var name in Enum.GetNames<ParquetSharp.LogicalTypeEnum>())
             Assert.Equal((int)Enum.Parse<ParquetSharp.LogicalTypeEnum>(name), (int)Enum.Parse<LogicalTypeEnum>(name));
+        Assert.Equal(20, (int)LogicalTypeEnum.File);
     }
 
     [Fact]
@@ -187,5 +187,18 @@ public sealed class TestLogicalType
         Assert.Contains("Specification version must be positive", exZero.Message);
         var exNegative = Assert.Throws<ParquetException>(() => LogicalType.Variant(-1));
         Assert.Contains("Specification version must be positive", exNegative.Message);
+    }
+
+    [Fact]
+    public void FileLogicalTypePropertiesAndEquality()
+    {
+        using var file = LogicalType.File();
+        Assert.IsType<FileLogicalType>(file);
+        Assert.Equal(LogicalTypeEnum.File, file.Type);
+        Assert.Equal("File", file.ToString());
+        Assert.True(file.Equals(LogicalType.File()));
+        Assert.False(file.Equals(LogicalType.None()));
+        Assert.False(file.Equals(LogicalType.Variant()));
+        Assert.False(file.Equals(null));
     }
 }

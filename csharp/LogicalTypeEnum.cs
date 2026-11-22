@@ -21,5 +21,6 @@ public enum LogicalTypeEnum
     Float16 = 16,
     Geometry = 17,
     Geography = 18,
-    Variant = 19
+    Variant = 19,
+    File = 20
 }

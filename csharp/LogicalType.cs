@@ -26,6 +26,7 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         MapLogicalType => LogicalTypeEnum.Map,
         NullLogicalType => LogicalTypeEnum.Nil,
         VariantLogicalType => LogicalTypeEnum.Variant,
+        FileLogicalType => LogicalTypeEnum.File,
         _ => throw new InvalidOperationException("Unsupported logical type.")
     };
 
@@ -89,6 +90,7 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
     public static LogicalType Null() => new NullLogicalType();
     public static LogicalType Variant(sbyte specificationVersion = VariantLogicalType.DefaultSpecificationVersion) =>
         new VariantLogicalType(specificationVersion);
+    public static LogicalType File() => new FileLogicalType();
 
     internal LogicalType Clone() => this switch
     {
@@ -109,6 +111,7 @@ public abstract class LogicalType : IDisposable, IEquatable<LogicalType>
         MapLogicalType => Map(),
         NullLogicalType => Null(),
         VariantLogicalType variant => Variant(variant.SpecificationVersion),
+        FileLogicalType => File(),
         _ => None()
     };
 
@@ -127,6 +130,7 @@ public sealed class IntervalLogicalType : LogicalType { internal IntervalLogical
 public sealed class ListLogicalType : LogicalType { internal ListLogicalType() { } }
 public sealed class MapLogicalType : LogicalType { internal MapLogicalType() { } }
 public sealed class NullLogicalType : LogicalType { internal NullLogicalType() { } }
+public sealed class FileLogicalType : LogicalType { internal FileLogicalType() { } }
 
 public sealed class DecimalLogicalType : LogicalType
 {

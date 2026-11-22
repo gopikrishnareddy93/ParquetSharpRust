@@ -87,6 +87,7 @@ impl SchemaNode {
                     "none" => None,
                     "list" => Some(LogicalType::List),
                     "map" => Some(LogicalType::Map),
+                    "file" => Some(LogicalType::File),
                     "variant" => Some(LogicalType::Variant(VariantType {
                         specification_version: Some(validate_variant_spec_version(
                             self.specification_version.unwrap_or(1),
@@ -213,6 +214,12 @@ pub(crate) fn validate_value_column(schema: &SchemaDescriptor, index: usize) -> 
                 if !valid {
                     return Err(Error::Argument(
                         "invalid canonical LIST or MAP children".into(),
+                    ));
+                }
+            } else if matches!(annotation, Some(LogicalType::File)) {
+                if info.repetition() == Repetition::REPEATED {
+                    return Err(Error::Argument(
+                        "FILE group cannot be repeated directly".into(),
                     ));
                 }
             } else if annotation.is_some()
@@ -806,5 +813,170 @@ mod tests {
             assert_eq!(field.get_basic_info().logical_type_ref(), None);
             assert_eq!(field.get_basic_info().converted_type(), ConvertedType::NONE);
         }
+    }
+
+    #[test]
+    fn file_group_annotation_builds_and_validates() {
+        let columns = vec![
+            ColumnDefinition {
+                name: "uri".into(),
+                nullable: true,
+                field_id: 1,
+                data_type: PsrType {
+                    physical: 5,
+                    logical: 2,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "offset".into(),
+                nullable: true,
+                field_id: 2,
+                data_type: PsrType {
+                    physical: 2,
+                    logical: 0,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "size".into(),
+                nullable: true,
+                field_id: 3,
+                data_type: PsrType {
+                    physical: 2,
+                    logical: 0,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "content_type".into(),
+                nullable: true,
+                field_id: 4,
+                data_type: PsrType {
+                    physical: 5,
+                    logical: 2,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "checksum".into(),
+                nullable: true,
+                field_id: 5,
+                data_type: PsrType {
+                    physical: 5,
+                    logical: 2,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "inline".into(),
+                nullable: true,
+                field_id: 6,
+                data_type: PsrType {
+                    physical: 5,
+                    logical: 0,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ];
+
+        let json = br#"{
+            "name": "schema",
+            "repetition": 0,
+            "fieldId": -1,
+            "logicalType": "none",
+            "children": [
+                {
+                    "name": "attachment",
+                    "repetition": 1,
+                    "fieldId": 10,
+                    "logicalType": "file",
+                    "children": [
+                        { "name": "uri", "repetition": 1, "fieldId": 1, "columnIndex": 0 },
+                        { "name": "offset", "repetition": 1, "fieldId": 2, "columnIndex": 1 },
+                        { "name": "size", "repetition": 1, "fieldId": 3, "columnIndex": 2 },
+                        { "name": "content_type", "repetition": 1, "fieldId": 4, "columnIndex": 3 },
+                        { "name": "checksum", "repetition": 1, "fieldId": 5, "columnIndex": 4 },
+                        { "name": "inline", "repetition": 1, "fieldId": 6, "columnIndex": 5 }
+                    ]
+                }
+            ]
+        }"#;
+
+        let schema = writer_schema(&columns, Some(json)).unwrap();
+        let group = &schema.get_fields()[0];
+        assert!(group.is_group());
+        assert_eq!(group.name(), "attachment");
+        assert_eq!(
+            group.get_basic_info().logical_type_ref(),
+            Some(&LogicalType::File)
+        );
+        assert_eq!(group.get_basic_info().repetition(), Repetition::OPTIONAL);
+        assert_eq!(group.get_basic_info().id(), 10);
+
+        let mut tree_json = String::new();
+        let bytes = crate::parquet_reader::metadata_snapshot_json(
+            &parquet::file::writer::SerializedFileWriter::new(
+                std::io::Cursor::new(Vec::new()),
+                schema,
+                Arc::new(parquet::file::properties::WriterProperties::builder().build()),
+            )
+            .unwrap()
+            .into_inner()
+            .map(|cursor| {
+                parquet::file::metadata::ParquetMetaDataReader::new()
+                    .parse_and_finish(&bytes::Bytes::from(cursor.into_inner()))
+                    .unwrap()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        tree_json.push_str(std::str::from_utf8(&bytes).unwrap());
+        assert!(tree_json.contains("\"logicalType\":\"file\""));
+
+        let repeated_json = br#"{
+            "name": "schema",
+            "repetition": 0,
+            "fieldId": -1,
+            "logicalType": "none",
+            "children": [
+                {
+                    "name": "attachment",
+                    "repetition": 2,
+                    "fieldId": -1,
+                    "logicalType": "file",
+                    "children": [
+                        { "name": "uri", "repetition": 1, "fieldId": 1, "columnIndex": 0 }
+                    ]
+                }
+            ]
+        }"#;
+        assert!(writer_schema(&columns[..1], Some(repeated_json)).is_err());
+
+        let spec_version_on_file_json = br#"{
+            "name": "schema",
+            "repetition": 0,
+            "fieldId": -1,
+            "logicalType": "none",
+            "children": [
+                {
+                    "name": "attachment",
+                    "repetition": 1,
+                    "fieldId": -1,
+                    "logicalType": "file",
+                    "specificationVersion": 1,
+                    "children": [
+                        { "name": "uri", "repetition": 1, "fieldId": 1, "columnIndex": 0 }
+                    ]
+                }
+            ]
+        }"#;
+        assert!(writer_schema(&columns[..1], Some(spec_version_on_file_json)).is_err());
     }
 }

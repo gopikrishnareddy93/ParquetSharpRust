@@ -127,7 +127,8 @@ public sealed class SchemaDescriptor
         {
             writer.WriteString("logicalType", group.LogicalType is ListLogicalType ? "list"
                 : group.LogicalType is MapLogicalType ? "map"
-                : group.LogicalType is VariantLogicalType ? "variant" : "none");
+                : group.LogicalType is VariantLogicalType ? "variant"
+                : group.LogicalType is FileLogicalType ? "file" : "none");
             if (group.LogicalType is VariantLogicalType variant)
                 writer.WriteNumber("specificationVersion", variant.SpecificationVersion);
             writer.WriteStartArray("children");
@@ -153,6 +154,7 @@ public sealed class SchemaDescriptor
                 "none" => LogicalType.None(),
                 "list" => LogicalType.List(),
                 "map" => LogicalType.Map(),
+                "file" => LogicalType.File(),
                 "variant" => LogicalType.Variant(
                     node.TryGetProperty("specificationVersion", out var version) && version.ValueKind == JsonValueKind.Number
                         ? version.GetSByte()
@@ -173,6 +175,8 @@ public sealed class SchemaDescriptor
         if (group.FieldCount == 0) throw new ArgumentException($"Group '{group.Name}' must contain fields.");
         if (group.LogicalType is VariantLogicalType)
             ColumnDescriptor.ValidateVariantGroup(group);
+        else if (group.LogicalType is FileLogicalType)
+            ColumnDescriptor.ValidateFileGroup(group);
         foreach (var field in group.Fields)
         {
             if (field is GroupNode child) AddColumns(child, columns);

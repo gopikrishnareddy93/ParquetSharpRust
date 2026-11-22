@@ -342,6 +342,200 @@ public sealed class TestNestedSchema
         copy.Close();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileLogicalTypeGroupRoundTripsAndSupportsNestedWrites(bool encrypted)
+    {
+        var key = new byte[16];
+        Array.Fill(key, (byte)53);
+        using var fileGroup = new GroupNode("attachment", Repetition.Optional, new Node[]
+        {
+            new PrimitiveNode("uri", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray, -1, 1),
+            new PrimitiveNode("offset", Repetition.Optional, LogicalType.None(), PhysicalType.Int64, -1, 2),
+            new PrimitiveNode("size", Repetition.Optional, LogicalType.None(), PhysicalType.Int64, -1, 3),
+            new PrimitiveNode("content_type", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray, -1, 4),
+            new PrimitiveNode("checksum", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray, -1, 5),
+            new PrimitiveNode("inline", Repetition.Optional, LogicalType.None(), PhysicalType.ByteArray, -1, 6)
+        }, LogicalType.File(), fieldId: 10);
+        using var requiredFileGroup = new GroupNode("required_file", Repetition.Required, new Node[]
+        {
+            new PrimitiveNode("uri", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray, -1, 7)
+        }, LogicalType.File(), fieldId: 11);
+        using var schema = new GroupNode("schema", Repetition.Required, new Node[]
+        {
+            fileGroup,
+            requiredFileGroup
+        });
+
+        var uris = new Nested<string?>?[]
+        {
+            new("s3://bucket/file1.bin"),
+            null,
+            new((string?)null)
+        };
+        var offsets = new Nested<long?>?[]
+        {
+            new(0L),
+            null,
+            new((long?)null)
+        };
+        var sizes = new Nested<long?>?[]
+        {
+            new(1024L),
+            null,
+            new(4L)
+        };
+        var contentTypes = new Nested<string?>?[]
+        {
+            new("application/octet-stream"),
+            null,
+            new("application/octet-stream")
+        };
+        var checksums = new Nested<string?>?[]
+        {
+            new("sha256:abc"),
+            null,
+            new((string?)null)
+        };
+        var inlineData = new Nested<byte[]?>?[]
+        {
+            new((byte[]?)null),
+            null,
+            new(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF })
+        };
+        var requiredUris = new string?[] { "a.bin", null, "c.bin" };
+
+        using var encryption = new FileEncryptionPropertiesBuilder(key).Build();
+        using var writerPropsBuilder = new WriterPropertiesBuilder();
+        if (encrypted) writerPropsBuilder.Encryption(encryption);
+        using var writerProps = writerPropsBuilder.Build();
+
+        using var stream = new MemoryStream();
+        using (var writer = new ParquetFileWriter(stream, schema, writerProps, leaveOpen: true))
+        {
+            var actualFileGroup = Assert.IsType<GroupNode>(writer.Schema.GroupNode.Field(0));
+            Assert.IsType<FileLogicalType>(actualFileGroup.LogicalType);
+            Assert.Equal(LogicalTypeEnum.File, actualFileGroup.LogicalType.Type);
+            Assert.Equal(ConvertedType.None, actualFileGroup.ConvertedType);
+            Assert.Equal(10, actualFileGroup.FieldId);
+            Assert.Equal(2, writer.Schema.Column(0).MaxDefinitionLevel);
+            Assert.Equal(0, writer.Schema.Column(0).MaxRepetitionLevel);
+
+            var actualRequiredGroup = Assert.IsType<GroupNode>(writer.Schema.GroupNode.Field(1));
+            Assert.IsType<FileLogicalType>(actualRequiredGroup.LogicalType);
+            Assert.Equal(11, actualRequiredGroup.FieldId);
+            Assert.Equal(1, writer.Schema.Column(6).MaxDefinitionLevel);
+
+            using var rg = writer.AppendRowGroup();
+            rg.NextColumn().LogicalWriter<Nested<string?>?>().WriteBatch(uris);
+            rg.NextColumn().LogicalWriter<Nested<long?>?>().WriteBatch(offsets);
+            rg.NextColumn().LogicalWriter<Nested<long?>?>().WriteBatch(sizes);
+            rg.NextColumn().LogicalWriter<Nested<string?>?>().WriteBatch(contentTypes);
+            rg.NextColumn().LogicalWriter<Nested<string?>?>().WriteBatch(checksums);
+            rg.NextColumn().LogicalWriter<Nested<byte[]?>?>().WriteBatch(inlineData);
+            rg.NextColumn().LogicalWriter<string?>().WriteBatch(requiredUris);
+            writer.Close();
+        }
+
+        using var decryption = new FileDecryptionPropertiesBuilder().FooterKey(key).Build();
+        using var readerProps = new ReaderProperties();
+        if (encrypted) readerProps.FileDecryptionProperties = decryption;
+
+        using var reader = new ParquetFileReader(new MemoryStream(stream.ToArray()), readerProps);
+        var readSchema = reader.FileMetaData.Schema;
+        Assert.True(schema.Equals(readSchema.SchemaRoot));
+
+        var readFileGroup = Assert.IsType<GroupNode>(readSchema.GroupNode.Field(0));
+        Assert.IsType<FileLogicalType>(readFileGroup.LogicalType);
+        Assert.Equal(LogicalTypeEnum.File, readFileGroup.LogicalType.Type);
+        Assert.Equal(10, readFileGroup.FieldId);
+
+        var readRequiredGroup = Assert.IsType<GroupNode>(readSchema.GroupNode.Field(1));
+        Assert.IsType<FileLogicalType>(readRequiredGroup.LogicalType);
+        Assert.Equal(11, readRequiredGroup.FieldId);
+
+        using var readRg = reader.RowGroup(0);
+        Assert.Equal(uris, readRg.Column(0).LogicalReader<Nested<string?>?>().ReadAll(3));
+        Assert.Equal(offsets, readRg.Column(1).LogicalReader<Nested<long?>?>().ReadAll(3));
+        Assert.Equal(sizes, readRg.Column(2).LogicalReader<Nested<long?>?>().ReadAll(3));
+        Assert.Equal(contentTypes, readRg.Column(3).LogicalReader<Nested<string?>?>().ReadAll(3));
+        Assert.Equal(checksums, readRg.Column(4).LogicalReader<Nested<string?>?>().ReadAll(3));
+        var readInline = readRg.Column(5).LogicalReader<Nested<byte[]?>?>().ReadAll(3);
+        Assert.Null(readInline[0]!.Value.Value);
+        Assert.Null(readInline[1]);
+        Assert.Equal(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }, readInline[2]!.Value.Value);
+        Assert.Equal(requiredUris, readRg.Column(6).LogicalReader<string?>().ReadAll(3));
+
+        // Verify schema can be re-used to construct another ParquetFileWriter
+        using var copyStream = new MemoryStream();
+        using var copyWriter = new ParquetFileWriter(copyStream, readSchema.GroupNode, new WriterPropertiesBuilder().Build());
+        Assert.True(readSchema.SchemaRoot.Equals(copyWriter.Schema.SchemaRoot));
+        copyWriter.Close();
+    }
+
+    [Fact]
+    public void FileLogicalTypeValidationRejectsInvalidPlacements()
+    {
+        // Primitive leaf with FileLogicalType is rejected
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            using var badLeaf = new PrimitiveNode("bad", Repetition.Required, LogicalType.File(), PhysicalType.ByteArray);
+            using var root = new GroupNode("schema", Repetition.Required, new Node[] { badLeaf });
+            using var stream = new MemoryStream();
+            using var writer = new ParquetFileWriter(stream, root, new WriterPropertiesBuilder().Build());
+        });
+
+        // Root group with FileLogicalType is rejected
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            using var leaf = new PrimitiveNode("uri", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray);
+            using var root = new GroupNode("schema", Repetition.Required, new Node[] { leaf }, LogicalType.File());
+            using var stream = new MemoryStream();
+            using var writer = new ParquetFileWriter(stream, root, new WriterPropertiesBuilder().Build());
+        });
+
+        // Directly repeated FILE group is rejected
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            using var leaf = new PrimitiveNode("uri", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray);
+            using var repeatedFile = new GroupNode("files", Repetition.Repeated, new Node[] { leaf }, LogicalType.File());
+            using var root = new GroupNode("schema", Repetition.Required, new Node[] { repeatedFile });
+            using var stream = new MemoryStream();
+            using var writer = new ParquetFileWriter(stream, root, new WriterPropertiesBuilder().Build());
+        });
+
+        // Unrecognized field name inside FILE group is rejected
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            using var leaf = new PrimitiveNode("unknown_field", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray);
+            using var fileGroup = new GroupNode("files", Repetition.Optional, new Node[] { leaf }, LogicalType.File());
+            using var root = new GroupNode("schema", Repetition.Required, new Node[] { fileGroup });
+            using var stream = new MemoryStream();
+            using var writer = new ParquetFileWriter(stream, root, new WriterPropertiesBuilder().Build());
+        });
+
+        // Required field inside FILE group is rejected
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            using var leaf = new PrimitiveNode("uri", Repetition.Required, LogicalType.String(), PhysicalType.ByteArray);
+            using var fileGroup = new GroupNode("files", Repetition.Optional, new Node[] { leaf }, LogicalType.File());
+            using var root = new GroupNode("schema", Repetition.Required, new Node[] { fileGroup });
+            using var stream = new MemoryStream();
+            using var writer = new ParquetFileWriter(stream, root, new WriterPropertiesBuilder().Build());
+        });
+
+        // Annotated INT64 on size field inside FILE group is rejected (must be unannotated INT64)
+        Assert.Throws<NotSupportedException>(() =>
+        {
+            using var leaf = new PrimitiveNode("size", Repetition.Optional, LogicalType.Int(64, true), PhysicalType.Int64);
+            using var fileGroup = new GroupNode("files", Repetition.Optional, new Node[] { leaf }, LogicalType.File());
+            using var root = new GroupNode("schema", Repetition.Required, new Node[] { fileGroup });
+            using var stream = new MemoryStream();
+            using var writer = new ParquetFileWriter(stream, root, new WriterPropertiesBuilder().Build());
+        });
+    }
+
     private static GroupNode CreateSchema() => new GroupNode("nested_root", Repetition.Required, new Node[]
     {
         new GroupNode("left", Repetition.Required, new[] { new Column<int>("id").CreateSchemaNode() }, LogicalType.None()),
