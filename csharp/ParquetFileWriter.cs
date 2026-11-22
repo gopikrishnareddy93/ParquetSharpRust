@@ -148,10 +148,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
 
     private static void ValidateValueSchema(SchemaDescriptor schema, WriterProperties properties)
     {
-        if (properties.FileEncryptionProperties == null) return;
-        for (var index = 0; index < schema.NumColumns; ++index)
-            if (schema.Column(index).MaxRepetitionLevel != 0)
-                throw new NotSupportedException("Encrypted repeated columns are not supported.");
+        _ = schema;
+        _ = properties;
     }
 
     public ColumnDescriptor ColumnDescriptor(int i) => Schema.Column(i);

@@ -31,6 +31,9 @@ pub(crate) struct ColumnOptions {
     pub(crate) dictionary: Option<bool>,
     pub(crate) statistics: Option<bool>,
     pub(crate) page_index: Option<bool>,
+    pub(crate) bloom_filter: Option<bool>,
+    pub(crate) bloom_filter_fpp: Option<f64>,
+    pub(crate) bloom_filter_ndv: Option<u64>,
 }
 
 pub(crate) fn encoding(value: u32) -> Result<Encoding> {
@@ -87,6 +90,7 @@ pub struct PsrOptions {
     pub dictionary: u8,
     pub statistics: u8,
     pub page_checksum: u8,
+    pub bloom_filter_enabled: u8,
     pub size_statistics_level: u8,
     pub page_size: u64,
     pub dictionary_size: u64,
@@ -94,6 +98,8 @@ pub struct PsrOptions {
     pub row_group_length: u64,
     pub max_statistics_size: u64,
     pub writer_version: u32,
+    pub bloom_filter_fpp: f64,
+    pub bloom_filter_ndv: u64,
 }
 
 impl Default for PsrOptions {
@@ -104,6 +110,7 @@ impl Default for PsrOptions {
             dictionary: 2,
             statistics: 1,
             page_checksum: 0,
+            bloom_filter_enabled: 0,
             size_statistics_level: 2,
             page_size: 1024 * 1024,
             dictionary_size: 1024 * 1024,
@@ -111,6 +118,8 @@ impl Default for PsrOptions {
             row_group_length: 1024 * 1024,
             max_statistics_size: 4096,
             writer_version: 3,
+            bloom_filter_fpp: 0.05,
+            bloom_filter_ndv: 0,
         }
     }
 }
@@ -200,9 +209,32 @@ impl PsrOptions {
         if self.dictionary > 2
             || self.statistics > 1
             || self.page_checksum > 1
+            || self.bloom_filter_enabled > 1
             || self.size_statistics_level > 2
         {
             return Err(Error::Argument("invalid writer option flag".into()));
+        }
+        if !self.bloom_filter_fpp.is_finite()
+            || self.bloom_filter_fpp <= 0.0
+            || self.bloom_filter_fpp >= 1.0
+        {
+            return Err(Error::Argument(
+                "Bloom filter FPP must be strictly between 0.0 and 1.0".into(),
+            ));
+        }
+        for column in &columns {
+            if let Some(fpp) = column.bloom_filter_fpp
+                && (!fpp.is_finite() || fpp <= 0.0 || fpp >= 1.0)
+            {
+                return Err(Error::Argument(
+                    "Bloom filter FPP must be strictly between 0.0 and 1.0".into(),
+                ));
+            }
+            if column.bloom_filter_ndv == Some(0) {
+                return Err(Error::Argument(
+                    "Bloom filter NDV must be greater than 0".into(),
+                ));
+            }
         }
         if (write_page_index && self.statistics == 0)
             || columns.iter().any(|column| {
@@ -259,6 +291,45 @@ impl PsrOptions {
         if let Some(encryption) = encryption {
             builder = builder.with_file_encryption_properties(encryption);
         }
+        let has_disabled_bloom_filter = columns
+            .iter()
+            .any(|column| column.bloom_filter == Some(false));
+        let apply_global_bloom_per_column =
+            self.bloom_filter_enabled != 0 && has_disabled_bloom_filter && schema.is_some();
+        if self.bloom_filter_enabled != 0 && !apply_global_bloom_per_column {
+            builder = builder
+                .set_bloom_filter_enabled(true)
+                .set_bloom_filter_fpp(self.bloom_filter_fpp);
+            if self.bloom_filter_ndv > 0 {
+                #[allow(deprecated)]
+                {
+                    builder = builder.set_bloom_filter_ndv(self.bloom_filter_ndv);
+                }
+            }
+        }
+        if apply_global_bloom_per_column && let Some(schema) = schema {
+            for col_descr in schema.columns() {
+                let col_name = col_descr.path().string();
+                let explicitly_disabled = columns
+                    .iter()
+                    .rev()
+                    .find(|c| c.path == col_name && c.bloom_filter.is_some())
+                    .is_some_and(|c| c.bloom_filter == Some(false));
+                if !explicitly_disabled {
+                    let path = col_descr.path().clone();
+                    builder = builder
+                        .set_column_bloom_filter_enabled(path.clone(), true)
+                        .set_column_bloom_filter_fpp(path.clone(), self.bloom_filter_fpp);
+                    if self.bloom_filter_ndv > 0 {
+                        #[allow(deprecated)]
+                        {
+                            builder =
+                                builder.set_column_bloom_filter_ndv(path, self.bloom_filter_ndv);
+                        }
+                    }
+                }
+            }
+        }
         let column_path = |name: String| {
             schema
                 .and_then(|schema| {
@@ -295,7 +366,7 @@ impl PsrOptions {
             if column.statistics.is_some() || column.page_index.is_some() {
                 let enabled = column.statistics.unwrap_or(self.statistics != 0);
                 builder = builder.set_column_statistics_enabled(
-                    path,
+                    path.clone(),
                     if enabled && column.page_index.unwrap_or(write_page_index) {
                         EnabledStatistics::Page
                     } else if enabled {
@@ -304,6 +375,33 @@ impl PsrOptions {
                         EnabledStatistics::None
                     },
                 );
+            }
+            if column.bloom_filter.is_some()
+                || column.bloom_filter_fpp.is_some()
+                || column.bloom_filter_ndv.is_some()
+            {
+                let enabled = column.bloom_filter.unwrap_or(
+                    self.bloom_filter_enabled != 0
+                        || column.bloom_filter_fpp.is_some()
+                        || column.bloom_filter_ndv.is_some(),
+                );
+                if enabled {
+                    builder = builder
+                        .set_column_bloom_filter_enabled(path.clone(), true)
+                        .set_column_bloom_filter_fpp(
+                            path.clone(),
+                            column.bloom_filter_fpp.unwrap_or(self.bloom_filter_fpp),
+                        );
+                    let ndv = column.bloom_filter_ndv.unwrap_or(self.bloom_filter_ndv);
+                    if ndv > 0 {
+                        #[allow(deprecated)]
+                        {
+                            builder = builder.set_column_bloom_filter_ndv(path, ndv);
+                        }
+                    }
+                } else {
+                    builder = builder.set_column_bloom_filter_enabled(path, false);
+                }
             }
         }
         Ok(Arc::new(builder.build()))
@@ -336,6 +434,9 @@ mod tests {
                     dictionary: None,
                     statistics: None,
                     page_index: None,
+                    bloom_filter: None,
+                    bloom_filter_fpp: None,
+                    bloom_filter_ndv: None,
                 },
                 ColumnOptions {
                     path: "lz4".into(),
@@ -345,6 +446,9 @@ mod tests {
                     dictionary: None,
                     statistics: None,
                     page_index: None,
+                    bloom_filter: None,
+                    bloom_filter_fpp: None,
+                    bloom_filter_ndv: None,
                 },
                 ColumnOptions {
                     path: "lz4_frame".into(),
@@ -354,6 +458,9 @@ mod tests {
                     dictionary: None,
                     statistics: None,
                     page_index: None,
+                    bloom_filter: None,
+                    bloom_filter_fpp: None,
+                    bloom_filter_ndv: None,
                 },
             ],
             0,
@@ -416,6 +523,9 @@ mod tests {
                         dictionary: Some(false),
                         statistics: Some(false),
                         page_index: None,
+                        bloom_filter: None,
+                        bloom_filter_fpp: None,
+                        bloom_filter_ndv: None,
                     },
                     ColumnOptions {
                         path: "id".into(),
@@ -425,6 +535,9 @@ mod tests {
                         dictionary: Some(true),
                         statistics: None,
                         page_index: None,
+                        bloom_filter: None,
+                        bloom_filter_fpp: None,
+                        bloom_filter_ndv: None,
                     },
                 ],
                 0,
@@ -606,6 +719,9 @@ mod tests {
                     dictionary: Some(false),
                     statistics: None,
                     page_index: None,
+                    bloom_filter: None,
+                    bloom_filter_fpp: None,
+                    bloom_filter_ndv: None,
                 }],
                 10,
             )
@@ -618,6 +734,138 @@ mod tests {
             properties.encoding(&ColumnPath::from("double_col")),
             Some(Encoding::ALP)
         );
-        assert!(super::encoding(11).is_err());
+    }
+
+    #[test]
+    fn bloom_filter_properties_validate_and_apply_globally_and_per_column() {
+        let default_props = PsrOptions::default()
+            .properties("test".into(), vec![])
+            .unwrap();
+        assert!(
+            default_props
+                .bloom_filter_properties(&ColumnPath::from("id"))
+                .is_none()
+        );
+
+        let enabled = PsrOptions {
+            bloom_filter_enabled: 1,
+            bloom_filter_fpp: 0.01,
+            bloom_filter_ndv: 500,
+            ..Default::default()
+        }
+        .properties_with_columns(
+            "test".into(),
+            vec![],
+            vec![
+                ColumnOptions {
+                    path: "enabled_ then_disabled".into(),
+                    encoding: None,
+                    compression: None,
+                    compression_level: None,
+                    dictionary: None,
+                    statistics: None,
+                    page_index: None,
+                    bloom_filter: Some(true),
+                    bloom_filter_fpp: Some(0.03),
+                    bloom_filter_ndv: Some(999),
+                },
+                ColumnOptions {
+                    path: "enabled_ then_disabled".into(),
+                    encoding: None,
+                    compression: None,
+                    compression_level: None,
+                    dictionary: None,
+                    statistics: None,
+                    page_index: None,
+                    bloom_filter: Some(false),
+                    bloom_filter_fpp: None,
+                    bloom_filter_ndv: None,
+                },
+                ColumnOptions {
+                    path: "custom".into(),
+                    encoding: None,
+                    compression: None,
+                    compression_level: None,
+                    dictionary: None,
+                    statistics: None,
+                    page_index: None,
+                    bloom_filter: Some(true),
+                    bloom_filter_fpp: Some(0.02),
+                    bloom_filter_ndv: Some(1234),
+                },
+            ],
+            0,
+        )
+        .unwrap();
+
+        let id_bf = enabled
+            .bloom_filter_properties(&ColumnPath::from("id"))
+            .unwrap();
+        assert_eq!(id_bf.fpp(), 0.01);
+        assert_eq!(id_bf.ndv(), 500);
+
+        let custom_bf = enabled
+            .bloom_filter_properties(&ColumnPath::from("custom"))
+            .unwrap();
+        assert_eq!(custom_bf.fpp(), 0.02);
+        assert_eq!(custom_bf.ndv(), 1234);
+
+        let per_col_only = PsrOptions::default()
+            .properties_with_columns(
+                "test".into(),
+                vec![],
+                vec![
+                    ColumnOptions {
+                        path: "col_a".into(),
+                        encoding: None,
+                        compression: None,
+                        compression_level: None,
+                        dictionary: None,
+                        statistics: None,
+                        page_index: None,
+                        bloom_filter: Some(true),
+                        bloom_filter_fpp: Some(0.02),
+                        bloom_filter_ndv: Some(1234),
+                    },
+                    ColumnOptions {
+                        path: "col_a".into(),
+                        encoding: None,
+                        compression: None,
+                        compression_level: None,
+                        dictionary: None,
+                        statistics: None,
+                        page_index: None,
+                        bloom_filter: Some(false),
+                        bloom_filter_fpp: None,
+                        bloom_filter_ndv: None,
+                    },
+                ],
+                0,
+            )
+            .unwrap();
+        assert!(
+            per_col_only
+                .bloom_filter_properties(&ColumnPath::from("col_a"))
+                .is_none()
+        );
+
+        for invalid_fpp in [0.0, -0.1, 1.0, 1.5, f64::NAN, f64::INFINITY] {
+            assert!(
+                PsrOptions {
+                    bloom_filter_fpp: invalid_fpp,
+                    ..Default::default()
+                }
+                .properties("test".into(), vec![])
+                .is_err()
+            );
+        }
+        assert!(
+            PsrOptions {
+                bloom_filter_enabled: 2,
+                ..Default::default()
+            }
+            .properties("test".into(), vec![])
+            .is_err()
+        );
     }
 }

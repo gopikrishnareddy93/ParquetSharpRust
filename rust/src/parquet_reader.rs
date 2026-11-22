@@ -1,18 +1,21 @@
 use arrow_array::{
     Array, BinaryArray, Decimal32Array, Decimal64Array, Decimal128Array, FixedSizeBinaryArray,
-    LargeBinaryArray, LargeStringArray, StringArray,
+    LargeBinaryArray, LargeStringArray, ListArray, StringArray, StructArray,
 };
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::basic::{BoundaryOrder, ConvertedType, LogicalType, Repetition};
+use parquet::bloom_filter::Sbbf;
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
 use parquet::data_type::{
     AsBytes, ByteArray, ByteArrayType, DataType, DoubleType, FixedLenByteArray,
     FixedLenByteArrayType, FloatType, Int32Type, Int64Type,
 };
 use parquet::encryption::decrypt::FileDecryptionProperties;
-use parquet::file::metadata::{PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader};
+use parquet::file::metadata::{
+    PageIndexPolicy, ParquetMetaData, ParquetMetaDataOptions, ParquetMetaDataReader,
+};
 use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::page_index::offset_index::OffsetIndexMetaData;
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -419,14 +422,27 @@ pub(crate) fn metadata_json(
     decryption: Option<Arc<FileDecryptionProperties>>,
 ) -> Result<Vec<u8>> {
     let bytes = Bytes::copy_from_slice(data);
+    let metadata_options = ParquetMetaDataOptions::new().with_encoding_stats_as_mask(false);
     let metadata = ParquetMetaDataReader::new()
         .with_page_index_policy(PageIndexPolicy::Optional)
+        .with_metadata_options(Some(metadata_options))
         .with_decryption_properties(decryption)
         .parse_and_finish(&bytes)?;
-    metadata_snapshot_json(&metadata)
+    let column_kv_metadata = parse_column_chunk_key_value_metadata(data);
+    metadata_snapshot_json_with_column_kv(&metadata, column_kv_metadata.as_deref())
 }
 
 pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u8>> {
+    metadata_snapshot_json_with_column_kv(metadata, None)
+}
+
+type ColumnKeyValueList = Vec<(String, Option<String>)>;
+type RowGroupColumnKeyValues = Vec<ColumnKeyValueList>;
+
+fn metadata_snapshot_json_with_column_kv(
+    metadata: &ParquetMetaData,
+    column_kv_metadata: Option<&[RowGroupColumnKeyValues]>,
+) -> Result<Vec<u8>> {
     let file = metadata.file_metadata();
     let schema = file.schema_descr();
     let mut output = String::new();
@@ -558,6 +574,18 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
         output.push_str(&group.num_rows().to_string());
         output.push_str(",\"totalByteSize\":");
         output.push_str(&group.total_byte_size().to_string());
+        output.push_str(",\"totalCompressedSize\":");
+        output.push_str(&group.compressed_size().to_string());
+        output.push_str(",\"fileOffset\":");
+        match group.file_offset() {
+            Some(offset) => output.push_str(&offset.to_string()),
+            None => output.push_str("null"),
+        }
+        output.push_str(",\"ordinal\":");
+        match group.ordinal().and_then(|ord| i16::try_from(ord).ok()) {
+            Some(ordinal) => output.push_str(&ordinal.to_string()),
+            None => output.push_str("null"),
+        }
         output.push_str(",\"sortingColumns\":[");
         if let Some(columns) = group.sorting_columns() {
             for (index, column) in columns.iter().enumerate() {
@@ -587,12 +615,34 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
             string(&format!("{:?}", chunk.compression_codec()), &mut output);
             output.push_str(",\"fileOffset\":");
             output.push_str(&chunk.file_offset().to_string());
+            output.push_str(",\"dataPageOffset\":");
+            output.push_str(&chunk.data_page_offset().to_string());
+            output.push_str(",\"dictionaryPageOffset\":");
+            match chunk.dictionary_page_offset() {
+                Some(offset) => output.push_str(&offset.to_string()),
+                None => output.push_str("null"),
+            }
+            output.push_str(",\"indexPageOffset\":");
+            match chunk.index_page_offset() {
+                Some(offset) => output.push_str(&offset.to_string()),
+                None => output.push_str("null"),
+            }
             output.push_str(",\"numValues\":");
             output.push_str(&chunk.num_values().to_string());
             output.push_str(",\"totalCompressedSize\":");
             output.push_str(&chunk.compressed_size().to_string());
             output.push_str(",\"totalUncompressedSize\":");
             output.push_str(&chunk.uncompressed_size().to_string());
+            output.push_str(",\"bloomFilterOffset\":");
+            match chunk.bloom_filter_offset() {
+                Some(offset) => output.push_str(&offset.to_string()),
+                None => output.push_str("null"),
+            }
+            output.push_str(",\"bloomFilterLength\":");
+            match chunk.bloom_filter_length() {
+                Some(length) => output.push_str(&length.to_string()),
+                None => output.push_str("null"),
+            }
             output.push_str(",\"encodings\":[");
             for (encoding_index, encoding) in chunk.encodings().enumerate() {
                 if encoding_index != 0 {
@@ -600,7 +650,39 @@ pub(crate) fn metadata_snapshot_json(metadata: &ParquetMetaData) -> Result<Vec<u
                 }
                 string(&format!("{:?}", encoding), &mut output);
             }
-            output.push_str("],\"statistics\":");
+            output.push_str("],\"encodingStats\":[");
+            if let Some(stats) = chunk.page_encoding_stats() {
+                for (stat_index, stat) in stats.iter().enumerate() {
+                    if stat_index != 0 {
+                        output.push(',');
+                    }
+                    output.push_str("{\"pageType\":");
+                    string(&format!("{:?}", stat.page_type), &mut output);
+                    output.push_str(",\"encoding\":");
+                    string(&format!("{:?}", stat.encoding), &mut output);
+                    output.push_str(",\"count\":");
+                    output.push_str(&stat.count.to_string());
+                    output.push('}');
+                }
+            }
+            output.push_str("],\"keyValueMetadata\":{");
+            if let Some(kv_list) = column_kv_metadata
+                .and_then(|groups| groups.get(group_index))
+                .and_then(|cols| cols.get(column_index))
+            {
+                for (kv_index, (key, value)) in kv_list.iter().enumerate() {
+                    if kv_index != 0 {
+                        output.push(',');
+                    }
+                    string(key, &mut output);
+                    output.push(':');
+                    match value {
+                        Some(val) => string(val, &mut output),
+                        None => output.push_str("null"),
+                    }
+                }
+            }
+            output.push_str("},\"statistics\":");
             if let Some(statistics) = chunk.statistics() {
                 output.push_str("{\"physicalType\":");
                 string(&format!("{:?}", statistics.physical_type()), &mut output);
@@ -1105,6 +1187,200 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
     }
 }
 
+fn read_thrift_string(bytes: &[u8], pos: &mut usize) -> Result<String> {
+    let len = usize::try_from(read_thrift_vlq_u64(bytes, pos)?).map_err(|_| {
+        Error::Parquet(parquet::errors::ParquetError::General(
+            "Thrift string length overflow".into(),
+        ))
+    })?;
+    if bytes.len().saturating_sub(*pos) < len {
+        return Err(Error::Parquet(parquet::errors::ParquetError::General(
+            "truncated Thrift string".into(),
+        )));
+    }
+    let slice = &bytes[*pos..*pos + len];
+    *pos += len;
+    Ok(String::from_utf8_lossy(slice).into_owned())
+}
+
+fn read_thrift_field_header(
+    bytes: &[u8],
+    pos: &mut usize,
+    last_field_id: i16,
+) -> Result<(u8, i16)> {
+    if *pos >= bytes.len() {
+        return Err(Error::Parquet(parquet::errors::ParquetError::General(
+            "truncated Thrift struct".into(),
+        )));
+    }
+    let b = bytes[*pos];
+    *pos += 1;
+    let field_type = b & 0x0F;
+    if field_type == 0 {
+        return Ok((0, last_field_id));
+    }
+    let delta = (b >> 4) as i16;
+    let field_id = if delta == 0 {
+        i16::try_from(read_thrift_zigzag_i64(bytes, pos)?).map_err(|_| {
+            Error::Parquet(parquet::errors::ParquetError::General(
+                "Thrift field id overflow".into(),
+            ))
+        })?
+    } else {
+        last_field_id.checked_add(delta).ok_or_else(|| {
+            Error::Parquet(parquet::errors::ParquetError::General(
+                "Thrift field delta overflow".into(),
+            ))
+        })?
+    };
+    Ok((field_type, field_id))
+}
+
+fn read_thrift_list_header(bytes: &[u8], pos: &mut usize) -> Result<(u8, usize)> {
+    if *pos >= bytes.len() {
+        return Err(Error::Parquet(parquet::errors::ParquetError::General(
+            "truncated Thrift list header".into(),
+        )));
+    }
+    let header = bytes[*pos];
+    *pos += 1;
+    let elem_type = header & 0x0F;
+    let count = if (header >> 4) == 0x0F {
+        usize::try_from(read_thrift_vlq_u64(bytes, pos)?).map_err(|_| {
+            Error::Parquet(parquet::errors::ParquetError::General(
+                "Thrift list size overflow".into(),
+            ))
+        })?
+    } else {
+        (header >> 4) as usize
+    };
+    Ok((elem_type, count))
+}
+
+fn read_thrift_key_value_list(
+    bytes: &[u8],
+    pos: &mut usize,
+) -> Result<Vec<(String, Option<String>)>> {
+    let (elem_type, count) = read_thrift_list_header(bytes, pos)?;
+    if elem_type != 12 {
+        for _ in 0..count {
+            skip_thrift_value(bytes, pos, elem_type, 0)?;
+        }
+        return Ok(Vec::new());
+    }
+    let mut result = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut last_id = 0i16;
+        let mut key: Option<String> = None;
+        let mut value: Option<String> = None;
+        loop {
+            let (ft, fid) = read_thrift_field_header(bytes, pos, last_id)?;
+            if ft == 0 {
+                break;
+            }
+            match (fid, ft) {
+                (1, 8) => key = Some(read_thrift_string(bytes, pos)?),
+                (2, 8) => value = Some(read_thrift_string(bytes, pos)?),
+                _ => skip_thrift_value(bytes, pos, ft, 0)?,
+            }
+            last_id = fid;
+        }
+        if let Some(k) = key {
+            result.push((k, value));
+        }
+    }
+    Ok(result)
+}
+
+fn parse_column_chunk_key_value_metadata(data: &[u8]) -> Option<Vec<RowGroupColumnKeyValues>> {
+    if data.len() < 8 || &data[data.len() - 4..] != b"PAR1" {
+        return None;
+    }
+    let footer_len =
+        u32::from_le_bytes(data[data.len() - 8..data.len() - 4].try_into().ok()?) as usize;
+    let footer_end = data.len() - 8;
+    if footer_len > footer_end {
+        return None;
+    }
+    let footer = &data[footer_end - footer_len..footer_end];
+    let mut pos = 0usize;
+    let mut last_file_id = 0i16;
+    let mut groups = Vec::new();
+    loop {
+        let (ft, fid) = read_thrift_field_header(footer, &mut pos, last_file_id).ok()?;
+        if ft == 0 {
+            break;
+        }
+        if fid == 3 && ft == 9 {
+            let (rg_elem_type, rg_count) = read_thrift_list_header(footer, &mut pos).ok()?;
+            if rg_elem_type != 12 {
+                return None;
+            }
+            groups.reserve(rg_count);
+            for _ in 0..rg_count {
+                let mut last_rg_id = 0i16;
+                let mut cols = Vec::new();
+                loop {
+                    let (rg_ft, rg_fid) =
+                        read_thrift_field_header(footer, &mut pos, last_rg_id).ok()?;
+                    if rg_ft == 0 {
+                        break;
+                    }
+                    if rg_fid == 1 && rg_ft == 9 {
+                        let (col_elem_type, col_count) =
+                            read_thrift_list_header(footer, &mut pos).ok()?;
+                        if col_elem_type != 12 {
+                            return None;
+                        }
+                        cols.reserve(col_count);
+                        for _ in 0..col_count {
+                            let mut last_cc_id = 0i16;
+                            let mut col_kv = Vec::new();
+                            loop {
+                                let (cc_ft, cc_fid) =
+                                    read_thrift_field_header(footer, &mut pos, last_cc_id).ok()?;
+                                if cc_ft == 0 {
+                                    break;
+                                }
+                                if cc_fid == 3 && cc_ft == 12 {
+                                    let mut last_cm_id = 0i16;
+                                    loop {
+                                        let (cm_ft, cm_fid) =
+                                            read_thrift_field_header(footer, &mut pos, last_cm_id)
+                                                .ok()?;
+                                        if cm_ft == 0 {
+                                            break;
+                                        }
+                                        if cm_fid == 8 && cm_ft == 9 {
+                                            col_kv = read_thrift_key_value_list(footer, &mut pos)
+                                                .ok()?;
+                                        } else {
+                                            skip_thrift_value(footer, &mut pos, cm_ft, 0).ok()?;
+                                        }
+                                        last_cm_id = cm_fid;
+                                    }
+                                } else {
+                                    skip_thrift_value(footer, &mut pos, cc_ft, 0).ok()?;
+                                }
+                                last_cc_id = cc_fid;
+                            }
+                            cols.push(col_kv);
+                        }
+                    } else {
+                        skip_thrift_value(footer, &mut pos, rg_ft, 0).ok()?;
+                    }
+                    last_rg_id = rg_fid;
+                }
+                groups.push(cols);
+            }
+        } else {
+            skip_thrift_value(footer, &mut pos, ft, 0).ok()?;
+        }
+        last_file_id = fid;
+    }
+    Some(groups)
+}
+
 pub(crate) fn verify_column_chunk_page_crcs(
     data: &[u8],
     metadata: &ParquetMetaData,
@@ -1273,6 +1549,149 @@ pub(crate) fn column_json_with_options(
     )
 }
 
+#[derive(Clone, Copy)]
+enum AncestorStep {
+    Group { optional: bool, def_level: i16 },
+    Repeated { def_level: i16, rep_level: i16 },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_encrypted_array(
+    array: &dyn Array,
+    index: usize,
+    steps: &[AncestorStep],
+    leaf_optional: bool,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+    physical_type: parquet::basic::Type,
+    type_length: i32,
+    current_rep: i16,
+    first_value: &mut bool,
+    definition_levels: &mut Vec<i16>,
+    repetition_levels: &mut Vec<i16>,
+    output: &mut String,
+) -> Result<()> {
+    let Some((first, rest)) = steps.split_first() else {
+        let is_null = leaf_optional && array.is_null(index);
+        if max_definition_level > 0 {
+            definition_levels.push(if is_null {
+                max_definition_level - 1
+            } else {
+                max_definition_level
+            });
+        }
+        if max_repetition_level > 0 {
+            repetition_levels.push(current_rep);
+        }
+        if !is_null {
+            if !*first_value {
+                output.push(',');
+            }
+            *first_value = false;
+            append_arrow_value(array, index, physical_type, type_length, output)?;
+        }
+        return Ok(());
+    };
+
+    match *first {
+        AncestorStep::Group {
+            optional,
+            def_level,
+        } => {
+            if optional && array.is_null(index) {
+                if max_definition_level > 0 {
+                    definition_levels.push(def_level - 1);
+                }
+                if max_repetition_level > 0 {
+                    repetition_levels.push(current_rep);
+                }
+                return Ok(());
+            }
+            let child = if let Some(group) = array.as_any().downcast_ref::<StructArray>() {
+                if group.num_columns() != 1 {
+                    return Err(Error::Argument(
+                        "projected nested group must contain one leaf".into(),
+                    ));
+                }
+                group.column(0).as_ref()
+            } else {
+                array
+            };
+            walk_encrypted_array(
+                child,
+                index,
+                rest,
+                leaf_optional,
+                max_definition_level,
+                max_repetition_level,
+                physical_type,
+                type_length,
+                current_rep,
+                first_value,
+                definition_levels,
+                repetition_levels,
+                output,
+            )
+        }
+        AncestorStep::Repeated {
+            def_level,
+            rep_level,
+        } => {
+            let list = array.as_any().downcast_ref::<ListArray>().ok_or_else(|| {
+                Error::Argument("expected a list array for repeated group".into())
+            })?;
+            let offsets = list.value_offsets();
+            let start = offsets[index] as usize;
+            let end = offsets[index + 1] as usize;
+            if start == end {
+                if max_definition_level > 0 {
+                    definition_levels.push(def_level - 1);
+                }
+                if max_repetition_level > 0 {
+                    repetition_levels.push(current_rep);
+                }
+                return Ok(());
+            }
+            let values = list.values();
+            let child = if matches!(rest.first(), Some(AncestorStep::Group { .. })) {
+                values.as_ref()
+            } else if let Some(group) = values.as_any().downcast_ref::<StructArray>() {
+                if group.num_columns() != 1 {
+                    return Err(Error::Argument(
+                        "projected repeated group must contain one leaf".into(),
+                    ));
+                }
+                group.column(0).as_ref()
+            } else {
+                values.as_ref()
+            };
+            for item_idx in start..end {
+                let item_rep = if item_idx == start {
+                    current_rep
+                } else {
+                    rep_level
+                };
+                walk_encrypted_array(
+                    child,
+                    item_idx,
+                    rest,
+                    leaf_optional,
+                    max_definition_level,
+                    max_repetition_level,
+                    physical_type,
+                    type_length,
+                    item_rep,
+                    first_value,
+                    definition_levels,
+                    repetition_levels,
+                    output,
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn encrypted_column_json(
     data: &[u8],
     row_group_index: usize,
@@ -1297,12 +1716,11 @@ fn encrypted_column_json(
     }
     let column = schema.column(column_index).clone();
     let max_definition_level = column.max_def_level();
-    if column.max_rep_level() > 0 {
-        return Err(Error::Argument(
-            "encrypted repeated columns are not supported".into(),
-        ));
-    }
-    let mut optional_groups = Vec::new();
+    let max_repetition_level = column.max_rep_level();
+    let mut steps = Vec::new();
+    let mut current_def = 0i16;
+    let mut current_rep = 0i16;
+    let mut leaf_optional = false;
     let mut node = schema.root_schema();
     for name in column.path().parts() {
         node = node
@@ -1310,12 +1728,38 @@ fn encrypted_column_json(
             .iter()
             .find(|field| field.name() == name)
             .ok_or_else(|| Error::Argument("column path is not present in schema".into()))?;
+        let rep = node.get_basic_info().repetition();
         if node.is_group() {
-            optional_groups.push(node.get_basic_info().repetition() == Repetition::OPTIONAL);
+            match rep {
+                Repetition::REQUIRED => {
+                    steps.push(AncestorStep::Group {
+                        optional: false,
+                        def_level: current_def,
+                    });
+                }
+                Repetition::OPTIONAL => {
+                    current_def += 1;
+                    steps.push(AncestorStep::Group {
+                        optional: true,
+                        def_level: current_def,
+                    });
+                }
+                Repetition::REPEATED => {
+                    current_def += 1;
+                    current_rep += 1;
+                    steps.push(AncestorStep::Repeated {
+                        def_level: current_def,
+                        rep_level: current_rep,
+                    });
+                }
+            }
+        } else {
+            leaf_optional = rep == Repetition::OPTIONAL;
         }
     }
+    let stripped = crate::schema::strip_non_arrow_leaf_annotations(&schema.root_schema_ptr())?;
     let reader_schema = Arc::new(parquet::schema::types::SchemaDescriptor::new(
-        crate::schema::strip_non_arrow_leaf_annotations(&schema.root_schema_ptr())?,
+        crate::schema::strip_map_annotations(&stripped)?,
     ));
     let options = ArrowReaderOptions::new()
         .with_skip_arrow_metadata(true)
@@ -1329,70 +1773,55 @@ fn encrypted_column_json(
         .build()?;
 
     let mut output = String::from("{\"recordCount\":");
-    let mut row_count = 0usize;
     let mut first_value = true;
     let mut definition_levels = Vec::new();
+    let mut repetition_levels = Vec::new();
+    let mut record_count = 0usize;
     output.push_str("0,\"values\":[");
     for batch in reader {
         let batch = batch.map_err(|error| Error::Parquet(error.into()))?;
-        row_count = row_count
-            .checked_add(batch.num_rows())
-            .ok_or_else(|| Error::Argument("Row group is too large for this process".into()))?;
-        let mut array = batch.column(0).as_ref();
-        let mut groups = Vec::new();
-        while let Some(group) = array.as_any().downcast_ref::<arrow_array::StructArray>() {
-            if group.num_columns() != 1 {
-                return Err(Error::Argument(
-                    "projected nested group must contain one leaf".into(),
-                ));
-            }
-            groups.push(group);
-            array = group.column(0).as_ref();
+        let array = batch.column(0).as_ref();
+        for row in 0..batch.num_rows() {
+            walk_encrypted_array(
+                array,
+                row,
+                &steps,
+                leaf_optional,
+                max_definition_level,
+                max_repetition_level,
+                column.physical_type(),
+                column.type_length(),
+                0,
+                &mut first_value,
+                &mut definition_levels,
+                &mut repetition_levels,
+                &mut output,
+            )?;
         }
-        for row in 0..array.len() {
-            let mut level = 0;
-            let mut group_null = false;
-            for (group, optional) in groups.iter().zip(&optional_groups) {
-                if *optional {
-                    if group.is_null(row) {
-                        group_null = true;
-                        break;
-                    }
-                    level += 1;
-                }
-            }
-            let is_null = group_null || array.is_null(row);
-            if max_definition_level > 0 {
-                definition_levels.push(if group_null {
-                    level
-                } else if is_null {
-                    max_definition_level - 1
-                } else {
-                    max_definition_level
-                });
-            }
-            if !is_null {
-                if !first_value {
-                    output.push(',');
-                }
-                first_value = false;
-                append_arrow_value(
-                    array,
-                    row,
-                    column.physical_type(),
-                    column.type_length(),
-                    &mut output,
-                )?;
-            }
+        if max_definition_level == 0 && max_repetition_level == 0 {
+            record_count = record_count
+                .checked_add(batch.num_rows())
+                .ok_or_else(|| Error::Argument("Row group is too large for this process".into()))?;
         }
+    }
+    if max_definition_level > 0 {
+        record_count = definition_levels.len();
+    } else if max_repetition_level > 0 {
+        record_count = repetition_levels.len();
     }
     output.replace_range(
         "{\"recordCount\":0".len() - 1.."{\"recordCount\":0".len(),
-        &row_count.to_string(),
+        &record_count.to_string(),
     );
     output.push_str("],\"definitionLevels\":");
     if max_definition_level > 0 {
         append_levels(&definition_levels, &mut output);
+    } else {
+        output.push_str("null");
+    }
+    output.push_str(",\"repetitionLevels\":");
+    if max_repetition_level > 0 {
+        append_levels(&repetition_levels, &mut output);
     } else {
         output.push_str("null");
     }
@@ -1564,4 +1993,163 @@ fn append_float(value: f64, output: &mut String) {
     } else {
         string("-Infinity", output);
     }
+}
+
+pub(crate) fn bloom_filter_bytes(
+    data: &[u8],
+    row_group_index: usize,
+    column_index: usize,
+    decryption: Option<Arc<FileDecryptionProperties>>,
+) -> Result<Vec<u8>> {
+    validate_input(data)?;
+    let bytes = Bytes::copy_from_slice(data);
+    let metadata = ParquetMetaDataReader::new()
+        .with_decryption_properties(decryption)
+        .parse_and_finish(&bytes)?;
+    if row_group_index >= metadata.num_row_groups() {
+        return Err(Error::Argument("row group index is out of range".into()));
+    }
+    let row_group = metadata.row_group(row_group_index);
+    if column_index >= row_group.num_columns() {
+        return Err(Error::Argument("column index is out of range".into()));
+    }
+    let column = row_group.column(column_index);
+    match Sbbf::read_from_column_chunk(column, &bytes)? {
+        Some(sbbf) => {
+            let mut bitset = Vec::new();
+            sbbf.write_bitset(&mut bitset)?;
+            Ok(bitset)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+pub(crate) fn bloom_filter_hash(value: &[u8]) -> u64 {
+    let (chunks, mut rem) = value.as_chunks::<32>();
+    let mut h64 = if !chunks.is_empty() {
+        let mut v1 = PRIME64_1.wrapping_add(PRIME64_2);
+        let mut v2 = PRIME64_2;
+        let mut v3 = 0u64;
+        let mut v4 = 0u64.wrapping_sub(PRIME64_1);
+        for chunk in chunks {
+            v1 = xxh64_round(v1, u64::from_le_bytes(chunk[0..8].try_into().unwrap()));
+            v2 = xxh64_round(v2, u64::from_le_bytes(chunk[8..16].try_into().unwrap()));
+            v3 = xxh64_round(v3, u64::from_le_bytes(chunk[16..24].try_into().unwrap()));
+            v4 = xxh64_round(v4, u64::from_le_bytes(chunk[24..32].try_into().unwrap()));
+        }
+        let mut h64 = v1
+            .rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+        h64 = xxh64_merge_round(h64, v1);
+        h64 = xxh64_merge_round(h64, v2);
+        h64 = xxh64_merge_round(h64, v3);
+        h64 = xxh64_merge_round(h64, v4);
+        h64
+    } else {
+        PRIME64_5
+    };
+
+    h64 = h64.wrapping_add(value.len() as u64);
+    while rem.len() >= 8 {
+        let k = xxh64_round(0, u64::from_le_bytes(rem[0..8].try_into().unwrap()));
+        h64 ^= k;
+        h64 = h64
+            .rotate_left(27)
+            .wrapping_mul(PRIME64_1)
+            .wrapping_add(PRIME64_4);
+        rem = &rem[8..];
+    }
+    if rem.len() >= 4 {
+        let k = (u32::from_le_bytes(rem[0..4].try_into().unwrap()) as u64).wrapping_mul(PRIME64_1);
+        h64 ^= k;
+        h64 = h64
+            .rotate_left(23)
+            .wrapping_mul(PRIME64_2)
+            .wrapping_add(PRIME64_3);
+        rem = &rem[4..];
+    }
+    for &b in rem {
+        let k = (b as u64).wrapping_mul(PRIME64_5);
+        h64 ^= k;
+        h64 = h64.rotate_left(11).wrapping_mul(PRIME64_1);
+    }
+
+    h64 ^= h64 >> 33;
+    h64 = h64.wrapping_mul(PRIME64_2);
+    h64 ^= h64 >> 29;
+    h64 = h64.wrapping_mul(PRIME64_3);
+    h64 ^= h64 >> 32;
+    h64
+}
+
+const PRIME64_1: u64 = 0x9E3779B185EBCA87;
+const PRIME64_2: u64 = 0xC2B2AE3D27D4EB4F;
+const PRIME64_3: u64 = 0x165667B19E3779F9;
+const PRIME64_4: u64 = 0x85EBCA77C2B2AE63;
+const PRIME64_5: u64 = 0x27D4EB2F165667C5;
+
+#[inline]
+fn xxh64_round(acc: u64, input: u64) -> u64 {
+    acc.wrapping_add(input.wrapping_mul(PRIME64_2))
+        .rotate_left(31)
+        .wrapping_mul(PRIME64_1)
+}
+
+#[inline]
+fn xxh64_merge_round(mut acc: u64, val: u64) -> u64 {
+    let val = xxh64_round(0, val);
+    acc ^= val;
+    acc.wrapping_mul(PRIME64_1).wrapping_add(PRIME64_4)
+}
+
+pub(crate) fn bloom_filter_check(bitset: &[u8], value: &[u8]) -> Result<bool> {
+    validate_bloom_filter_bitset(bitset)?;
+    let sbbf = Sbbf::new(bitset);
+    Ok(sbbf.check(value))
+}
+
+pub(crate) fn bloom_filter_find_hash(bitset: &[u8], hash: u64) -> Result<bool> {
+    validate_bloom_filter_bitset(bitset)?;
+    let num_blocks = bitset.len() / 32;
+    let block_index = (((hash >> 32).saturating_mul(num_blocks as u64)) >> 32) as usize;
+    let block_offset = block_index * 32;
+    let x = hash as u32;
+    const SALT: [u32; 8] = [
+        0x47b6137b_u32,
+        0x44974d91_u32,
+        0x8824ad5b_u32,
+        0xa2b7289d_u32,
+        0x705495c7_u32,
+        0x2df1424b_u32,
+        0x9efc4947_u32,
+        0x5c6bfb31_u32,
+    ];
+    for (i, &salt) in SALT.iter().enumerate() {
+        let word_offset = block_offset + i * 4;
+        let word = u32::from_le_bytes(
+            bitset[word_offset..word_offset + 4]
+                .try_into()
+                .expect("4-byte word slice"),
+        );
+        let y = x.wrapping_mul(salt) >> 27;
+        let mask = 1u32 << y;
+        if (word & mask) == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn validate_bloom_filter_bitset(bitset: &[u8]) -> Result<()> {
+    if bitset.len() < 32
+        || !bitset.len().is_multiple_of(32)
+        || !(bitset.len() / 32).is_power_of_two()
+    {
+        return Err(Error::Argument(
+            "Bloom filter bitset length must be a power-of-two multiple of 32 bytes".into(),
+        ));
+    }
+    Ok(())
 }

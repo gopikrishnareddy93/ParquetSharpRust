@@ -73,12 +73,15 @@ fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(size_of::<usize>(), 8);
     assert_eq!(size_of::<PsrType>(), 36);
     assert_eq!(std::mem::offset_of!(PsrType, unit), 28);
-    assert_eq!(size_of::<PsrOptions>(), 64);
+    assert_eq!(size_of::<PsrOptions>(), 80);
     assert_eq!(std::mem::offset_of!(PsrOptions, page_checksum), 10);
-    assert_eq!(std::mem::offset_of!(PsrOptions, size_statistics_level), 11);
+    assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_enabled), 11);
+    assert_eq!(std::mem::offset_of!(PsrOptions, size_statistics_level), 12);
     assert_eq!(std::mem::offset_of!(PsrOptions, page_size), 16);
     assert_eq!(std::mem::offset_of!(PsrOptions, max_statistics_size), 48);
     assert_eq!(std::mem::offset_of!(PsrOptions, writer_version), 56);
+    assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_fpp), 64);
+    assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_ndv), 72);
     assert_eq!(crate::psr_abi_version(), 7);
     assert_eq!(size_of::<PsrColumn>(), 80);
     assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
@@ -86,8 +89,11 @@ fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json_length), 72);
     assert_eq!(size_of::<PsrColumnEncoding>(), 24);
     assert_eq!(std::mem::offset_of!(PsrColumnEncoding, encoding), 16);
-    assert_eq!(size_of::<PsrColumnOptions>(), 32);
+    assert_eq!(size_of::<PsrColumnOptions>(), 48);
     assert_eq!(std::mem::offset_of!(PsrColumnOptions, write_page_index), 26);
+    assert_eq!(std::mem::offset_of!(PsrColumnOptions, bloom_filter), 27);
+    assert_eq!(std::mem::offset_of!(PsrColumnOptions, bloom_filter_fpp), 32);
+    assert_eq!(std::mem::offset_of!(PsrColumnOptions, bloom_filter_ndv), 40);
     assert_eq!(size_of::<PsrSortingColumn>(), 8);
     assert_eq!(std::mem::offset_of!(PsrSortingColumn, descending), 4);
     assert_eq!(std::mem::offset_of!(PsrSortingColumn, nulls_first), 5);
@@ -253,6 +259,9 @@ fn ffi_required_groups_roundtrip_values_paths_and_schema_tree() {
         dictionary: 0,
         statistics: 0,
         write_page_index: 0,
+        bloom_filter: 0,
+        bloom_filter_fpp: 0.0,
+        bloom_filter_ndv: 0,
     };
     let options = PsrOptions {
         compression: 0,
@@ -695,6 +704,9 @@ fn per_column_page_indexes_write_only_the_selected_column_indexes_and_offsets() 
                 dictionary: None,
                 statistics: if global { Some(false) } else { None },
                 page_index: Some(!global),
+                bloom_filter: None,
+                bloom_filter_fpp: None,
+                bloom_filter_ndv: None,
             }],
             WriterAdvancedOptions {
                 write_page_index: global,
@@ -1632,6 +1644,119 @@ fn close_followed_by_close_with_metadata_returns_cached_snapshot() {
 }
 
 #[test]
+fn bloom_filter_writing_metadata_reading_and_xxhash_probing_round_trip() {
+    use crate::writer_properties::{ColumnOptions, PsrOptions, WriterAdvancedOptions};
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "id".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "no_bloom".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ],
+        PsrOptions {
+            bloom_filter_enabled: 1,
+            bloom_filter_fpp: 0.001,
+            bloom_filter_ndv: 256,
+            ..Default::default()
+        },
+        "bloom-test".into(),
+        vec![ColumnOptions {
+            path: "no_bloom".into(),
+            encoding: None,
+            compression: None,
+            compression_level: None,
+            dictionary: None,
+            statistics: None,
+            page_index: None,
+            bloom_filter: Some(false),
+            bloom_filter_fpp: None,
+            bloom_filter_ndv: None,
+        }],
+        WriterAdvancedOptions::default(),
+    )
+    .unwrap();
+
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    let first = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, first, &[101, 202, 303], &[]))
+        .unwrap();
+    let second = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, second, &[404, 505, 606], &[]))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let bytes = std::fs::read(output.path()).unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&crate::parquet_reader::metadata_json(&bytes, None).unwrap())
+            .unwrap();
+    let col0 = &metadata["rowGroups"][0]["columns"][0];
+    let col1 = &metadata["rowGroups"][0]["columns"][1];
+    assert!(col0["bloomFilterOffset"].as_i64().unwrap() > 0);
+    assert!(col0["bloomFilterLength"].as_i64().unwrap() > 0);
+    assert!(col1["bloomFilterOffset"].is_null());
+    assert!(col1["bloomFilterLength"].is_null());
+
+    let bitset = crate::parquet_reader::bloom_filter_bytes(&bytes, 0, 0, None).unwrap();
+    assert!(!bitset.is_empty());
+    assert!(
+        crate::parquet_reader::bloom_filter_bytes(&bytes, 0, 1, None)
+            .unwrap()
+            .is_empty()
+    );
+
+    for present in [101i32, 202, 303] {
+        let val_bytes = present.to_le_bytes();
+        assert!(crate::parquet_reader::bloom_filter_check(&bitset, &val_bytes).unwrap());
+        let hash = crate::parquet_reader::bloom_filter_hash(&val_bytes);
+        assert!(crate::parquet_reader::bloom_filter_find_hash(&bitset, hash).unwrap());
+    }
+    let absent_bytes = 999_999i32.to_le_bytes();
+    assert!(!crate::parquet_reader::bloom_filter_check(&bitset, &absent_bytes).unwrap());
+    let absent_hash = crate::parquet_reader::bloom_filter_hash(&absent_bytes);
+    assert!(!crate::parquet_reader::bloom_filter_find_hash(&bitset, absent_hash).unwrap());
+
+    // Also test long input (> 32 bytes) to exercise the 32-byte loop in bloom_filter_hash.
+    let long_input = [0x5Au8; 100];
+    let mut sbbf = parquet::bloom_filter::Sbbf::new_with_ndv_fpp(100, 0.001).unwrap();
+    sbbf.insert(&long_input[..]);
+    let mut long_bitset = Vec::new();
+    sbbf.write_bitset(&mut long_bitset).unwrap();
+    let long_hash = crate::parquet_reader::bloom_filter_hash(&long_input);
+    assert!(crate::parquet_reader::bloom_filter_find_hash(&long_bitset, long_hash).unwrap());
+    assert!(crate::parquet_reader::bloom_filter_check(&long_bitset, &long_input).unwrap());
+}
+
+#[test]
 fn page_index_metadata_json_serializes_column_and_offset_indexes_across_pages_and_encryption() {
     use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
     use parquet::encryption::decrypt::FileDecryptionProperties;
@@ -1761,6 +1886,354 @@ fn page_index_metadata_json_serializes_column_and_offset_indexes_across_pages_an
         let nan_counts = col1_idx["nanCounts"].as_array().unwrap();
         assert_eq!(nan_counts[0], 1);
     }
+}
+
+#[test]
+fn extended_row_group_and_column_chunk_metadata_fields_serialize_in_metadata_json() {
+    use crate::writer_properties::{ColumnOptions, PsrOptions, WriterAdvancedOptions};
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "id".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "label".into(),
+                nullable: true,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 5,
+                    logical: 2,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ],
+        PsrOptions {
+            compression: 1,
+            dictionary: 2,
+            ..Default::default()
+        },
+        "ParquetSharpRust".into(),
+        vec![ColumnOptions {
+            path: "label".into(),
+            encoding: None,
+            compression: None,
+            compression_level: None,
+            dictionary: Some(true),
+            statistics: None,
+            page_index: Some(true),
+            bloom_filter: None,
+            bloom_filter_fpp: None,
+            bloom_filter_ndv: None,
+        }],
+        WriterAdvancedOptions {
+            write_page_index: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    for group_idx in 0..2 {
+        let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+        let col0 = writer.apply(|w| w.next_column(generation)).unwrap();
+        writer
+            .apply(|w| {
+                w.write_batch(
+                    generation,
+                    col0,
+                    &[group_idx * 10 + 1, group_idx * 10 + 2],
+                    &[],
+                )
+            })
+            .unwrap();
+        let col1 = writer.apply(|w| w.next_column(generation)).unwrap();
+        writer
+            .apply(|w| w.write_encoded(generation, col1, b"\x01\0\0\0a\x01\0\0\0a", 2, &[1, 1]))
+            .unwrap();
+    }
+    let snapshot = writer
+        .apply_or_closed(ParquetFileWriter::close_with_metadata)
+        .unwrap();
+    let bytes = std::fs::read(output.path()).unwrap();
+    let reader_json = crate::parquet_reader::metadata_json(&bytes, None).unwrap();
+    assert_eq!(snapshot, reader_json);
+
+    let parsed: serde_json::Value = serde_json::from_slice(&reader_json).unwrap();
+    let row_groups = parsed["rowGroups"].as_array().unwrap();
+    assert_eq!(row_groups.len(), 2);
+    for (idx, rg) in row_groups.iter().enumerate() {
+        assert_eq!(rg["ordinal"], serde_json::json!(idx as i16));
+        assert!(rg["fileOffset"].as_i64().unwrap() >= 4);
+        let col0_comp = rg["columns"][0]["totalCompressedSize"].as_i64().unwrap();
+        let col1_comp = rg["columns"][1]["totalCompressedSize"].as_i64().unwrap();
+        assert!(col0_comp > 0 && col1_comp > 0);
+        assert_eq!(
+            rg["totalCompressedSize"].as_i64().unwrap(),
+            col0_comp + col1_comp
+        );
+
+        let col0 = &rg["columns"][0];
+        assert!(col0["dataPageOffset"].as_i64().unwrap() >= 4);
+        assert_eq!(col0["dictionaryPageOffset"], serde_json::Value::Null);
+        assert_eq!(col0["indexPageOffset"], serde_json::Value::Null);
+        assert_eq!(col0["keyValueMetadata"], serde_json::json!({}));
+        let col0_stats = col0["encodingStats"].as_array().unwrap();
+        assert!(!col0_stats.is_empty());
+        assert_eq!(col0_stats[0]["pageType"], "DATA_PAGE_V2");
+        assert_eq!(col0_stats[0]["encoding"], "PLAIN");
+        assert_eq!(col0_stats[0]["count"], 1);
+
+        let col1 = &rg["columns"][1];
+        assert!(col1["dictionaryPageOffset"].as_i64().unwrap() >= 4);
+        assert!(
+            col1["dataPageOffset"].as_i64().unwrap()
+                > col1["dictionaryPageOffset"].as_i64().unwrap()
+        );
+        let col1_stats = col1["encodingStats"].as_array().unwrap();
+        assert!(
+            col1_stats
+                .iter()
+                .any(|s| s["pageType"] == "DICTIONARY_PAGE" && s["encoding"] == "PLAIN")
+        );
+        assert!(
+            col1_stats
+                .iter()
+                .any(|s| s["pageType"] == "DATA_PAGE_V2" && s["encoding"] == "RLE_DICTIONARY")
+        );
+    }
+}
+
+#[test]
+fn encrypted_repeated_list_and_map_columns_roundtrip_via_column_json() {
+    use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
+    use parquet::encryption::decrypt::FileDecryptionProperties;
+    use parquet::encryption::encrypt::FileEncryptionProperties;
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let schema = serde_json::to_vec(&serde_json::json!({
+        "name": "schema", "repetition": 0, "fieldId": -1, "logicalType": "none",
+        "children": [
+            {
+                "name": "numbers", "repetition": 1, "fieldId": -1, "logicalType": "list",
+                "children": [{
+                    "name": "list", "repetition": 2, "fieldId": -1, "logicalType": "none",
+                    "children": [{"name": "element", "repetition": 1, "fieldId": -1, "columnIndex": 0}]
+                }]
+            },
+            {
+                "name": "entries", "repetition": 1, "fieldId": -1, "logicalType": "map",
+                "children": [{
+                    "name": "key_value", "repetition": 2, "fieldId": -1, "logicalType": "none",
+                    "children": [
+                        {"name": "key", "repetition": 0, "fieldId": -1, "columnIndex": 1},
+                        {"name": "value", "repetition": 1, "fieldId": -1, "columnIndex": 2}
+                    ]
+                }]
+            }
+        ]
+    }))
+    .unwrap();
+    let footer_key = vec![0x11u8; 16];
+    let list_key = vec![0x22u8; 16];
+    let map_key_key = vec![0x33u8; 16];
+    let map_val_key = vec![0x44u8; 16];
+    let encryption = FileEncryptionProperties::builder(footer_key.clone())
+        .with_column_key("numbers.list.element", list_key.clone())
+        .with_column_key("entries.key_value.key", map_key_key.clone())
+        .with_column_key("entries.key_value.value", map_val_key.clone())
+        .build()
+        .unwrap();
+
+    let mut writer = ParquetFileWriter::with_advanced_options_and_encryption(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "element".into(),
+                nullable: true,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "key".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 5,
+                    logical: 2,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "value".into(),
+                nullable: true,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 6,
+                    logical: 3,
+                    length: 8,
+                    precision: 12,
+                    scale: 2,
+                    ..Default::default()
+                },
+            },
+        ],
+        PsrOptions::default(),
+        "ParquetSharpRust".into(),
+        vec![],
+        WriterAdvancedOptions {
+            schema_json: Some(schema),
+            ..Default::default()
+        },
+        Some(encryption),
+    )
+    .unwrap();
+
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    // 4 rows for numbers:
+    // row 0: null (def=0, rep=0)
+    // row 1: [] (def=1, rep=0)
+    // row 2: [10, null, 30] (def=[3, 2, 3], rep=[0, 1, 1])
+    // row 3: [40] (def=3, rep=0)
+    let c0 = writer.apply(|w| w.next_column(generation)).unwrap();
+    let c0_bytes = [10i32, 30, 40]
+        .into_iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<_>>();
+    writer
+        .apply(|w| {
+            w.write_encoded_levels(
+                generation,
+                c0,
+                &c0_bytes,
+                3,
+                &[0, 1, 3, 2, 3, 3],
+                &[0, 0, 0, 1, 1, 0],
+            )
+        })
+        .unwrap();
+
+    // 4 rows for entries map:
+    // row 0: null (def=0, rep=0)
+    // row 1: {} (def=1, rep=0)
+    // row 2: {"a": null, "b": 12.34} (key def=[2, 2], rep=[0, 1]; val def=[2, 3], rep=[0, 1])
+    // row 3: {"c": -0.50} (key def=2, rep=0; val def=3, rep=0)
+    let c1 = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| {
+            w.write_encoded_levels(
+                generation,
+                c1,
+                b"\x01\0\0\0a\x01\0\0\0b\x01\0\0\0c",
+                3,
+                &[0, 1, 2, 2, 2],
+                &[0, 0, 0, 1, 0],
+            )
+        })
+        .unwrap();
+
+    let c2 = writer.apply(|w| w.next_column(generation)).unwrap();
+    let mut c2_bytes = Vec::new();
+    c2_bytes.extend_from_slice(&1234i64.to_be_bytes());
+    c2_bytes.extend_from_slice(&(-50i64).to_be_bytes());
+    writer
+        .apply(|w| {
+            w.write_encoded_levels(
+                generation,
+                c2,
+                &c2_bytes,
+                2,
+                &[0, 1, 2, 3, 3],
+                &[0, 0, 0, 1, 0],
+            )
+        })
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let bytes = std::fs::read(output.path()).unwrap();
+    // Verify we can decrypt each column with ONLY its own column key!
+    let dec0 = FileDecryptionProperties::builder(footer_key.clone())
+        .with_column_key("numbers.list.element", list_key)
+        .build()
+        .unwrap();
+    let col0: serde_json::Value = serde_json::from_slice(
+        &crate::parquet_reader::column_json(&bytes, 0, 0, Some(dec0)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(col0["recordCount"], 6);
+    assert_eq!(col0["values"], serde_json::json!([10, 30, 40]));
+    assert_eq!(
+        col0["definitionLevels"],
+        serde_json::json!([0, 1, 3, 2, 3, 3])
+    );
+    assert_eq!(
+        col0["repetitionLevels"],
+        serde_json::json!([0, 0, 0, 1, 1, 0])
+    );
+
+    let dec1 = FileDecryptionProperties::builder(footer_key.clone())
+        .with_column_key("entries.key_value.key", map_key_key)
+        .build()
+        .unwrap();
+    let col1: serde_json::Value = serde_json::from_slice(
+        &crate::parquet_reader::column_json(&bytes, 0, 1, Some(dec1)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(col1["recordCount"], 5);
+    assert_eq!(col1["values"], serde_json::json!([[97], [98], [99]]));
+    assert_eq!(col1["definitionLevels"], serde_json::json!([0, 1, 2, 2, 2]));
+    assert_eq!(col1["repetitionLevels"], serde_json::json!([0, 0, 0, 1, 0]));
+
+    let dec2 = FileDecryptionProperties::builder(footer_key)
+        .with_column_key("entries.key_value.value", map_val_key)
+        .build()
+        .unwrap();
+    let col2: serde_json::Value = serde_json::from_slice(
+        &crate::parquet_reader::column_json(&bytes, 0, 2, Some(dec2)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(col2["recordCount"], 5);
+    assert_eq!(
+        col2["values"],
+        serde_json::json!([
+            1234i64.to_be_bytes().to_vec(),
+            (-50i64).to_be_bytes().to_vec()
+        ])
+    );
+    assert_eq!(col2["definitionLevels"], serde_json::json!([0, 1, 2, 3, 3]));
+    assert_eq!(col2["repetitionLevels"], serde_json::json!([0, 0, 0, 1, 0]));
 }
 
 #[test]

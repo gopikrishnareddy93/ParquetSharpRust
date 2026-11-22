@@ -41,6 +41,12 @@ pub struct PsrColumnOptions {
     pub statistics: u8,
     /// 0 inherits, 1 disables, 2 enables.
     pub write_page_index: u8,
+    /// 0 inherits, 1 disables, 2 enables.
+    pub bloom_filter: u8,
+    /// <= 0.0 inherits the global FPP.
+    pub bloom_filter_fpp: f64,
+    /// 0 inherits the global NDV.
+    pub bloom_filter_ndv: u64,
 }
 
 #[repr(C)]
@@ -462,8 +468,20 @@ pub unsafe extern "C" fn psr_writer_create_with_encryption_options(
                 .ok_or_else(|| Error::Argument("missing options".into()))?;
             let mut overrides = Vec::new();
             for column in slice(column_options, column_options_count)? {
-                if column.dictionary > 2 || column.statistics > 2 || column.write_page_index > 2 {
+                if column.dictionary > 2
+                    || column.statistics > 2
+                    || column.write_page_index > 2
+                    || column.bloom_filter > 2
+                {
                     return Err(Error::Argument("invalid column option flag".into()));
+                }
+                if !column.bloom_filter_fpp.is_finite()
+                    || column.bloom_filter_fpp >= 1.0
+                    || column.bloom_filter_fpp < 0.0
+                {
+                    return Err(Error::Argument(
+                        "Bloom filter FPP must be strictly between 0.0 and 1.0".into(),
+                    ));
                 }
                 let path = text(column.path, column.path_length)?;
                 if path.contains('\0') {
@@ -479,6 +497,11 @@ pub unsafe extern "C" fn psr_writer_create_with_encryption_options(
                     statistics: (column.statistics != 0).then_some(column.statistics == 2),
                     page_index: (column.write_page_index != 0)
                         .then_some(column.write_page_index == 2),
+                    bloom_filter: (column.bloom_filter != 0).then_some(column.bloom_filter == 2),
+                    bloom_filter_fpp: (column.bloom_filter_fpp > 0.0)
+                        .then_some(column.bloom_filter_fpp),
+                    bloom_filter_ndv: (column.bloom_filter_ndv > 0)
+                        .then_some(column.bloom_filter_ndv),
                 });
             }
             let mut encodings = Vec::new();
@@ -1156,6 +1179,121 @@ pub unsafe extern "C" fn psr_variant_validate(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_bloom_filter(
+    data: *const u8,
+    data_length: usize,
+    row_group_index: u32,
+    column_index: u32,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        psr_reader_bloom_filter_with_decryption(
+            data,
+            data_length,
+            row_group_index,
+            column_index,
+            std::ptr::null(),
+            result,
+            result_length,
+            error,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_bloom_filter_with_decryption(
+    data: *const u8,
+    data_length: usize,
+    row_group_index: u32,
+    column_index: u32,
+    decryption_options: *const PsrDecryptionOptions,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            write_output_buffer(result, result_length, || {
+                let data = slice(data, data_length)?;
+                let decryption = decryption_properties(decryption_options)?;
+                parquet_reader::bloom_filter_bytes(
+                    data,
+                    row_group_index as usize,
+                    column_index as usize,
+                    decryption,
+                )
+            })
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_bloom_filter_hash(
+    value: *const u8,
+    value_length: usize,
+    hash: *mut u64,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if hash.is_null() {
+                return Err(Error::Argument("hash output pointer is null".into()));
+            }
+            *hash = 0;
+            let value = slice(value, value_length)?;
+            *hash = parquet_reader::bloom_filter_hash(value);
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_bloom_filter_find_hash(
+    bitset: *const u8,
+    bitset_length: usize,
+    hash: u64,
+    found: *mut u8,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if found.is_null() {
+                return Err(Error::Argument("found output pointer is null".into()));
+            }
+            *found = 0;
+            let bitset = slice(bitset, bitset_length)?;
+            *found = u8::from(parquet_reader::bloom_filter_find_hash(bitset, hash)?);
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_bloom_filter_check(
+    bitset: *const u8,
+    bitset_length: usize,
+    value: *const u8,
+    value_length: usize,
+    found: *mut u8,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if found.is_null() {
+                return Err(Error::Argument("found output pointer is null".into()));
+            }
+            *found = 0;
+            let bitset = slice(bitset, bitset_length)?;
+            let value = slice(value, value_length)?;
+            *found = u8::from(parquet_reader::bloom_filter_check(bitset, value)?);
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn psr_reader_buffer_free(data: *mut u8, data_length: usize) {
     if !data.is_null() {
         let slice = std::ptr::slice_from_raw_parts_mut(data, data_length);
@@ -1353,6 +1491,9 @@ mod tests {
                 dictionary: 0,
                 statistics: 0,
                 write_page_index: 0,
+                bloom_filter: 0,
+                bloom_filter_fpp: 0.0,
+                bloom_filter_ndv: 0,
             };
             let create = |pointer, count| {
                 let mut handle = std::ptr::dangling_mut::<c_void>();
