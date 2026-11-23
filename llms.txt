@@ -1,0 +1,95 @@
+# ParquetSharpRust
+
+> `ParquetSharpRust` is a high-performance, memory-safe Apache Parquet library for .NET (`net8.0`, `net10.0`, `net11.0` on `win-x64` and `linux-x64`) backed by the official Rust `parquet` crate (`60.1.0`) behind a `ParquetSharp`-compatible C# API, Apache Arrow bridge, row-oriented mapper, and closed-loop AI agent diagnostics (`ParquetInspector`, `ParquetTuningAdvisor`, and live telemetry).
+
+## Quick Guidance for AI Coding Agents
+
+- **Embedded Agent Skill:** Read [`skills/parquetsharprust/SKILL.md`](skills/parquetsharprust/SKILL.md) (also packed inside the NuGet package at `skills/parquetsharprust/SKILL.md`) for the API selection decision matrix, closed-loop performance tuning workflow (`PSR_TUNE_001`–`PSR_TUNE_007`), and lifecycle/FFI rules.
+- **Choose the Right API Layer:**
+  - **Analytics / DataFrames / `Apache.Arrow`:** Use `ParquetSharpRust.Arrow.FileWriter` and `ParquetSharpRust.Arrow.FileReader` (`RecordBatch` / `Table` streaming).
+  - **High-speed typed C# arrays / spans:** Use `ParquetFileWriter` and `ParquetFileReader` with `LogicalColumnWriter<T>` and `LogicalColumnReader<T>`.
+  - **Low-level physical buffers & Dremel levels:** Use `ColumnWriter<TValue>` and `ColumnReader<TValue>`.
+  - **POCOs, structs (`[MapToColumn]`), and `ValueTuple`s:** Use `ParquetSharpRust.RowOriented.ParquetFile.CreateRowWriter<T>` and `CreateRowReader<T>`.
+- **Closed-Loop Tuning & Diagnostics:**
+  - Inspect files or streams with `ParquetInspector.Inspect(...)` (`ParquetFileInspectionReport`).
+  - Generate and apply workload-specific recommendations (`TuningGoal.Balanced`, `MaxWriteThroughput`, `MinFileSize`, `FastSelectiveReads`, `LowMemory`) with `ParquetTuningAdvisor.Analyze(...)` or `ParquetTuningAdvisor.AnalyzeSample(recordBatch, goal)`, then call `report.ApplyTo(writerPropertiesBuilder)`, `report.ApplyTo(readerProperties)`, or `report.ToCSharpBuilderCode()`.
+  - Monitor live active writer sizing and runtime metrics via `InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`, `GetMetricsSnapshot()` (`WriterMetricsSnapshot` / `ReaderMetricsSnapshot`), `System.Diagnostics.Metrics` (`Meter("ParquetSharpRust")`), and `MemoryPool` (`NativeBytesAllocated`, `NativeMaxMemory`).
+- **Critical Lifecycle Invariants:**
+  - Always call `Close()` on writers (`ParquetFileWriter.Close()`, `RowGroupWriter.Close()`, `Arrow.FileWriter.Close()`, `ParquetRowWriter<T>.Close()`) before disposing or reading the underlying stream.
+  - Only `ParquetDataPageVersion.V2` is supported on write (`V1` throws `NotSupportedException`); both V1 and V2 are decoded on read.
+  - Supported codecs: `Uncompressed`, `Snappy`, `Gzip`, `Brotli`, `Zstd`, and `Lz4` / `Lz4Frame` (`LZ4_RAW`). `Bz2`, `Lzo`, and `Lz4Hadoop` throw `NotSupportedException`.
+  - Writer and reader instances are not thread-safe for concurrent operations on the same handle.
+
+## Guides & Architecture References
+
+- [Agent Skill (`SKILL.md`)](skills/parquetsharprust/SKILL.md): API decision matrix, closed-loop tuning recipes (`PSR_TUNE_001`–`PSR_TUNE_007`), telemetry, and disposal rules.
+- [API Reference Index](docs/api/README.md): Complete namespace and type index.
+- [Apache Parquet Specification Compatibility Matrix](docs/parquet-spec-compatibility.md): Support status for all physical types, logical types (`VARIANT`, `GEOMETRY`, `GEOGRAPHY`, `FILE`, `FLOAT16`, `UUID`, `DECIMAL`), encodings (`ALP`, `BYTE_STREAM_SPLIT`, `DELTA_BINARY_PACKED`), codecs, Page Index, Bloom filters, and AES-GCM encryption.
+- [Benchmark Report](docs/benchmarks.md): Throughput, managed GC allocation, and native Rust peak memory benchmarks vs. `ParquetSharp` (C++) and `Parquet.Net`.
+- [Contributor & Agent Instructions (`AGENTS.md`)](AGENTS.md): Repository architecture, Rust FFI invariants, and build/test commands.
+
+## Public Namespaces & Core Types
+
+### `ParquetSharpRust` (Core Columnar Engine, Diagnostics, Metadata, Configuration)
+
+- **File & Row-Group Readers/Writers:**
+  - [`ParquetFileReader`](docs/api/ParquetFileReader.md): Opens Parquet files from paths, `Stream`, or `IO.RandomAccessFile`; exposes `FileMetaData`, `RowGroup(i)`, `GetColumnIndex(rg, col)`, `GetOffsetIndex(rg, col)`, and `GetMetricsSnapshot()`.
+  - [`ParquetFileWriter`](docs/api/ParquetFileWriter.md): Writes Parquet files to paths, `Stream`, or `IO.OutputStream`; supports `AppendRowGroup()` (sequential) and `AppendBufferedRowGroup()` (random-column-order), live sizing (`InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`), and `GetMetricsSnapshot()`.
+  - [`RowGroupReader`](docs/api/RowGroupReader.md): Per-row-group reader exposing `MetaData`, `Column(i)`, `GetColumnIndex(i)`, `GetOffsetIndex(i)`, `GetBloomFilter(i)`, and `ReadVariant(...)`.
+  - [`RowGroupWriter`](docs/api/RowGroupWriter.md): Per-row-group writer exposing `NextColumn()`, `Column(i)`, `Buffered`, `NumRows`, `TotalBytesWritten`, `TotalCompressedBytes`, `InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`, `WriteVariant(...)`, and `Close()`.
+- **Logical & Physical Column Readers/Writers:**
+  - [`LogicalColumnWriter`](docs/api/LogicalColumnWriter.md) & [`LogicalColumnWriter<TElement>`](docs/api/LogicalColumnWriterT.md): Typed `WriteBatch(ReadOnlySpan<TElement>)` writer converting .NET types to physical Parquet columns.
+  - [`LogicalColumnReader`](docs/api/LogicalColumnReader.md), [`LogicalColumnReader<TElement>`](docs/api/LogicalColumnReaderT.md), & [`LogicalColumnStream<TSource>`](docs/api/LogicalColumnStreamT.md): Typed `ReadBatch(Span<TElement>)` and `ReadAll(int)` reader converting physical Parquet columns to .NET types.
+  - [`ColumnWriter`](docs/api/ColumnWriter.md) & [`ColumnWriter<TValue>`](docs/api/ColumnWriterT.md): Low-level physical column writer accepting `values`, `defLevels`, and `repLevels`.
+  - [`ColumnReader`](docs/api/ColumnReader.md) & [`ColumnReader<TValue>`](docs/api/ColumnReaderT.md): Low-level physical column reader reading `values`, `defLevels`, and `repLevels`.
+  - [`Column`](docs/api/Column.md) & [`Column<TLogicalType>`](docs/api/ColumnT.md): High-level column definitions mapping C# types to Parquet schema nodes.
+- **Agent Diagnostics, Tuning Advisor & Telemetry:**
+  - `ParquetInspector`, `ParquetFileInspectionReport`, `ParquetInspectionOptions`, `RowGroupDistributionSummary`, `RowGroupSummary`, `ColumnInspectionSummary`, `ColumnStatisticsSummary`, `PageIndexInspectionSummary`: Structured, token-efficient, privacy-safe file layout and encoding inspection (`ParquetInspector.Inspect(...)`, `.ToJson()`).
+  - `ParquetTuningAdvisor`, `ParquetTuningReport`, `TuningRecommendation`, `TuningGoal`, `TuningSeverity`, `TuningImpact`: Deterministic rule engine (`PSR_TUNE_001`–`PSR_TUNE_007`) analyzing inspection reports or `Apache.Arrow.RecordBatch` samples (`Analyze(...)`, `AnalyzeSample(...)`, `ApplyTo(WriterPropertiesBuilder)`, `ApplyTo(ReaderProperties)`, `ToCSharpBuilderCode()`, `ToJson()`).
+  - `WriterMetricsSnapshot`, `ReaderMetricsSnapshot`, `Meter("ParquetSharpRust")`, & [`MemoryPool`](docs/api/MemoryPool.md): Live writer memory/byte estimates (`InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`), per-session FFI/flush/byte counters (`GetMetricsSnapshot()`), `System.Diagnostics.Metrics` instruments, and native Rust heap tracking (`MemoryPool.NativeBytesAllocated`, `NativeMaxMemory`, `ResetNativePeakMemory()`).
+- **Writer & Reader Configuration:**
+  - [`WriterProperties`](docs/api/WriterProperties.md), [`WriterPropertiesBuilder`](docs/api/WriterPropertiesBuilder.md), [`DefaultWriterProperties`](docs/api/DefaultWriterProperties.md), & [`WriterProperties.SortingColumn`](docs/api/WriterProperties.SortingColumn.md): Compression, encodings, dictionary toggles/limits, data page size, max row group length, write batch size, `EnableStoreDecimalAsInteger()`, Page Index writing, Split-Block Bloom filters, `SetMaxStatisticsSize`, `SetSizeStatisticsLevel`, page CRC32 checksums, and encryption properties.
+  - [`ReaderProperties`](docs/api/ReaderProperties.md) & [`CacheOptions`](docs/api/CacheOptions.md): Reader buffer size, page CRC32 checksum verification, buffered stream settings, and decryption properties.
+  - [`Compression`](docs/api/Compression.md), [`Encoding`](docs/api/Encoding.md), [`ParquetVersion`](docs/api/ParquetVersion.md), [`ParquetDataPageVersion`](docs/api/ParquetDataPageVersion.md), [`PhysicalType`](docs/api/PhysicalType.md), [`Repetition`](docs/api/Repetition.md), [`SortOrder`](docs/api/SortOrder.md), [`ColumnOrder`](docs/api/ColumnOrder.md), [`BoundaryOrder`](docs/api/BoundaryOrder.md), [`PageType`](docs/api/PageType.md), [`SizeStatisticsLevel`](docs/api/SizeStatisticsLevel.md), [`EdgeInterpolationAlgorithm`](docs/api/EdgeInterpolationAlgorithm.md), [`ParquetException`](docs/api/ParquetException.md).
+- **Metadata, Statistics, Page Index & Bloom Filters:**
+  - [`FileMetaData`](docs/api/FileMetaData.md), [`RowGroupMetaData`](docs/api/RowGroupMetaData.md), [`ColumnChunkMetaData`](docs/api/ColumnChunkMetaData.md), [`SchemaDescriptor`](docs/api/SchemaDescriptor.md), [`ColumnDescriptor`](docs/api/ColumnDescriptor.md), [`ApplicationVersion`](docs/api/ApplicationVersion.md).
+  - [`Statistics`](docs/api/Statistics.md), [`Statistics<TValue>`](docs/api/StatisticsT.md), [`SizeStatistics`](docs/api/SizeStatistics.md), [`GeospatialStatistics`](docs/api/GeospatialStatistics.md), [`BoundingBox`](docs/api/BoundingBox.md), [`PageEncodingStats`](docs/api/PageEncodingStats.md).
+  - [`ColumnIndex`](docs/api/ColumnIndex.md), [`ColumnIndex<TValue>`](docs/api/ColumnIndexT.md), [`OffsetIndex`](docs/api/OffsetIndex.md), [`PageLocation`](docs/api/PageLocation.md), [`BloomFilter`](docs/api/BloomFilter.md).
+- **Logical Types, Values & Custom Converters:**
+  - [`LogicalType`](docs/api/LogicalType.md), [`LogicalTypeEnum`](docs/api/LogicalTypeEnum.md), [`LogicalTypeFactory`](docs/api/LogicalTypeFactory.md), [`StringLogicalType`](docs/api/StringLogicalType.md), [`DecimalLogicalType`](docs/api/DecimalLogicalType.md), [`DateLogicalType`](docs/api/DateLogicalType.md), [`TimeLogicalType`](docs/api/TimeLogicalType.md), [`TimestampLogicalType`](docs/api/TimestampLogicalType.md), [`TimeUnit`](docs/api/TimeUnit.md), [`IntLogicalType`](docs/api/IntLogicalType.md), [`IntervalLogicalType`](docs/api/IntervalLogicalType.md), [`JsonLogicalType`](docs/api/JsonLogicalType.md), [`BsonLogicalType`](docs/api/BsonLogicalType.md), [`UuidLogicalType`](docs/api/UuidLogicalType.md), [`Float16LogicalType`](docs/api/Float16LogicalType.md), [`EnumLogicalType`](docs/api/EnumLogicalType.md), [`ListLogicalType`](docs/api/ListLogicalType.md), [`MapLogicalType`](docs/api/MapLogicalType.md), [`NullLogicalType`](docs/api/NullLogicalType.md), [`NoneLogicalType`](docs/api/NoneLogicalType.md), [`VariantLogicalType`](docs/api/VariantLogicalType.md), [`GeometryLogicalType`](docs/api/GeometryLogicalType.md), [`GeographyLogicalType`](docs/api/GeographyLogicalType.md), [`FileLogicalType`](docs/api/FileLogicalType.md).
+  - [`Date`](docs/api/Date.md), [`DateTimeNanos`](docs/api/DateTimeNanos.md), [`TimeSpanNanos`](docs/api/TimeSpanNanos.md), [`Int96`](docs/api/Int96.md), [`ByteArray`](docs/api/ByteArray.md), [`FixedLenByteArray`](docs/api/FixedLenByteArray.md), [`ByteBuffer`](docs/api/ByteBuffer.md), [`ByteArrayReaderCache<TPhysical, TLogical>`](docs/api/ByteArrayReaderCacheT1T2.md), [`Nested<T>`](docs/api/NestedT.md), [`VariantValue`](docs/api/VariantValue.md).
+  - [`LogicalRead`](docs/api/LogicalRead.md), [`LogicalRead<TLogical, TPhysical>`](docs/api/LogicalReadT1T2.md), [`LogicalRead<TLogical, TPhysical>.Converter<TLogical, TPhysical>`](docs/api/LogicalReadT1T2.Converter.md), [`LogicalRead<TLogical, TPhysical>.DirectReader<TLogical, TPhysical>`](docs/api/LogicalReadT1T2.DirectReader.md), [`LogicalReadConverterFactory`](docs/api/LogicalReadConverterFactory.md), [`LogicalWrite`](docs/api/LogicalWrite.md), [`LogicalWrite<TLogical, TPhysical>`](docs/api/LogicalWriteT1T2.md), [`LogicalWrite<TLogical, TPhysical>.Converter<TLogical, TPhysical>`](docs/api/LogicalWriteT1T2.Converter.md), [`LogicalWriteConverterFactory`](docs/api/LogicalWriteConverterFactory.md).
+  - [`IColumnDescriptorVisitor<TReturn>`](docs/api/IColumnDescriptorVisitorT.md), [`IColumnReaderVisitor<TReturn>`](docs/api/IColumnReaderVisitorT.md), [`IColumnWriterVisitor<TReturn>`](docs/api/IColumnWriterVisitorT.md), [`ILogicalColumnReaderVisitor<TReturn>`](docs/api/ILogicalColumnReaderVisitorT.md), [`ILogicalColumnWriterVisitor<TReturn>`](docs/api/ILogicalColumnWriterVisitorT.md).
+- **Low-Level Modular Encryption Properties:**
+  - [`FileEncryptionProperties`](docs/api/FileEncryptionProperties.md), [`FileEncryptionPropertiesBuilder`](docs/api/FileEncryptionPropertiesBuilder.md), [`ColumnEncryptionProperties`](docs/api/ColumnEncryptionProperties.md), [`ColumnEncryptionPropertiesBuilder`](docs/api/ColumnEncryptionPropertiesBuilder.md).
+  - [`FileDecryptionProperties`](docs/api/FileDecryptionProperties.md), [`FileDecryptionPropertiesBuilder`](docs/api/FileDecryptionPropertiesBuilder.md), [`ColumnDecryptionProperties`](docs/api/ColumnDecryptionProperties.md), [`ColumnDecryptionPropertiesBuilder`](docs/api/ColumnDecryptionPropertiesBuilder.md), [`DecryptionKeyRetriever`](docs/api/DecryptionKeyRetriever.md), [`ColumnCryptoMetaData`](docs/api/ColumnCryptoMetaData.md), [`ParquetCipher`](docs/api/ParquetCipher.md), [`AadPrefixVerifier`](docs/api/AadPrefixVerifier.md).
+
+### `ParquetSharpRust.Arrow` ([Apache Arrow Bridge](docs/api/Arrow/README.md))
+
+- [`FileWriter`](docs/api/Arrow/FileWriter.md): Writes `Apache.Arrow.RecordBatch`, `Table`, and column chunks (`WriteRecordBatch`, `WriteTable`, `NewRowGroup`, `NewBufferedRowGroup`, `WriteBufferedRecordBatch`, `WriteColumnChunk`, `Close()`).
+- [`FileReader`](docs/api/Arrow/FileReader.md): Reads Parquet files into `IArrowArrayStream` (`GetRecordBatchReader`) or `Table` (`ReadTable`), exposing `ParquetReader`, Arrow `Schema`, and `SchemaManifest`.
+- [`ArrowWriterProperties`](docs/api/Arrow/ArrowWriterProperties.md), [`ArrowWriterPropertiesBuilder`](docs/api/Arrow/ArrowWriterPropertiesBuilder.md), & [`ArrowWriterProperties.WriterEngineVersion`](docs/api/Arrow/ArrowWriterProperties.WriterEngineVersion.md): Configures `StoreSchema()`, `CoerceTimestamps(TimeUnit)`, `AllowTruncatedTimestamps()`, and `CompliantNestedTypes`.
+- [`ArrowReaderProperties`](docs/api/Arrow/ArrowReaderProperties.md): Configures `BatchSize`, `GetReadDictionary`/`SetReadDictionary`, `BinaryType`, `ListType`, `CoerceInt96TimestampUnit`, `ArrowExtensionEnabled`, `UseThreads`, `PreBuffer`, and `CacheOptions`.
+- [`SchemaManifest`](docs/api/Arrow/SchemaManifest.md) & [`SchemaField`](docs/api/Arrow/SchemaField.md): Maps hierarchical Arrow fields to physical Parquet leaf column indices.
+
+### `ParquetSharpRust.RowOriented` ([Row-Oriented POCO & Tuple API](docs/api/RowOriented/README.md))
+
+- [`ParquetFile`](docs/api/RowOriented/ParquetFile.md): Factory methods `CreateRowWriter<TTuple>(...)` and `CreateRowReader<TTuple>(...)`.
+- [`ParquetRowWriter<TTuple>`](docs/api/RowOriented/ParquetRowWriterT.md) & [`ParquetRowReader<TTuple>`](docs/api/RowOriented/ParquetRowReaderT.md): High-level row readers and writers for POCOs, structs, and `ValueTuple`s.
+- [`MapToColumnAttribute`](docs/api/RowOriented/MapToColumnAttribute.md) & [`ParquetDecimalScaleAttribute`](docs/api/RowOriented/ParquetDecimalScaleAttribute.md): Attributes mapping C# properties/fields to Parquet column names and decimal precision/scale.
+
+### `ParquetSharpRust.Schema` ([Schema Nodes & Paths](docs/api/Schema/README.md))
+
+- [`Node`](docs/api/Schema/Node.md), [`GroupNode`](docs/api/Schema/GroupNode.md), [`PrimitiveNode`](docs/api/Schema/PrimitiveNode.md), [`NodeType`](docs/api/Schema/NodeType.md): Explicit hierarchical Parquet schema construction and inspection.
+- [`ColumnPath`](docs/api/Schema/ColumnPath.md) & [`ConvertedType`](docs/api/Schema/ConvertedType.md): Dot-separated column paths and legacy converted types.
+
+### `ParquetSharpRust.Encryption` ([KMS & High-Level Encryption](docs/api/Encryption/README.md))
+
+- [`CryptoFactory`](docs/api/Encryption/CryptoFactory.md) & [`CryptoFactory.KmsClientFactory`](docs/api/Encryption/CryptoFactory.KmsClientFactory.md): Builds `FileEncryptionProperties` and `FileDecryptionProperties` backed by an `IKmsClient`.
+- [`EncryptionConfiguration`](docs/api/Encryption/EncryptionConfiguration.md), [`DecryptionConfiguration`](docs/api/Encryption/DecryptionConfiguration.md), [`IKmsClient`](docs/api/Encryption/IKmsClient.md), [`KmsConnectionConfig`](docs/api/Encryption/KmsConnectionConfig.md), [`ReadonlyKmsConnectionConfig`](docs/api/Encryption/ReadonlyKmsConnectionConfig.md).
+
+### `ParquetSharpRust.IO` ([Streams & Buffers](docs/api/IO/README.md))
+
+- [`RandomAccessFile`](docs/api/IO/RandomAccessFile.md), [`ManagedRandomAccessFile`](docs/api/IO/ManagedRandomAccessFile.md), [`BufferReader`](docs/api/IO/BufferReader.md): Seekable input abstractions over .NET streams and in-memory buffers.
+- [`OutputStream`](docs/api/IO/OutputStream.md), [`ManagedOutputStream`](docs/api/IO/ManagedOutputStream.md), [`BufferOutputStream`](docs/api/IO/BufferOutputStream.md): Output abstractions over .NET streams and resizable native/managed buffers.
+- [`Buffer`](docs/api/IO/Buffer.md) & [`ResizableBuffer`](docs/api/IO/ResizableBuffer.md): Contiguous memory buffer wrappers.
