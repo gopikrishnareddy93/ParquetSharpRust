@@ -29,7 +29,11 @@ Framework base: `object` (framework-inherited members excluded).
 | `ParquetFileWriter` | `void Close()` | ✓ | ✓ |
 | `ParquetFileWriter` | `ParquetSharp.ColumnDescriptor ColumnDescriptor(int i)` | ✓ | ✓ |
 | `ParquetFileWriter` | `void Dispose()` | ✓ | ✓ |
+| `ParquetFileWriter` | `ParquetSharp.WriterMetricsSnapshot GetMetricsSnapshot()` | ✗ | ✓ |
+| `ParquetFileWriter` | `property long EstimatedInProgressBytes { get; }` | ✗ | ✓ |
+| `ParquetFileWriter` | `property long EstimatedMemoryBytes { get; }` | ✗ | ✓ |
 | `ParquetFileWriter` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |
+| `ParquetFileWriter` | `property long InProgressRows { get; }` | ✗ | ✓ |
 | `ParquetFileWriter` | `property IReadOnlyDictionary<string, string> KeyValueMetadata { get; }` | ✓ | ✓ |
 | `ParquetFileWriter` | `property ParquetSharp.LogicalTypeFactory LogicalTypeFactory { get; set; }` | ✓ | ✓ |
 | `ParquetFileWriter` | `property ParquetSharp.LogicalWriteConverterFactory LogicalWriteConverterFactory { get; set; }` | ✓ | ✓ |

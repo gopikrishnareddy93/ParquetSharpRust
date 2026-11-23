@@ -14,6 +14,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowOriented.ParquetRowReader<TTuple>` | `ParquetRowReader(ParquetSharp.ParquetFileReader fileReader, bool leaveOpen)` | ✗ | ✓ |
 | `RowOriented.ParquetRowReader<TTuple>` | `void Close()` | ✗ | ✓ |
 | `RowOriented.ParquetRowReader<TTuple>` | `void Dispose()` | ✓ | ✓ |
+| `RowOriented.ParquetRowReader<TTuple>` | `ParquetSharp.ReaderMetricsSnapshot GetMetricsSnapshot()` | ✗ | ✓ |
 | `RowOriented.ParquetRowReader<TTuple>` | `TTuple[] ReadRows()` | ✗ | ✓ |
 | `RowOriented.ParquetRowReader<TTuple>` | `TTuple[] ReadRows(int rowGroup)` | ✓ | ✓ |
 | `RowOriented.ParquetRowReader<TTuple>` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |

@@ -14,11 +14,15 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowOriented.ParquetRowWriter<TTuple>` | `void Close()` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `ParquetSharp.ColumnDescriptor ColumnDescriptor(int i)` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `void Dispose()` | ✓ | ✓ |
+| `RowOriented.ParquetRowWriter<TTuple>` | `ParquetSharp.WriterMetricsSnapshot GetMetricsSnapshot()` | ✗ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `void StartNewRowGroup()` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `void WriteRowSpan(ReadOnlySpan<TTuple> rows)` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `void WriteRow(TTuple row)` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `void WriteRows(IEnumerable<TTuple> rows)` | ✓ | ✓ |
+| `RowOriented.ParquetRowWriter<TTuple>` | `property long EstimatedInProgressBytes { get; }` | ✗ | ✓ |
+| `RowOriented.ParquetRowWriter<TTuple>` | `property long EstimatedMemoryBytes { get; }` | ✗ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |
+| `RowOriented.ParquetRowWriter<TTuple>` | `property long InProgressRows { get; }` | ✗ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `property IReadOnlyDictionary<string, string> KeyValueMetadata { get; }` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `property ParquetSharp.SchemaDescriptor Schema { get; }` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `property ParquetSharp.WriterProperties WriterProperties { get; }` | ✓ | ✓ |

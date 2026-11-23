@@ -8,7 +8,8 @@
 
 - **Near-100% Parquet Spec Coverage (`v2.14.0+`):** Supports all 8 physical types (including `INT96`), 19 logical types (including shredded & unshredded `VARIANT`, `GEOMETRY` & `GEOGRAPHY` with `GeospatialStatistics`, Parquet 2.14 `FILE` group annotations, `FLOAT16`/`Half`, `DECIMAL`, `UUID`, `INTERVAL`, nanosecond `TIMESTAMP`/`TIME`), modern encodings (`ALP`, `BYTE_STREAM_SPLIT`, `DELTA_*`, `RLE_DICTIONARY`), all modern compression codecs (`SNAPPY`, `ZSTD`, `GZIP`, `BROTLI`, `LZ4_RAW`), Page CRC32 checksums, Page Index writing & reader inspection (`ColumnIndex` / `OffsetIndex`), xxHash Split-Block Bloom filters (`BloomFilter`), `SizeStatistics` & exact/NaN statistics, and Parquet Modular Encryption (`AES_GCM_V1` with KMS support, including encrypted repeated `LIST`/`MAP` columns).
 - **High Throughput & Minimal Memory Footprint:** Up to **3–13x faster** than `ParquetSharp` (C++) and up to **1.4–9.5x faster** than `Parquet.Net` across numeric, decimal, temporal, and Arrow workloads, while keeping warm managed GC allocations around **~8–13 KB/op** and peak native heap usage **2–3x lower** than C++.
-- **Rust Memory Safety & Predictable Lifetimes:** Built in safe Rust with a thin C ABI boundary, pure-Rust compression codecs (`zlib-rs`, `brotli`, `lz4_flex`), deterministic `IDisposable` handles, and observable managed + native heap telemetry via `MemoryPool` (`NativeBytesAllocated`, `NativeMaxMemory`).
+- **Rust Memory Safety & Predictable Lifetimes:** Built in safe Rust with a thin C ABI boundary, pure-Rust compression codecs (`zlib-rs`, `brotli`, `lz4_flex`), deterministic `IDisposable` handles, and observable managed + native heap telemetry via `MemoryPool` (`NativeBytesAllocated`, `NativeMaxMemory`), live writer sizing (`InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`), `GetMetricsSnapshot()` (`WriterMetricsSnapshot` / `ReaderMetricsSnapshot`), and `System.Diagnostics.Metrics` (`Meter("ParquetSharpRust")`).
+- **AI Agent Readiness & Closed-Loop Tuning:** Ships with `ParquetInspector` (`ParquetFileInspectionReport` and `FileMetaData.Inspect(...)`), `ParquetTuningAdvisor` (deterministic rule engine `PSR_TUNE_001`–`PSR_TUNE_007` across `TuningGoal` presets with `.ApplyTo(...)` and `.ToCSharpBuilderCode()`), and an embedded agent skill (`skills/parquetsharprust/SKILL.md`) plus `llms.txt` inside the NuGet package.
 - **Four Ergonomic API Surfaces:**
   1. **Physical & Logical Column APIs:** Direct typed `ColumnReader` / `ColumnWriter` and extensible `LogicalTypeFactory` / converter pipelines.
   2. **Apache Arrow Bridge (`ParquetSharpRust.Arrow`):** Zero-intermediate-array `RecordBatch` / `Table` reader and writer supporting nested `List`, `LargeList`, `FixedSizeList`, `Struct`, `Map`, `Dictionary`, `StringView`/`BinaryView`, and `INT96` coercion.
@@ -168,11 +169,34 @@ Timestamp: 2025-01-25 10:15:25 AM, ObjectId: 1, Value: 1.23
 Timestamp: 2025-01-25 10:16:25 AM, ObjectId: 2, Value: 4.56
 ```
 
+### Inspect, Tune & Monitor Telemetry
+
+```csharp
+using System;
+using ParquetSharpRust;
+
+// 1. Inspect layout, encodings, and dictionary fallback (privacy-safe defaults)
+ParquetFileInspectionReport inspection = ParquetInspector.Inspect("float_timeseries.parquet");
+
+// 2. Generate and apply workload tuning recommendations (PSR_TUNE_001 .. PSR_TUNE_007)
+ParquetTuningReport tuning = ParquetTuningAdvisor.Analyze(inspection, TuningGoal.Balanced);
+var writerBuilder = new WriterPropertiesBuilder();
+tuning.ApplyTo(writerBuilder);
+Console.WriteLine(tuning.ToCSharpBuilderCode("writerBuilder"));
+
+// 3. Query per-writer / per-reader runtime metrics snapshots
+using var reader = new ParquetFileReader("float_timeseries.parquet");
+_ = reader.RowGroup(0).Column(2).LogicalReader<float>().ReadAll((int)inspection.NumRows);
+ReaderMetricsSnapshot metrics = reader.GetMetricsSnapshot();
+Console.WriteLine($"Read {metrics.TotalRowsRead} rows ({metrics.FfiReadCalls} FFI calls).");
+```
+
 ---
 
 ## Documentation & Resources
 
 - **[Project README & Architecture Guide](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/README.md)**
+- **[Diagnostics, Automated Tuning & Live Telemetry Guide](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/diagnostics-and-tuning.md)**
 - **[Apache Parquet Spec Compatibility Matrix](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/parquet-spec-compatibility.md)**
 - **[API Reference](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/main/docs/api)** ([Arrow](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Arrow/README.md) · [Encryption](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Encryption/README.md) · [Row-Oriented](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/RowOriented/README.md) · [I/O](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/IO/README.md) · [Schema](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/Schema/README.md))
 - **[Benchmarks & Memory Diagnostics](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/benchmarks.md)**

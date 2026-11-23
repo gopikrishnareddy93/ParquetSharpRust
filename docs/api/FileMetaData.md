@@ -13,6 +13,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `FileMetaData` | Type declaration (class) | ✓ | ✓ |
 | `FileMetaData` | `void Dispose()` | ✓ | ✓ |
 | `FileMetaData` | `bool Equals(ParquetSharp.FileMetaData other)` | ✓ | ✓ |
+| `FileMetaData` | `ParquetSharp.ParquetFileInspectionReport Inspect(ParquetSharp.ParquetInspectionOptions? options)` | ✗ | ✓ |
 | `FileMetaData` | `property string CreatedBy { get; }` | ✓ | ✓ |
 | `FileMetaData` | `property IReadOnlyDictionary<string, string> KeyValueMetadata { get; }` | ✓ | ✓ |
 | `FileMetaData` | `property int NumColumns { get; }` | ✓ | ✓ |
