@@ -50,6 +50,12 @@ public sealed class FileReader : IDisposable
     public SchemaManifest SchemaManifest { get; }
     public int NumRowGroups { get { Check(); return _numRowGroups; } }
 
+    public ReaderMetricsSnapshot GetMetricsSnapshot()
+    {
+        Check();
+        return ParquetReader.GetMetricsSnapshot();
+    }
+
     public IArrowArrayStream GetRecordBatchReader(int[]? rowGroups = null, int[]? columns = null)
     {
         Check();

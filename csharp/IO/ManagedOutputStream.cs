@@ -19,6 +19,10 @@ internal sealed class NativeManagedOutputStream : IDisposable
 
     internal readonly WriteCallback Callback;
 
+    internal long CallbackCount => _callbackCount;
+
+    internal long BytesWritten => _bytesWritten;
+
     internal void ThrowIfFailed()
     {
         _failure?.Throw();
@@ -32,7 +36,10 @@ internal sealed class NativeManagedOutputStream : IDisposable
         }
         try
         {
-            var remaining = length.ToUInt64();
+            var totalBytes = length.ToUInt64();
+            ++_callbackCount;
+            _bytesWritten = checked(_bytesWritten + (long)totalBytes);
+            var remaining = totalBytes;
             var pointer = (byte*)data;
             while (remaining > 0)
             {
@@ -74,5 +81,7 @@ internal sealed class NativeManagedOutputStream : IDisposable
 
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
+    private long _callbackCount;
+    private long _bytesWritten;
     private ExceptionDispatchInfo? _failure;
 }

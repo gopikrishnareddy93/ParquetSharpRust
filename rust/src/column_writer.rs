@@ -90,6 +90,22 @@ fn inject_page_header_crc(header: &[u8], crc: i32) -> Result<Vec<u8>> {
 
 struct Storage {
     file: Option<TrackedWrite<StagingStorage>>,
+    staged_bytes: u64,
+    staged_uncompressed_bytes: u64,
+}
+
+impl Storage {
+    fn resident_memory_bytes(&self) -> u64 {
+        let Some(tracked) = self.file.as_ref() else {
+            return 0;
+        };
+        match tracked.inner() {
+            StagingStorage::Memory { buffer, .. } => {
+                (buffer.capacity().max(buffer.len()) as u64).max(self.staged_bytes)
+            }
+            StagingStorage::File(_) => 0,
+        }
+    }
 }
 
 enum StagingStorage {
@@ -185,7 +201,10 @@ impl PageWriter for StagedPageWriter {
             .ok_or_else(|| ParquetError::General("page storage missing".into()))?;
         if !self.write_page_checksum {
             let mut page_writer = SerializedPageWriter::new(file);
-            return page_writer.write_page(page);
+            let spec = page_writer.write_page(page)?;
+            storage.staged_bytes += spec.bytes_written;
+            storage.staged_uncompressed_bytes += spec.uncompressed_size as u64;
+            return Ok(spec);
         }
 
         let start_pos = file.bytes_written() as u64;
@@ -209,6 +228,8 @@ impl PageWriter for StagedPageWriter {
         spec.uncompressed_size += extra_header_bytes;
         spec.compressed_size += extra_header_bytes;
         spec.bytes_written = (new_header.len() + data_len) as u64;
+        storage.staged_bytes += spec.bytes_written;
+        storage.staged_uncompressed_bytes += spec.uncompressed_size as u64;
         Ok(spec)
     }
 
@@ -225,6 +246,31 @@ pub(crate) struct EncodedColumn {
     pub(crate) result: ColumnCloseResult,
 }
 
+impl EncodedColumn {
+    pub(crate) fn rows_written(&self) -> u64 {
+        self.result.rows_written
+    }
+
+    pub(crate) fn estimated_in_progress_bytes(&self) -> u64 {
+        self.result.bytes_written
+    }
+
+    pub(crate) fn estimated_memory_bytes(&self) -> u64 {
+        match &self.data {
+            EncodedColumnData::Memory(bytes) => bytes.len() as u64,
+            EncodedColumnData::File(_) => 0,
+        }
+    }
+
+    pub(crate) fn uncompressed_bytes(&self) -> u64 {
+        self.result.metadata.uncompressed_size().max(0) as u64
+    }
+
+    pub(crate) fn compressed_bytes(&self) -> u64 {
+        self.result.metadata.compressed_size().max(0) as u64
+    }
+}
+
 pub(crate) enum EncodedColumnData {
     File(tempfile::NamedTempFile),
     Memory(Bytes),
@@ -236,6 +282,8 @@ pub(crate) struct ColumnWriter {
     max_rows: u64,
     fixed_length: i32,
     storage: Arc<Mutex<Storage>>,
+    unflushed_bytes: u64,
+    encoder_allocated_bytes: u64,
     byte_array_scratch: Vec<ByteArray>,
     fixed_byte_array_scratch: Vec<FixedLenByteArray>,
 }
@@ -254,9 +302,12 @@ impl ColumnWriter {
         };
         let storage = Arc::new(Mutex::new(Storage {
             file: Some(TrackedWrite::new(staging)),
+            staged_bytes: 0,
+            staged_uncompressed_bytes: 0,
         }));
         let max_rows = properties.max_row_group_row_count().unwrap_or(usize::MAX) as u64;
         let fixed_length = descriptor.type_length();
+        let before_alloc = crate::thread_allocated_bytes();
         let writer = get_column_writer(
             descriptor,
             properties,
@@ -265,12 +316,16 @@ impl ColumnWriter {
                 write_page_checksum,
             }),
         );
+        let encoder_allocated_bytes =
+            (crate::thread_allocated_bytes() - before_alloc).max(0) as u64;
         Ok(Self {
             writer,
             storage,
             rows: 0,
             max_rows,
             fixed_length,
+            unflushed_bytes: 0,
+            encoder_allocated_bytes,
             byte_array_scratch: Vec::new(),
             fixed_byte_array_scratch: Vec::new(),
         })
@@ -310,6 +365,7 @@ impl ColumnWriter {
             |levels| levels.iter().filter(|&&level| level == 0).count(),
         ) as u64;
         self.check_row_count(rows)?;
+        let before_written_bytes = self.total_bytes_written();
         let invalid = || ParquetError::General("invalid physical batch encoding".into());
         macro_rules! numeric {
             ($writer:expr, $ty:ty, $size:expr) => {{
@@ -379,6 +435,22 @@ impl ColumnWriter {
             return Err(invalid());
         }
         self.rows += rows;
+        let level_bytes =
+            levels.map_or(0, |l| l.len() * 2) + repetitions.map_or(0, |r| r.len() * 2);
+        let batch_raw_bytes = (bytes.len() + level_bytes) as u64;
+        let after_flushed_rows = self.total_rows_flushed();
+        let after_written_bytes = self.total_bytes_written();
+        if after_written_bytes > before_written_bytes {
+            let remaining_rows = self.rows.saturating_sub(after_flushed_rows);
+            if self.rows > 0 && remaining_rows > 0 {
+                let avg_bytes_per_row = (self.unflushed_bytes + batch_raw_bytes) / self.rows.max(1);
+                self.unflushed_bytes = remaining_rows.saturating_mul(avg_bytes_per_row.max(1));
+            } else {
+                self.unflushed_bytes = 0;
+            }
+        } else {
+            self.unflushed_bytes += batch_raw_bytes;
+        }
         Ok(())
     }
 
@@ -451,7 +523,45 @@ impl ColumnWriter {
             }
         }
         self.rows += num_rows;
+        if self.total_bytes_written() == 0 {
+            self.unflushed_bytes += num_rows.saturating_mul(self.fixed_length.max(4) as u64);
+        }
         Ok(())
+    }
+
+    pub(crate) fn rows_written(&self) -> u64 {
+        self.rows
+    }
+
+    pub(crate) fn staged_bytes(&self) -> u64 {
+        self.storage.lock().map(|s| s.staged_bytes).unwrap_or(0)
+    }
+
+    pub(crate) fn staged_uncompressed_bytes(&self) -> u64 {
+        self.storage
+            .lock()
+            .map(|s| s.staged_uncompressed_bytes)
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn estimated_in_progress_bytes(&self) -> u64 {
+        let flushed = self.total_bytes_written().max(self.staged_bytes());
+        flushed.saturating_add(self.unflushed_bytes)
+    }
+
+    pub(crate) fn estimated_memory_bytes(&self) -> u64 {
+        let storage_mem = self
+            .storage
+            .lock()
+            .map(|s| s.resident_memory_bytes())
+            .unwrap_or(0);
+        let scratch_mem = (self.byte_array_scratch.capacity() * std::mem::size_of::<ByteArray>()
+            + self.fixed_byte_array_scratch.capacity() * std::mem::size_of::<FixedLenByteArray>())
+            as u64;
+        storage_mem
+            .saturating_add(self.unflushed_bytes)
+            .saturating_add(self.encoder_allocated_bytes)
+            .saturating_add(scratch_mem)
     }
 
     pub(crate) fn total_bytes_written(&self) -> u64 {

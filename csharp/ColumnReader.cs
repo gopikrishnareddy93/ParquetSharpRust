@@ -11,7 +11,9 @@ public abstract class ColumnReader : IDisposable
         ColumnDescriptor descriptor,
         int columnIndex,
         LogicalTypeFactory? logicalTypeFactory = null,
-        LogicalReadConverterFactory? logicalReadConverterFactory = null)
+        LogicalReadConverterFactory? logicalReadConverterFactory = null,
+        ParquetFileReader? fileReader = null,
+        int rowGroupIndex = 0)
     {
         descriptor.EnsureSupportedNesting();
 
@@ -81,6 +83,8 @@ public abstract class ColumnReader : IDisposable
             _ => throw new NotSupportedException($"Unsupported physical reader type {descriptor.PhysicalType}.")
         };
         reader._repetitionLevels = repetitions;
+        reader._fileReader = fileReader;
+        reader._rowGroupIndex = rowGroupIndex;
         return reader;
     }
 
@@ -124,6 +128,11 @@ public abstract class ColumnReader : IDisposable
                 if (IsDefined(_definitionLevels[_recordIndex++])) ++_valueIndex;
             } while (HasNext && PeekRepetitionLevel != 0);
             ++rows;
+            ++_rowsRead;
+        }
+        if (rows > 0)
+        {
+            _fileReader?.OnColumnRowsRead(_rowGroupIndex, _rowsRead);
         }
         return rows;
     }
@@ -162,7 +171,13 @@ public abstract class ColumnReader : IDisposable
     {
         ThrowIfDisposed();
         if (_recordIndex == _definitionLevels.Length) throw new InvalidOperationException("The column reader has no more values.");
-        definitionLevel = _definitionLevels[_recordIndex++];
+        var recordIndex = _recordIndex++;
+        if (_repetitionLevels.Length == 0 || _repetitionLevels[recordIndex] == 0)
+        {
+            ++_rowsRead;
+            _fileReader?.OnColumnRowsRead(_rowGroupIndex, _rowsRead);
+        }
+        definitionLevel = _definitionLevels[recordIndex];
         if (!IsDefined(definitionLevel)) return null;
         return _values[_valueIndex++];
     }
@@ -188,6 +203,9 @@ public abstract class ColumnReader : IDisposable
     private readonly object[] _values;
     private readonly short[] _definitionLevels;
     private short[] _repetitionLevels = Array.Empty<short>();
+    private ParquetFileReader? _fileReader;
+    private int _rowGroupIndex;
+    private long _rowsRead;
     private int _recordIndex;
     private int _valueIndex;
     private bool _disposed;

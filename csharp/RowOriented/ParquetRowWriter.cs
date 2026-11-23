@@ -72,6 +72,46 @@ public sealed class ParquetRowWriter<TTuple> : IDisposable
         return _writer.ColumnDescriptor(i);
     }
 
+    public long InProgressRows
+    {
+        get
+        {
+            ThrowIfDisposed();
+            if (_failed) throw new InvalidOperationException("The row writer has failed and cannot continue.");
+            return _writer.InProgressRows + _rows.Count;
+        }
+    }
+
+    public long EstimatedInProgressBytes
+    {
+        get
+        {
+            ThrowIfDisposed();
+            if (_failed) throw new InvalidOperationException("The row writer has failed and cannot continue.");
+            return _writer.EstimatedInProgressBytes;
+        }
+    }
+
+    public long EstimatedMemoryBytes
+    {
+        get
+        {
+            ThrowIfDisposed();
+            if (_failed) throw new InvalidOperationException("The row writer has failed and cannot continue.");
+            return _writer.EstimatedMemoryBytes;
+        }
+    }
+
+    public WriterMetricsSnapshot GetMetricsSnapshot()
+    {
+        ThrowIfDisposed();
+        if (_failed) throw new InvalidOperationException("The row writer has failed and cannot continue.");
+        var snapshot = _writer.GetMetricsSnapshot();
+        return _rows.Count == 0
+            ? snapshot
+            : snapshot with { TotalRowsWritten = snapshot.TotalRowsWritten + _rows.Count };
+    }
+
     public void WriteRow(TTuple row)
     {
         WriteRowSpan(new ReadOnlySpan<TTuple>(new[] { row }));

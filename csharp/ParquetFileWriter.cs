@@ -167,6 +167,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                     byte* result = null;
                     nuint resultLength = 0;
                     sbyte* error = null;
+                    ++_ffiWriteCalls;
+                    ParquetSharpRustTelemetry.RecordFfiCall();
                     var status = Methods.psr_writer_close_with_metadata(Pointer, &result, &resultLength, &error);
                     try
                     {
@@ -200,6 +202,59 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     public LogicalWriteConverterFactory LogicalWriteConverterFactory { get; set; } =
         ParquetSharpRust.LogicalWriteConverterFactory.Default;
 
+    public long InProgressRows
+    {
+        get
+        {
+            Enter(allowClosed: true);
+            try { return QueryLiveMetricsCore().InProgressRows; }
+            finally { Exit(); }
+        }
+    }
+
+    public long EstimatedInProgressBytes
+    {
+        get
+        {
+            Enter(allowClosed: true);
+            try { return QueryLiveMetricsCore().EstimatedInProgressBytes; }
+            finally { Exit(); }
+        }
+    }
+
+    public long EstimatedMemoryBytes
+    {
+        get
+        {
+            Enter(allowClosed: true);
+            try { return QueryLiveMetricsCore().EstimatedMemoryBytes; }
+            finally { Exit(); }
+        }
+    }
+
+    public WriterMetricsSnapshot GetMetricsSnapshot()
+    {
+        Enter(allowClosed: true);
+        try
+        {
+            var live = QueryLiveMetricsCore();
+            return new WriterMetricsSnapshot(
+                TotalRowsWritten: live.TotalRowsWritten,
+                RowGroupsFlushed: live.RowGroupsFlushed,
+                TotalUncompressedBytes: live.TotalUncompressedBytes,
+                TotalCompressedBytes: live.TotalCompressedBytes,
+                FfiWriteCalls: _ffiWriteCalls,
+                ManagedStreamCallbacks: _output.CallbackCount,
+                ManagedStreamBytesWritten: _output.BytesWritten,
+                TotalFlushDuration: _totalFlushDuration,
+                PeakEstimatedNativeMemoryBytes: live.PeakEstimatedMemoryBytes);
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
     public RowGroupWriter AppendRowGroup()
         => AppendRowGroup(buffered: false);
 
@@ -211,14 +266,21 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         Enter();
         try
         {
+            if (_rowGroupOpen)
+            {
+                FlushActiveRowGroup();
+            }
             ulong generation = 0;
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_append_row_group(Pointer, &generation, &error);
             Check(status, error, "Append row group");
             _generation = generation;
             _columnIndex = -1;
             _bufferedRowGroup = buffered;
             Array.Clear(_columnRows, 0, _columnRows.Length);
+            _currentRowGroupMaxRows = 0;
             _rowGroupOpen = true;
             return new RowGroupWriter(this, generation, buffered, _columns.Length);
         }
@@ -241,6 +303,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             }
             uint index = 0;
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_next_column(Pointer, generation, &index, &error);
             Check(status, error, "Next column");
             _columnIndex = checked((int)index);
@@ -262,6 +326,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
             if ((uint)index >= (uint)_columns.Length) throw new ArgumentOutOfRangeException(nameof(index));
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_open_column(Pointer, generation, (uint)index, &error);
             Check(status, error, "Open column");
             _columnIndex = index;
@@ -341,13 +407,22 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         {
             uint columnsWritten = 0;
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_write_variant(
                 Pointer, generation, packedPtr, (nuint)packed.Length, &columnsWritten, &error);
             Check(status, error, "Write variant");
             var count = checked((int)columnsWritten);
             for (var i = 0; i < count; ++i)
             {
-                _columnRows[firstColumnIndex + i] = checked(_columnRows[firstColumnIndex + i] + rowCount);
+                var colIdx = firstColumnIndex + i;
+                _columnRows[colIdx] = checked(_columnRows[colIdx] + rowCount);
+                if (_columnRows[colIdx] > _currentRowGroupMaxRows)
+                {
+                    var deltaRows = _columnRows[colIdx] - _currentRowGroupMaxRows;
+                    _currentRowGroupMaxRows = _columnRows[colIdx];
+                    ParquetSharpRustTelemetry.RecordWriterRows(deltaRows);
+                }
             }
             _columnIndex = firstColumnIndex + count - 1;
         }
@@ -361,6 +436,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             CheckGeneration(generation);
             ulong bytesWritten = 0;
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_close_column(Pointer, generation, (uint)index, &bytesWritten, &error);
             Check(status, error, "Close column");
             try
@@ -386,15 +463,35 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         {
             CheckGeneration(generation);
             if (!_rowGroupOpen) return;
-            sbyte* error = null;
-            var status = Methods.psr_writer_close_row_group(Pointer, generation, &error);
-            Check(status, error, "Close row group");
-            _rowGroupOpen = false;
+            FlushActiveRowGroup();
         }
         finally
         {
             Exit();
         }
+    }
+
+    private void FlushActiveRowGroup()
+    {
+        var startTimestamp = Stopwatch.GetTimestamp();
+        sbyte* error = null;
+        ++_ffiWriteCalls;
+        ParquetSharpRustTelemetry.RecordFfiCall();
+        var status = Methods.psr_writer_close_row_group(Pointer, _generation, &error);
+        Check(status, error, "Close row group");
+        var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+        _totalFlushDuration += elapsed;
+        _rowGroupOpen = false;
+        _currentRowGroupMaxRows = 0;
+        var live = QueryLiveMetricsCore();
+        var deltaUncompressed = Math.Max(0L, live.TotalUncompressedBytes - _lastFlushedUncompressedBytes);
+        var deltaCompressed = Math.Max(0L, live.TotalCompressedBytes - _lastFlushedCompressedBytes);
+        _lastFlushedUncompressedBytes = live.TotalUncompressedBytes;
+        _lastFlushedCompressedBytes = live.TotalCompressedBytes;
+        ParquetSharpRustTelemetry.RecordWriterRowGroupFlush(
+            deltaUncompressed,
+            deltaCompressed,
+            elapsed.TotalMilliseconds);
     }
 
     internal int GetCurrentColumn(ulong generation)
@@ -483,6 +580,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             ulong bytesWritten = 0;
             ulong compressedBytes = 0;
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_row_group_metrics(
                 Pointer, generation, buffered ? (byte)1 : (byte)0, &bytesWritten, &compressedBytes, &error);
             Check(status, error, "Row group metrics");
@@ -492,6 +591,70 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         {
             Exit();
         }
+    }
+
+    internal (long InProgressRows, long EstimatedInProgressBytes, long EstimatedMemoryBytes) GetRowGroupLiveMetrics(ulong generation)
+    {
+        Enter(allowClosed: true);
+        try
+        {
+            ulong rows = 0;
+            ulong inProgressBytes = 0;
+            ulong memoryBytes = 0;
+            sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
+            var status = Methods.psr_writer_row_group_live_metrics(
+                Pointer, generation, &rows, &inProgressBytes, &memoryBytes, &error);
+            Check(status, error, "Row group live metrics");
+            return (checked((long)rows), checked((long)inProgressBytes), checked((long)memoryBytes));
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    private (
+        long InProgressRows,
+        long EstimatedInProgressBytes,
+        long EstimatedMemoryBytes,
+        long TotalRowsWritten,
+        int RowGroupsFlushed,
+        long TotalUncompressedBytes,
+        long TotalCompressedBytes,
+        long PeakEstimatedMemoryBytes) QueryLiveMetricsCore()
+    {
+        ulong inProgressRows = 0;
+        ulong estimatedInProgressBytes = 0;
+        ulong estimatedMemoryBytes = 0;
+        ulong totalRowsWritten = 0;
+        ulong rowGroupsFlushed = 0;
+        ulong totalUncompressedBytes = 0;
+        ulong totalCompressedBytes = 0;
+        ulong peakEstimatedMemoryBytes = 0;
+        sbyte* error = null;
+        var status = Methods.psr_writer_live_metrics(
+            Pointer,
+            &inProgressRows,
+            &estimatedInProgressBytes,
+            &estimatedMemoryBytes,
+            &totalRowsWritten,
+            &rowGroupsFlushed,
+            &totalUncompressedBytes,
+            &totalCompressedBytes,
+            &peakEstimatedMemoryBytes,
+            &error);
+        Check(status, error, "Writer live metrics");
+        return (
+            checked((long)inProgressRows),
+            checked((long)estimatedInProgressBytes),
+            checked((long)estimatedMemoryBytes),
+            checked((long)totalRowsWritten),
+            checked((int)rowGroupsFlushed),
+            checked((long)totalUncompressedBytes),
+            checked((long)totalCompressedBytes),
+            checked((long)peakEstimatedMemoryBytes));
     }
 
     internal void BeginWrite(ulong generation, int index)
@@ -526,6 +689,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         fixed (short* repetitionPointer = repetitions)
         {
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = repetitions.IsEmpty ? Methods.psr_writer_write_batch(
                 Pointer, generation, (uint)index, valuePointer, (nuint)values.Length, (nuint)physicalCount,
                 levelPointer, (nuint)levels.Length, &error)
@@ -540,6 +705,12 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                 foreach (var level in repetitions) if (level == 0) ++rows;
             }
             _columnRows[index] = checked(_columnRows[index] + rows);
+            if (_columnRows[index] > _currentRowGroupMaxRows)
+            {
+                var deltaRows = _columnRows[index] - _currentRowGroupMaxRows;
+                _currentRowGroupMaxRows = _columnRows[index];
+                ParquetSharpRustTelemetry.RecordWriterRows(deltaRows);
+            }
         }
     }
 
@@ -561,6 +732,10 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     {
         try
         {
+            if (_rowGroupOpen)
+            {
+                FlushActiveRowGroup();
+            }
             if (_metadata != null)
             {
                 foreach (var entry in _metadata)
@@ -571,6 +746,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                     fixed (byte* valuePointer = value)
                     {
                         sbyte* metadataError = null;
+                        ++_ffiWriteCalls;
+                        ParquetSharpRustTelemetry.RecordFfiCall();
                         var metadataStatus = Methods.psr_writer_metadata(
                             Pointer, keyPointer, (nuint)key.Length, valuePointer, (nuint)value.Length, &metadataError);
                         Check(metadataStatus, metadataError, "Set file metadata");
@@ -578,6 +755,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                 }
             }
             sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_close(Pointer, &error);
             Check(status, error, "Close file");
             _output.Flush();
@@ -707,6 +886,11 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     private readonly WriterHandle _handle;
     private readonly IReadOnlyDictionary<string, string>? _metadata;
     private readonly long[] _columnRows;
+    private long _currentRowGroupMaxRows;
+    private long _ffiWriteCalls = 1;
+    private long _lastFlushedUncompressedBytes;
+    private long _lastFlushedCompressedBytes;
+    private TimeSpan _totalFlushDuration;
     private ulong _generation;
     private int _columnIndex = -1;
     private int _busy;

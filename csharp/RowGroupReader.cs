@@ -14,7 +14,8 @@ public sealed class RowGroupReader : IDisposable
         Func<int, int, VariantValue?[]> readVariant,
         Func<int, int, byte[]>? readBloomFilter = null,
         LogicalTypeFactory? logicalTypeFactory = null,
-        LogicalReadConverterFactory? logicalReadConverterFactory = null)
+        LogicalReadConverterFactory? logicalReadConverterFactory = null,
+        ParquetFileReader? fileReader = null)
     {
         _metadata = metadata.Clone();
         _schema = schema;
@@ -24,6 +25,7 @@ public sealed class RowGroupReader : IDisposable
         _readBloomFilter = readBloomFilter;
         _logicalTypeFactory = logicalTypeFactory ?? LogicalTypeFactory.Default;
         _logicalReadConverterFactory = logicalReadConverterFactory ?? LogicalReadConverterFactory.Default;
+        _fileReader = fileReader;
     }
 
     public RowGroupMetaData MetaData => new RowGroupMetaData(_metadata, _schema);
@@ -47,7 +49,7 @@ public sealed class RowGroupReader : IDisposable
         _schema.Column(i).EnsureSupportedNesting();
         using var data = _readColumn(_rowGroupIndex, i);
         return ColumnReader.Create(
-            data.RootElement, _schema.Column(i), i, _logicalTypeFactory, _logicalReadConverterFactory);
+            data.RootElement, _schema.Column(i), i, _logicalTypeFactory, _logicalReadConverterFactory, _fileReader, _rowGroupIndex);
     }
 
     public VariantValue?[] ReadVariant(string name)
@@ -155,4 +157,5 @@ public sealed class RowGroupReader : IDisposable
     private readonly Func<int, int, byte[]>? _readBloomFilter;
     private readonly LogicalTypeFactory _logicalTypeFactory;
     private readonly LogicalReadConverterFactory _logicalReadConverterFactory;
+    private readonly ParquetFileReader? _fileReader;
 }

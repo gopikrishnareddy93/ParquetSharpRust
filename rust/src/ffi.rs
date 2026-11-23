@@ -683,6 +683,77 @@ pub unsafe extern "C" fn psr_writer_row_group_metrics(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_writer_live_metrics(
+    handle: *mut c_void,
+    in_progress_rows: *mut u64,
+    estimated_in_progress_bytes: *mut u64,
+    estimated_memory_bytes: *mut u64,
+    total_rows_written: *mut u64,
+    row_groups_flushed: *mut u64,
+    total_uncompressed_bytes: *mut u64,
+    total_compressed_bytes: *mut u64,
+    peak_estimated_memory_bytes: *mut u64,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if in_progress_rows.is_null()
+                || estimated_in_progress_bytes.is_null()
+                || estimated_memory_bytes.is_null()
+                || total_rows_written.is_null()
+                || row_groups_flushed.is_null()
+                || total_uncompressed_bytes.is_null()
+                || total_compressed_bytes.is_null()
+                || peak_estimated_memory_bytes.is_null()
+            {
+                return Err(Error::Argument(
+                    "live metrics output pointers must not be null".into(),
+                ));
+            }
+            let metrics = inspect_writer(handle, |writer| writer.live_metrics())?;
+            *in_progress_rows = metrics.in_progress_rows;
+            *estimated_in_progress_bytes = metrics.estimated_in_progress_bytes;
+            *estimated_memory_bytes = metrics.estimated_memory_bytes;
+            *total_rows_written = metrics.total_rows_written;
+            *row_groups_flushed = metrics.row_groups_flushed;
+            *total_uncompressed_bytes = metrics.total_uncompressed_bytes;
+            *total_compressed_bytes = metrics.total_compressed_bytes;
+            *peak_estimated_memory_bytes = metrics.peak_estimated_memory_bytes;
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_writer_row_group_live_metrics(
+    handle: *mut c_void,
+    generation: u64,
+    in_progress_rows: *mut u64,
+    estimated_in_progress_bytes: *mut u64,
+    estimated_memory_bytes: *mut u64,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if in_progress_rows.is_null()
+                || estimated_in_progress_bytes.is_null()
+                || estimated_memory_bytes.is_null()
+            {
+                return Err(Error::Argument(
+                    "row group live metrics output pointers must not be null".into(),
+                ));
+            }
+            let (rows, bytes, memory) =
+                inspect_writer(handle, |writer| writer.row_group_live_metrics(generation))?;
+            *in_progress_rows = rows;
+            *estimated_in_progress_bytes = bytes;
+            *estimated_memory_bytes = memory;
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn psr_writer_close_column(
     handle: *mut c_void,
     generation: u64,

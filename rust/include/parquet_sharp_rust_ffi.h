@@ -248,6 +248,24 @@ int32_t psr_writer_row_group_metrics(void *handle,
                                      uint64_t *compressed_bytes,
                                      char **error);
 
+int32_t psr_writer_live_metrics(void *handle,
+                                uint64_t *in_progress_rows,
+                                uint64_t *estimated_in_progress_bytes,
+                                uint64_t *estimated_memory_bytes,
+                                uint64_t *total_rows_written,
+                                uint64_t *row_groups_flushed,
+                                uint64_t *total_uncompressed_bytes,
+                                uint64_t *total_compressed_bytes,
+                                uint64_t *peak_estimated_memory_bytes,
+                                char **error);
+
+int32_t psr_writer_row_group_live_metrics(void *handle,
+                                          uint64_t generation,
+                                          uint64_t *in_progress_rows,
+                                          uint64_t *estimated_in_progress_bytes,
+                                          uint64_t *estimated_memory_bytes,
+                                          char **error);
+
 int32_t psr_writer_close_column(void *handle,
                                 uint64_t generation,
                                 uint32_t index,

@@ -51,6 +51,12 @@ public sealed class ParquetRowReader<TTuple> : IDisposable
 
     public FileMetaData FileMetaData => FileReader.FileMetaData;
 
+    public ReaderMetricsSnapshot GetMetricsSnapshot()
+    {
+        ThrowIfDisposed();
+        return _fileReader.GetMetricsSnapshot();
+    }
+
     /// <summary>
     /// Reads all rows in the selected row group. Repeated calls read the group again.
     /// </summary>

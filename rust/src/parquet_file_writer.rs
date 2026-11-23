@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow_array::{
     Array, ArrayRef, Decimal32Array, Decimal64Array, Decimal128Array, FixedSizeListArray,
@@ -269,6 +270,18 @@ enum ColumnSlot {
     Closed(Box<EncodedColumn>),
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct WriterLiveMetrics {
+    pub(crate) in_progress_rows: u64,
+    pub(crate) estimated_in_progress_bytes: u64,
+    pub(crate) estimated_memory_bytes: u64,
+    pub(crate) total_rows_written: u64,
+    pub(crate) row_groups_flushed: u64,
+    pub(crate) total_uncompressed_bytes: u64,
+    pub(crate) total_compressed_bytes: u64,
+    pub(crate) peak_estimated_memory_bytes: u64,
+}
+
 pub(crate) struct ParquetFileWriter {
     file: Option<OutputBackend>,
     closed_metadata: Option<ParquetMetaData>,
@@ -283,6 +296,7 @@ pub(crate) struct ParquetFileWriter {
     encrypted_schema: Option<Arc<Schema>>,
     slots: Vec<ColumnSlot>,
     closed_row_group_bytes: std::collections::HashMap<u64, u64>,
+    peak_memory_bytes: AtomicU64,
     generation: u64,
     row_group_open: bool,
     faulted: bool,
@@ -455,6 +469,7 @@ impl ParquetFileWriter {
             encrypted_schema,
             slots: Vec::new(),
             closed_row_group_bytes: std::collections::HashMap::new(),
+            peak_memory_bytes: AtomicU64::new(0),
             generation: 0,
             row_group_open: false,
             faulted: false,
@@ -527,6 +542,7 @@ impl ParquetFileWriter {
             self.write_page_checksum && !self.in_memory_staging,
         )?;
         self.slots[index] = ColumnSlot::Active(Box::new(writer));
+        self.record_peak_memory();
         Ok(())
     }
 
@@ -536,6 +552,7 @@ impl ParquetFileWriter {
             ColumnSlot::Unopened => return Err(Error::State("column writer is stale".into())),
             ColumnSlot::Active(_) => {}
         }
+        self.record_peak_memory();
         let ColumnSlot::Active(writer) =
             std::mem::replace(&mut self.slots[index], ColumnSlot::Unopened)
         else {
@@ -544,6 +561,7 @@ impl ParquetFileWriter {
         let encoded = self.finish_column(index, *writer)?;
         let bytes_written = encoded.result.bytes_written;
         self.slots[index] = ColumnSlot::Closed(Box::new(encoded));
+        self.record_peak_memory();
         Ok(bytes_written)
     }
 
@@ -645,6 +663,141 @@ impl ParquetFileWriter {
         Err(Error::State("row group writer is stale".into()))
     }
 
+    fn current_in_progress_estimates(&self) -> (u64, u64, u64) {
+        if !self.row_group_open {
+            if let Some(OutputBackend::Encrypted(writer)) = &self.file {
+                return (
+                    writer.in_progress_rows() as u64,
+                    writer.in_progress_size() as u64,
+                    writer.memory_size() as u64,
+                );
+            }
+            return (0, 0, 0);
+        }
+        let mut in_progress_rows = 0u64;
+        let mut estimated_in_progress_bytes = 0u64;
+        let mut estimated_memory_bytes = 0u64;
+        for slot in &self.slots {
+            match slot {
+                ColumnSlot::Unopened => {}
+                ColumnSlot::Active(writer) => {
+                    in_progress_rows = in_progress_rows.max(writer.rows_written());
+                    estimated_in_progress_bytes = estimated_in_progress_bytes
+                        .saturating_add(writer.estimated_in_progress_bytes());
+                    estimated_memory_bytes =
+                        estimated_memory_bytes.saturating_add(writer.estimated_memory_bytes());
+                }
+                ColumnSlot::Closed(encoded) => {
+                    in_progress_rows = in_progress_rows.max(encoded.rows_written());
+                    estimated_in_progress_bytes = estimated_in_progress_bytes
+                        .saturating_add(encoded.estimated_in_progress_bytes());
+                    estimated_memory_bytes =
+                        estimated_memory_bytes.saturating_add(encoded.estimated_memory_bytes());
+                }
+            }
+        }
+        if let Some(OutputBackend::Encrypted(writer)) = &self.file {
+            in_progress_rows = in_progress_rows.max(writer.in_progress_rows() as u64);
+            estimated_in_progress_bytes =
+                estimated_in_progress_bytes.saturating_add(writer.in_progress_size() as u64);
+            estimated_memory_bytes =
+                estimated_memory_bytes.saturating_add(writer.memory_size() as u64);
+        }
+        (
+            in_progress_rows,
+            estimated_in_progress_bytes,
+            estimated_memory_bytes,
+        )
+    }
+
+    fn record_peak_memory(&self) -> u64 {
+        let (_, _, memory_bytes) = self.current_in_progress_estimates();
+        self.peak_memory_bytes
+            .fetch_max(memory_bytes, Ordering::Relaxed)
+            .max(memory_bytes)
+    }
+
+    fn flushed_row_group_totals(&self) -> (u64, u64, u64, u64) {
+        let groups = match &self.file {
+            Some(OutputBackend::Serialized(writer)) => writer.flushed_row_groups(),
+            Some(OutputBackend::Encrypted(writer)) => writer.flushed_row_groups(),
+            None => self
+                .closed_metadata
+                .as_ref()
+                .map(|m| m.row_groups())
+                .unwrap_or(&[]),
+        };
+        let row_groups_flushed = groups.len() as u64;
+        let mut total_rows = 0u64;
+        let mut total_uncompressed = 0u64;
+        let mut total_compressed = 0u64;
+        for rg in groups {
+            total_rows = total_rows.saturating_add(rg.num_rows().max(0) as u64);
+            total_uncompressed =
+                total_uncompressed.saturating_add(rg.total_byte_size().max(0) as u64);
+            total_compressed = total_compressed.saturating_add(rg.compressed_size().max(0) as u64);
+        }
+        (
+            row_groups_flushed,
+            total_rows,
+            total_uncompressed,
+            total_compressed,
+        )
+    }
+
+    pub(crate) fn live_metrics(&self) -> Result<WriterLiveMetrics> {
+        let (in_progress_rows, estimated_in_progress_bytes, estimated_memory_bytes) =
+            self.current_in_progress_estimates();
+        let peak_estimated_memory_bytes = self
+            .peak_memory_bytes
+            .fetch_max(estimated_memory_bytes, Ordering::Relaxed)
+            .max(estimated_memory_bytes);
+        let (row_groups_flushed, flushed_rows, flushed_uncompressed, flushed_compressed) =
+            self.flushed_row_group_totals();
+        let mut active_uncompressed = 0u64;
+        let mut active_compressed = 0u64;
+        if self.row_group_open {
+            for slot in &self.slots {
+                match slot {
+                    ColumnSlot::Unopened => {}
+                    ColumnSlot::Active(writer) => {
+                        active_uncompressed =
+                            active_uncompressed.saturating_add(writer.staged_uncompressed_bytes());
+                        active_compressed = active_compressed.saturating_add(writer.staged_bytes());
+                    }
+                    ColumnSlot::Closed(encoded) => {
+                        active_uncompressed =
+                            active_uncompressed.saturating_add(encoded.uncompressed_bytes());
+                        active_compressed =
+                            active_compressed.saturating_add(encoded.compressed_bytes());
+                    }
+                }
+            }
+        }
+        Ok(WriterLiveMetrics {
+            in_progress_rows,
+            estimated_in_progress_bytes,
+            estimated_memory_bytes,
+            total_rows_written: flushed_rows.saturating_add(in_progress_rows),
+            row_groups_flushed,
+            total_uncompressed_bytes: flushed_uncompressed.saturating_add(active_uncompressed),
+            total_compressed_bytes: flushed_compressed.saturating_add(active_compressed),
+            peak_estimated_memory_bytes,
+        })
+    }
+
+    pub(crate) fn row_group_live_metrics(&self, generation: u64) -> Result<(u64, u64, u64)> {
+        if self.row_group_open && generation == self.generation {
+            let (rows, bytes, mem) = self.current_in_progress_estimates();
+            self.peak_memory_bytes.fetch_max(mem, Ordering::Relaxed);
+            return Ok((rows, bytes, mem));
+        }
+        if self.closed_row_group_bytes.contains_key(&generation) {
+            return Ok((0, 0, 0));
+        }
+        Err(Error::State("row group writer is stale".into()))
+    }
+
     pub(crate) fn close_row_group(&mut self, generation: u64) -> Result<()> {
         if generation != self.generation {
             return Err(Error::State("row group writer is stale".into()));
@@ -668,6 +821,7 @@ impl ParquetFileWriter {
             > 0;
         self.active_column_mut(index as usize)?
             .write_batch(values, nullable.then_some(levels))?;
+        self.record_peak_memory();
         Ok(())
     }
 
@@ -747,6 +901,7 @@ impl ParquetFileWriter {
             nullable.then_some(levels),
             repeated.then_some(repetitions),
         )?;
+        self.record_peak_memory();
         Ok(())
     }
 
@@ -844,6 +999,7 @@ impl ParquetFileWriter {
                 self.close_slot(index)?;
             }
         }
+        self.record_peak_memory();
         let mut chunks = Vec::with_capacity(self.slots.len());
         for slot in std::mem::take(&mut self.slots) {
             match slot {

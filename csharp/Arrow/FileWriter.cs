@@ -61,6 +61,43 @@ public sealed class FileWriter : IDisposable
 
     public ArrowSchema Schema { get; }
 
+    public long InProgressRows
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(FileWriter));
+            if (_faulted) throw new InvalidOperationException("The Arrow writer is closed or faulted.");
+            return _writer.InProgressRows;
+        }
+    }
+
+    public long EstimatedInProgressBytes
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(FileWriter));
+            if (_faulted) throw new InvalidOperationException("The Arrow writer is closed or faulted.");
+            return _writer.EstimatedInProgressBytes;
+        }
+    }
+
+    public long EstimatedMemoryBytes
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(FileWriter));
+            if (_faulted) throw new InvalidOperationException("The Arrow writer is closed or faulted.");
+            return _writer.EstimatedMemoryBytes;
+        }
+    }
+
+    public WriterMetricsSnapshot GetMetricsSnapshot()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(FileWriter));
+        if (_faulted) throw new InvalidOperationException("The Arrow writer is closed or faulted.");
+        return _writer.GetMetricsSnapshot();
+    }
+
     private GroupNode CreateSchema(WriterProperties? properties) => new GroupNode("schema", Repetition.Required,
         _columns.Select(column => column.CreateSchemaNode(properties?.StoreDecimalAsInteger ?? false, _options)).ToArray(), LogicalType.None());
 
@@ -140,8 +177,28 @@ public sealed class FileWriter : IDisposable
         Check();
         if (!_buffered) throw new InvalidOperationException("Call NewBufferedRowGroup before writing buffered batches.");
         ValidateBatch(recordBatch);
-        // Own the buffers: callers may dispose or reuse their batch before this group is flushed.
-        _batches.Add(recordBatch.Clone());
+        Mutate(() =>
+        {
+            _bufferedGroup ??= _writer.AppendBufferedRowGroup();
+            var leafOffset = 0;
+            for (var index = 0; index < _columns.Length; ++index)
+            {
+                var leafCount = _columns[index].LeafCount;
+                var writers = leafCount == 1 ? _singleWriter : new ColumnWriter[leafCount];
+                try
+                {
+                    for (var k = 0; k < writers.Length; ++k)
+                        writers[k] = _bufferedGroup.Column(leafOffset + k);
+                    _columns[index].Write(writers, recordBatch.Column(index), 0, recordBatch.Length);
+                }
+                finally
+                {
+                    for (var k = 0; k < writers.Length; ++k)
+                        writers[k] = null!;
+                }
+                leafOffset += leafCount;
+            }
+        });
     }
 
     public void WriteTable(Table table, long chunkSize = 1024 * 1024)
@@ -205,8 +262,7 @@ public sealed class FileWriter : IDisposable
         finally
         {
             _disposed = true;
-            foreach (var batch in _batches) batch.Dispose();
-            _batches.Clear();
+            _bufferedGroup?.Dispose();
             _group?.Dispose();
             _writer.Dispose();
         }
@@ -241,13 +297,20 @@ public sealed class FileWriter : IDisposable
     {
         if (_buffered)
         {
-            if (_batches.Count > 0)
-                WriteRowGroup((index, writers) =>
+            if (_bufferedGroup != null)
+            {
+                Mutate(() =>
                 {
-                    foreach (var batch in _batches) _columns[index].Write(writers, batch.Column(index), 0, batch.Length);
+                    for (var i = 0; i < _bufferedGroup.NumColumns; ++i)
+                    {
+                        using var col = _bufferedGroup.Column(i);
+                        col.Close();
+                    }
+                    _bufferedGroup.Close();
                 });
-            foreach (var batch in _batches) batch.Dispose();
-            _batches.Clear();
+                _bufferedGroup.Dispose();
+                _bufferedGroup = null;
+            }
             _buffered = false;
         }
         if (_group != null)
@@ -341,7 +404,7 @@ public sealed class FileWriter : IDisposable
     private readonly ArrowColumn[] _columns;
     private readonly ColumnWriter[] _singleWriter = new ColumnWriter[1];
     private readonly ArrowWriterProperties _options;
-    private readonly List<RecordBatch> _batches = new List<RecordBatch>();
+    private RowGroupWriter? _bufferedGroup;
     private RowGroupWriter? _group;
     private int _columnIndex;
     private int _leafIndex;

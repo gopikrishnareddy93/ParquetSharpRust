@@ -145,6 +145,7 @@ internal sealed unsafe class WriterHandle : SafeHandle
                     sortingColumnsPointer, (nuint)sortingColumns.Length,
                     encryptionOptionsPointer,
                     null, callback, &nativeHandle, &error);
+                ParquetSharpRustTelemetry.RecordFfiCall();
                 result.SetHandle((IntPtr)nativeHandle);
                 NativeException.Check(status, error, output, "Create writer");
             }

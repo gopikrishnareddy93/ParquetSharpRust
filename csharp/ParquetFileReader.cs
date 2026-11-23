@@ -1,5 +1,7 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using ParquetSharpRust.IO;
@@ -93,7 +95,33 @@ public sealed unsafe class ParquetFileReader : IDisposable
         var groups = _metadata.RootElement.GetProperty("rowGroups");
         if ((uint)i >= (uint)groups.GetArrayLength()) throw new ArgumentOutOfRangeException(nameof(i));
         return new RowGroupReader(
-            groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant, ReadBloomFilter, _logicalTypeFactory, _logicalReadConverterFactory);
+            groups[i], FileMetaData.Schema, i, ReadColumn, ReadVariant, ReadBloomFilter, _logicalTypeFactory, _logicalReadConverterFactory, this);
+    }
+
+    public ReaderMetricsSnapshot GetMetricsSnapshot()
+    {
+        ThrowIfDisposed();
+        return new ReaderMetricsSnapshot(
+            TotalRowsRead: _totalRowsRead,
+            RowGroupsRead: _rowGroupsRead.Count,
+            ColumnsRead: _columnsRead,
+            TotalUncompressedBytes: _totalUncompressedBytes,
+            TotalCompressedBytes: _totalCompressedBytes,
+            FfiReadCalls: _ffiReadCalls,
+            ManagedStreamBytesRead: _managedStreamBytesRead,
+            TotalReadDuration: _totalReadDuration);
+    }
+
+    internal void OnColumnRowsRead(int rowGroupIndex, long columnRowsRead)
+    {
+        if ((uint)rowGroupIndex >= (uint)_rowGroupRowsRead.Length) return;
+        if (columnRowsRead > _rowGroupRowsRead[rowGroupIndex])
+        {
+            var delta = columnRowsRead - _rowGroupRowsRead[rowGroupIndex];
+            _rowGroupRowsRead[rowGroupIndex] = columnRowsRead;
+            _totalRowsRead = checked(_totalRowsRead + delta);
+            ParquetSharpRustTelemetry.RecordReaderRows(delta);
+        }
     }
 
     public ColumnIndex? GetColumnIndex(int rowGroupIndex, int columnIndex) =>
@@ -121,6 +149,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
     {
         NativeAbi.Verify();
         _inputData = data;
+        _managedStreamBytesRead = data.LongLength;
         _decryptionProperties = decryptionProperties?.DeepClone();
         _pageChecksumVerification = pageChecksumVerification;
         try
@@ -134,6 +163,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
                     Methods.psr_reader_metadata_json_with_decryption(
                         dataPointer, dataLength, optionsPointer, result, resultLength, error));
             _metadata = JsonDocument.Parse(json);
+            _rowGroupRowsRead = new long[_metadata.RootElement.GetProperty("rowGroups").GetArrayLength()];
             var metadataSize = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(data.Length - 8, 4));
             if (metadataSize < 0 || metadataSize > data.Length - 8)
                 throw new ParquetException("Parquet footer length is invalid.");
@@ -163,6 +193,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
                 Methods.psr_reader_column_json_with_options(
                     dataPointer, dataLength, (uint)rowGroupIndex, (uint)columnIndex,
                     optionsPointer, verifyChecksums, result, resultLength, error));
+        RecordColumnChunkRead(rowGroupIndex, columnIndex);
         return JsonDocument.Parse(json);
     }
 
@@ -180,7 +211,33 @@ public sealed unsafe class ParquetFileReader : IDisposable
                 Methods.psr_reader_variant_with_options(
                     dataPointer, dataLength, (uint)rowGroupIndex, (uint)firstColumnIndex,
                     optionsPointer, verifyChecksums, result, resultLength, error));
-        return VariantValue.UnpackBatch(bytes);
+        RecordColumnChunkRead(rowGroupIndex, firstColumnIndex);
+        var values = VariantValue.UnpackBatch(bytes);
+        OnColumnRowsRead(rowGroupIndex, values.LongLength);
+        return values;
+    }
+
+    private void RecordColumnChunkRead(int rowGroupIndex, int columnIndex)
+    {
+        _rowGroupsRead.Add(rowGroupIndex);
+        ++_columnsRead;
+        var rowGroups = _metadata.RootElement.GetProperty("rowGroups");
+        if ((uint)rowGroupIndex < (uint)rowGroups.GetArrayLength())
+        {
+            var columns = rowGroups[rowGroupIndex].GetProperty("columns");
+            if ((uint)columnIndex < (uint)columns.GetArrayLength())
+            {
+                var column = columns[columnIndex];
+                if (column.TryGetProperty("totalUncompressedSize", out var uncompressed))
+                {
+                    _totalUncompressedBytes = checked(_totalUncompressedBytes + Math.Max(0L, uncompressed.GetInt64()));
+                }
+                if (column.TryGetProperty("totalCompressedSize", out var compressed))
+                {
+                    _totalCompressedBytes = checked(_totalCompressedBytes + Math.Max(0L, compressed.GetInt64()));
+                }
+            }
+        }
     }
 
     private byte[] ReadBloomFilter(int rowGroupIndex, int columnIndex)
@@ -212,6 +269,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
         string payloadName,
         NativeBufferReader call)
     {
+        var startTimestamp = Stopwatch.GetTimestamp();
         using var decryptionScope = new EncryptionInterop(_decryptionProperties);
         fixed (byte* dataPointer = data)
         {
@@ -220,6 +278,8 @@ public sealed unsafe class ParquetFileReader : IDisposable
             byte* result = null;
             nuint resultLength = 0;
             sbyte* error = null;
+            ++_ffiReadCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
             var status = call(dataPointer, (nuint)data.Length, optionsPointer, &result, &resultLength, &error);
             try
             {
@@ -233,6 +293,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
             finally
             {
                 Methods.psr_reader_buffer_free(result, resultLength);
+                _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
             }
         }
     }
@@ -294,5 +355,14 @@ public sealed unsafe class ParquetFileReader : IDisposable
     private FileDecryptionProperties? _decryptionProperties;
     private bool _pageChecksumVerification;
     private long _metadataSize;
+    private readonly HashSet<int> _rowGroupsRead = new();
+    private long[] _rowGroupRowsRead = Array.Empty<long>();
+    private long _totalRowsRead;
+    private int _columnsRead;
+    private long _totalUncompressedBytes;
+    private long _totalCompressedBytes;
+    private long _ffiReadCalls;
+    private long _managedStreamBytesRead;
+    private TimeSpan _totalReadDuration;
     private bool _disposed;
 }
