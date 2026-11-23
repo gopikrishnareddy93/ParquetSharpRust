@@ -57,7 +57,7 @@ jobs:
           catch {
             Write-Warning "Skipping Windows Defender path exclusion: $($_.Exception.Message)"
           }
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
           cache: true
@@ -113,7 +113,7 @@ jobs:
           $hostLine = (& rustc --version --verbose | Select-String "^host: ").ToString().Trim()
           if ($hostLine -ne "host: $env:EXPECTED_HOST") { throw "Runner architecture mismatch: $hostLine" }
       - name: Cache Cargo registry and release target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index/
@@ -179,7 +179,7 @@ jobs:
           if (Test-Path "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb") {
             Copy-Item "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb" $destination
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request'
         with:
           name: native-${{ matrix.rid }}
@@ -191,7 +191,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
           cache: true
@@ -213,14 +213,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Rust installation failed." }
           }
       - name: Cache Cargo crate sources for license collection
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/registry/src/
           key: ${{ runner.os }}-cargo-metadata-${{ hashFiles('rust-toolchain.toml', 'rust/Cargo.lock') }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: native-*
           path: artifacts/native
@@ -260,7 +260,7 @@ jobs:
           $body = $notes.Substring($start, $end - $start).Trim()
           if ([string]::IsNullOrWhiteSpace($body)) { throw "Release notes for $version are empty." }
           $body | Set-Content artifacts/packages/release-notes.md -Encoding utf8
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages
           path: artifacts/packages
@@ -290,7 +290,7 @@ jobs:
           catch {
             Write-Warning "Skipping Windows Defender path exclusion: $($_.Exception.Message)"
           }
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
           cache: true
@@ -314,7 +314,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Failed to install .NET $channel runtime." }
             }
           }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: packages
           path: artifacts/packages
@@ -341,10 +341,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: packages
           path: artifacts/packages
@@ -392,7 +392,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "NuGet publication failed." }
       - name: Create GitHub Release
         if: env.IS_PRERELEASE == 'false'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.VERSION }}
           name: ${{ env.VERSION }}
