@@ -3,7 +3,7 @@ using System.CodeDom.Compiler;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-[assembly: GeneratedCode("ClangSharp", "21.1.8.4")]
+[assembly: GeneratedCode("ClangSharp", "23.1.5.0")]
 
 namespace ParquetSharpRust.Interop.Generated
 {
