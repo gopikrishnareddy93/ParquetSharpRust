@@ -4,6 +4,11 @@ using Xunit;
 
 namespace ParquetSharpRust.Test;
 
+[CollectionDefinition("Managed memory pool", DisableParallelization = true)]
+public sealed class ManagedMemoryPoolCollection
+{
+}
+
 [Collection("Managed memory pool")]
 public sealed class TestMemoryPool
 {

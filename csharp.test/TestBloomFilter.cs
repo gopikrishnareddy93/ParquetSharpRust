@@ -7,6 +7,7 @@ using Xunit;
 
 namespace ParquetSharpRust.Test;
 
+[Collection("Managed memory pool")]
 public sealed class TestBloomFilter
 {
     [Fact]
