@@ -86,7 +86,8 @@ public class Column
                 fieldId);
         }
 
-        if ((Nullable.GetUnderlyingType(logicalSystemType) ?? logicalSystemType) == typeof(decimal))
+        var underlyingType = Nullable.GetUnderlyingType(logicalSystemType) ?? logicalSystemType;
+        if (underlyingType == typeof(decimal) || underlyingType == typeof(ByteArray) || underlyingType == typeof(FixedLenByteArray))
         {
             var descriptor = new ColumnDescriptor(new Column(logicalSystemType, name, logicalTypeOverride, length, fieldId));
             var (logicalType, physicalType) = typeFactory.GetTypesOverride(

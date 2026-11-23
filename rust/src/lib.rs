@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 mod column_writer;
 mod error;
 mod ffi;
+mod geospatial;
 mod parquet_file_writer;
 mod parquet_reader;
 mod schema;

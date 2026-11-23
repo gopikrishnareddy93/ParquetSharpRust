@@ -51,6 +51,9 @@ public sealed class ColumnDescriptor
             EnumLogicalType or JsonLogicalType => node.PhysicalType == PhysicalType.ByteArray
                 ? typeof(string)
                 : throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}."),
+            GeometryLogicalType or GeographyLogicalType => node.PhysicalType == PhysicalType.ByteArray
+                ? typeof(byte[])
+                : throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}."),
             NoneLogicalType or NullLogicalType or BsonLogicalType => node.PhysicalType switch
             {
                 PhysicalType.Boolean => typeof(bool),
@@ -181,6 +184,17 @@ public sealed class ColumnDescriptor
         else if (logical is EnumLogicalType && (Type == typeof(byte[]) || Type == typeof(ByteArray) || Type == typeof(string)) && Physical == 5) Logical = 8;
         else if (logical is JsonLogicalType && (Type == typeof(byte[]) || Type == typeof(ByteArray) || Type == typeof(string)) && Physical == 5) Logical = 9;
         else if (logical is BsonLogicalType && (Type == typeof(byte[]) || Type == typeof(ByteArray) || Type == typeof(string)) && Physical == 5) Logical = 10;
+        else if (logical is GeometryLogicalType geometry && (Type == typeof(byte[]) || Type == typeof(ByteArray)) && Physical == 5)
+        {
+            Logical = 14;
+            Crs = geometry.Crs;
+        }
+        else if (logical is GeographyLogicalType geography && (Type == typeof(byte[]) || Type == typeof(ByteArray)) && Physical == 5)
+        {
+            Logical = 15;
+            Crs = geography.Crs;
+            Algorithm = geography.Algorithm;
+        }
         else if (logical != null && !(
             logical is DecimalLogicalType && Type == typeof(decimal) ||
             logical is StringLogicalType && Type == typeof(string) ||
@@ -232,6 +246,8 @@ public sealed class ColumnDescriptor
             "float16" => 11,
             "interval" => 12,
             "null" => 13,
+            "geometry" => 14,
+            "geography" => 15,
             "unsupported" => uint.MaxValue,
             _ => 0
         };
@@ -243,6 +259,19 @@ public sealed class ColumnDescriptor
             : unit?.Contains("NANO", StringComparison.OrdinalIgnoreCase) == true ? TimeUnit.Nanos
             : TimeUnit.Unknown;
         Adjusted = column.GetProperty("adjusted").GetBoolean();
+        Crs = column.TryGetProperty("crs", out var crs) && crs.ValueKind == JsonValueKind.String
+            ? crs.GetString()
+            : null;
+        Algorithm = column.TryGetProperty("algorithm", out var algorithm) && algorithm.ValueKind == JsonValueKind.String
+            ? algorithm.GetString()?.ToUpperInvariant() switch
+            {
+                "VINCENTY" => EdgeInterpolationAlgorithm.Vincenty,
+                "THOMAS" => EdgeInterpolationAlgorithm.Thomas,
+                "ANDOYER" => EdgeInterpolationAlgorithm.Andoyer,
+                "KARNEY" => EdgeInterpolationAlgorithm.Karney,
+                _ => EdgeInterpolationAlgorithm.Spherical
+            }
+            : EdgeInterpolationAlgorithm.Spherical;
         ColumnOrder = column.TryGetProperty("columnOrder", out var columnOrder)
             ? columnOrder.GetString() switch
             {
@@ -263,7 +292,7 @@ public sealed class ColumnDescriptor
     public int TypeLength => Length;
     public int TypePrecision => Logical == 3 ? Precision : -1;
     public int TypeScale => Logical == 3 ? Scale : -1;
-    public SortOrder SortOrder => Logical is 12 or 13 ? SortOrder.Unknown
+    public SortOrder SortOrder => Logical is 12 or 13 or 14 or 15 ? SortOrder.Unknown
         : Logical is 3 or 11 ? SortOrder.Signed
         : Physical == 5 || Physical == 6 || Logical == 1 && !Signed ? SortOrder.Unsigned : SortOrder.Signed;
     public ColumnOrder ColumnOrder { get; } = ParquetSharpRust.ColumnOrder.TypeDefinedOrder;
@@ -445,7 +474,7 @@ public sealed class ColumnDescriptor
     {
         if (typedValue is PrimitiveNode primitive)
         {
-            if (primitive.LogicalType is Float16LogicalType or IntervalLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType or NullLogicalType
+            if (primitive.LogicalType is Float16LogicalType or IntervalLogicalType or EnumLogicalType or JsonLogicalType or BsonLogicalType or NullLogicalType or GeometryLogicalType or GeographyLogicalType
                 || primitive.PhysicalType == PhysicalType.Int96
                 || primitive.PhysicalType == PhysicalType.FixedLenByteArray && primitive.LogicalType is NoneLogicalType)
                 throw new NotSupportedException($"Unsupported primitive type for Variant 'typed_value' in '{parentName}'.");
@@ -584,6 +613,8 @@ public sealed class ColumnDescriptor
         11 => LogicalType.Float16(),
         12 => LogicalType.Interval(),
         13 => LogicalType.Null(),
+        14 => LogicalType.Geometry(Crs),
+        15 => LogicalType.Geography(Crs, Algorithm),
         _ => throw new InvalidOperationException("Unsupported logical type.")
     };
 
@@ -598,6 +629,8 @@ public sealed class ColumnDescriptor
     internal bool Signed { get; }
     internal TimeUnit Unit { get; }
     internal bool Adjusted { get; }
+    internal string? Crs { get; }
+    internal EdgeInterpolationAlgorithm Algorithm { get; }
     private readonly string[] _path = Array.Empty<string>();
     private short? _maxDefinitionLevel;
     private short? _maxRepetitionLevel;

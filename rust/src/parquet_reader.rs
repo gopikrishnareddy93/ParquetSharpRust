@@ -72,6 +72,13 @@ fn optional_i32(value: Option<i32>, output: &mut String) {
     }
 }
 
+fn optional_float(value: Option<f64>, output: &mut String) {
+    match value {
+        Some(value) => append_float(value, output),
+        None => output.push_str("null"),
+    }
+}
+
 fn optional_i64_slice(value: Option<&[i64]>, output: &mut String) {
     match value {
         Some(values) => {
@@ -511,6 +518,8 @@ fn metadata_snapshot_json_with_column_kv(
         let mut is_signed = false;
         let mut unit = String::new();
         let mut adjusted = false;
+        let mut crs: Option<&str> = None;
+        let mut algorithm: Option<String> = None;
         let logical = match column.logical_type_ref() {
             Some(LogicalType::Integer(value)) => {
                 bit_width = value.bit_width;
@@ -536,6 +545,15 @@ fn metadata_snapshot_json_with_column_kv(
             Some(LogicalType::Uuid) => "uuid",
             Some(LogicalType::Float16) => "float16",
             Some(LogicalType::Unknown) => "null",
+            Some(LogicalType::Geometry(value)) => {
+                crs = value.crs.as_deref().filter(|s| !s.is_empty());
+                "geometry"
+            }
+            Some(LogicalType::Geography(value)) => {
+                crs = value.crs.as_deref().filter(|s| !s.is_empty());
+                algorithm = Some(value.algorithm.unwrap_or_default().to_string());
+                "geography"
+            }
             None => match column.converted_type() {
                 ConvertedType::INTERVAL => "interval",
                 _ => "none",
@@ -551,6 +569,16 @@ fn metadata_snapshot_json_with_column_kv(
         string(&unit, &mut output);
         output.push_str(",\"adjusted\":");
         output.push_str(if adjusted { "true" } else { "false" });
+        output.push_str(",\"crs\":");
+        match crs {
+            Some(value) => string(value, &mut output),
+            None => output.push_str("null"),
+        }
+        output.push_str(",\"algorithm\":");
+        match algorithm.as_deref() {
+            Some(value) => string(value, &mut output),
+            None => output.push_str("null"),
+        }
         output.push_str(",\"maxDefinitionLevel\":");
         output.push_str(&column.max_def_level().to_string());
         output.push_str(",\"maxRepetitionLevel\":");
@@ -758,6 +786,47 @@ fn metadata_snapshot_json_with_column_kv(
                     }
                 }
                 output.push_str("]}");
+            } else {
+                output.push_str("null");
+            }
+            output.push_str(",\"geospatialStatistics\":");
+            if let Some(geo) = chunk.geo_statistics() {
+                output.push_str("{\"boundingBox\":");
+                if let Some(bbox) = geo.bounding_box() {
+                    output.push_str("{\"xMin\":");
+                    append_float(bbox.get_xmin(), &mut output);
+                    output.push_str(",\"xMax\":");
+                    append_float(bbox.get_xmax(), &mut output);
+                    output.push_str(",\"yMin\":");
+                    append_float(bbox.get_ymin(), &mut output);
+                    output.push_str(",\"yMax\":");
+                    append_float(bbox.get_ymax(), &mut output);
+                    output.push_str(",\"zMin\":");
+                    optional_float(bbox.get_zmin(), &mut output);
+                    output.push_str(",\"zMax\":");
+                    optional_float(bbox.get_zmax(), &mut output);
+                    output.push_str(",\"mMin\":");
+                    optional_float(bbox.get_mmin(), &mut output);
+                    output.push_str(",\"mMax\":");
+                    optional_float(bbox.get_mmax(), &mut output);
+                    output.push('}');
+                } else {
+                    output.push_str("null");
+                }
+                output.push_str(",\"geospatialTypes\":");
+                if let Some(types) = geo.geospatial_types() {
+                    output.push('[');
+                    for (idx, val) in types.iter().enumerate() {
+                        if idx != 0 {
+                            output.push(',');
+                        }
+                        output.push_str(&val.to_string());
+                    }
+                    output.push(']');
+                } else {
+                    output.push_str("null");
+                }
+                output.push('}');
             } else {
                 output.push_str("null");
             }

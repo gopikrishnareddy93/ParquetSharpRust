@@ -99,7 +99,10 @@ public sealed class SchemaDescriptor
             }
             foreach (var field in _schemaRoot.Fields)
             {
-                if (field is not PrimitiveNode || field.Repetition == Repetition.Repeated)
+                if (field is not PrimitiveNode primitive || field.Repetition == Repetition.Repeated)
+                    return true;
+                if (primitive.LogicalType is GeometryLogicalType { Crs: { Length: > 0 } }
+                    or GeographyLogicalType { Crs: { Length: > 0 } })
                     return true;
             }
             return false;
@@ -135,7 +138,18 @@ public sealed class SchemaDescriptor
             foreach (var field in group.Fields) WriteNode(writer, field, ref index);
             writer.WriteEndArray();
         }
-        else writer.WriteNumber("columnIndex", index++);
+        else
+        {
+            writer.WriteNumber("columnIndex", index++);
+            var crs = node.LogicalType switch
+            {
+                GeometryLogicalType g => g.Crs,
+                GeographyLogicalType g => g.Crs,
+                _ => null
+            };
+            if (!string.IsNullOrEmpty(crs))
+                writer.WriteString("crs", crs);
+        }
         writer.WriteEndObject();
     }
 

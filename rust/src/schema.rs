@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use parquet::basic::{
-    DecimalType, IntType, LogicalType, Repetition, TimeType, TimeUnit, TimestampType,
-    Type as PhysicalType, VariantType,
+    DecimalType, EdgeInterpolationAlgorithm, GeographyType, GeometryType, IntType, LogicalType,
+    Repetition, TimeType, TimeUnit, TimestampType, Type as PhysicalType, VariantType,
 };
 use parquet::schema::types::{SchemaDescriptor, Type, TypePtr};
 use serde::Deserialize;
@@ -20,6 +20,7 @@ struct SchemaNode {
     column_index: Option<usize>,
     logical_type: Option<String>,
     specification_version: Option<i8>,
+    crs: Option<String>,
 }
 
 pub(crate) fn writer_schema(
@@ -77,6 +78,11 @@ impl SchemaNode {
         }
         match (&self.children, self.column_index) {
             (Some(children), None) => {
+                if self.crs.is_some() {
+                    return Err(Error::Argument(
+                        "crs is only valid for geometry or geography leaf nodes".into(),
+                    ));
+                }
                 let logical_type = self.logical_type.as_deref().unwrap_or("none");
                 if logical_type != "variant" && self.specification_version.is_some() {
                     return Err(Error::Argument(
@@ -157,9 +163,12 @@ impl SchemaNode {
                         "schema leaf name, repetition or field ID does not match column".into(),
                     ));
                 }
-                let field = column
-                    .data_type
-                    .field(&self.name, column.nullable, self.field_id)?;
+                let field = column.data_type.field_with_crs(
+                    &self.name,
+                    column.nullable,
+                    self.field_id,
+                    self.crs.clone(),
+                )?;
                 *next_column += 1;
                 Ok(field)
             }
@@ -559,8 +568,24 @@ pub struct PsrType {
 
 impl PsrType {
     pub(crate) fn field(self, name: &str, nullable: bool, field_id: i32) -> Result<TypePtr> {
+        self.field_with_crs(name, nullable, field_id, None)
+    }
+
+    pub(crate) fn field_with_crs(
+        self,
+        name: &str,
+        nullable: bool,
+        field_id: i32,
+        crs: Option<String>,
+    ) -> Result<TypePtr> {
         if self.signed > 1 || self.adjusted > 1 || field_id < -1 {
             return Err(Error::Argument("invalid type flag or field id".into()));
+        }
+        let crs = crs.and_then(|value| (!value.is_empty()).then_some(value));
+        if crs.is_some() && !matches!(self.logical, 14 | 15) {
+            return Err(Error::Argument(
+                "crs is only valid for Geometry or Geography logical types".into(),
+            ));
         }
         let physical = match self.physical {
             0 => PhysicalType::BOOLEAN,
@@ -578,11 +603,15 @@ impl PsrType {
                 "INT96 columns cannot have a logical type".into(),
             ));
         }
-        let unit = match self.unit {
-            0 => TimeUnit::MILLIS,
-            1 => TimeUnit::MICROS,
-            2 => TimeUnit::NANOS,
-            _ => return Err(Error::Argument("unsupported time unit".into())),
+        let unit = if self.logical == 15 {
+            TimeUnit::MILLIS
+        } else {
+            match self.unit {
+                0 => TimeUnit::MILLIS,
+                1 => TimeUnit::MICROS,
+                2 => TimeUnit::NANOS,
+                _ => return Err(Error::Argument("unsupported time unit".into())),
+            }
         };
         let logical = match self.logical {
             0 => None,
@@ -632,6 +661,42 @@ impl PsrType {
                     ));
                 }
                 Some(LogicalType::Unknown)
+            }
+            14 => {
+                if physical != PhysicalType::BYTE_ARRAY {
+                    return Err(Error::Argument(
+                        "Geometry logical type requires a BYTE_ARRAY physical type".into(),
+                    ));
+                }
+                if self.unit != 0 {
+                    return Err(Error::Argument(
+                        "Geometry logical type does not use unit".into(),
+                    ));
+                }
+                Some(LogicalType::Geometry(GeometryType { crs }))
+            }
+            15 => {
+                if physical != PhysicalType::BYTE_ARRAY {
+                    return Err(Error::Argument(
+                        "Geography logical type requires a BYTE_ARRAY physical type".into(),
+                    ));
+                }
+                let algorithm = match self.unit {
+                    0 => EdgeInterpolationAlgorithm::SPHERICAL,
+                    1 => EdgeInterpolationAlgorithm::VINCENTY,
+                    2 => EdgeInterpolationAlgorithm::THOMAS,
+                    3 => EdgeInterpolationAlgorithm::ANDOYER,
+                    4 => EdgeInterpolationAlgorithm::KARNEY,
+                    _ => {
+                        return Err(Error::Argument(
+                            "unsupported edge interpolation algorithm".into(),
+                        ));
+                    }
+                };
+                Some(LogicalType::Geography(GeographyType {
+                    crs,
+                    algorithm: Some(algorithm),
+                }))
             }
             _ => return Err(Error::Argument("unsupported logical type".into())),
         };
@@ -978,5 +1043,58 @@ mod tests {
             ]
         }"#;
         assert!(writer_schema(&columns[..1], Some(spec_version_on_file_json)).is_err());
+    }
+
+    #[test]
+    fn geometry_and_geography_fields_validate_crs_and_algorithm() {
+        let geom = PsrType {
+            physical: 5,
+            logical: 14,
+            ..Default::default()
+        }
+        .field_with_crs("geom", true, -1, Some("OGC:CRS84".into()))
+        .unwrap();
+        assert_eq!(
+            geom.get_basic_info().logical_type_ref(),
+            Some(&LogicalType::Geometry(GeometryType {
+                crs: Some("OGC:CRS84".into())
+            }))
+        );
+
+        let geog = PsrType {
+            physical: 5,
+            logical: 15,
+            unit: 4,
+            ..Default::default()
+        }
+        .field_with_crs("geog", false, 7, Some("EPSG:4326".into()))
+        .unwrap();
+        assert_eq!(
+            geog.get_basic_info().logical_type_ref(),
+            Some(&LogicalType::Geography(GeographyType {
+                crs: Some("EPSG:4326".into()),
+                algorithm: Some(EdgeInterpolationAlgorithm::KARNEY),
+            }))
+        );
+
+        assert!(
+            PsrType {
+                physical: 1,
+                logical: 14,
+                ..Default::default()
+            }
+            .field("bad_geom", true, -1)
+            .is_err()
+        );
+        assert!(
+            PsrType {
+                physical: 5,
+                logical: 15,
+                unit: 9,
+                ..Default::default()
+            }
+            .field("bad_geog", true, -1)
+            .is_err()
+        );
     }
 }

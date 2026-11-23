@@ -44,12 +44,14 @@ internal sealed unsafe class WriterHandle : SafeHandle
                         scale = descriptor.Scale,
                         bit_width = descriptor.BitWidth,
                         signed_ = descriptor.Signed ? (byte)1 : (byte)0,
-                        unit = descriptor.Unit switch
-                        {
-                            TimeUnit.Micros => 1u,
-                            TimeUnit.Nanos => 2u,
-                            _ => 0u
-                        },
+                        unit = descriptor.Logical == 15
+                            ? (uint)descriptor.Algorithm
+                            : descriptor.Unit switch
+                            {
+                                TimeUnit.Micros => 1u,
+                                TimeUnit.Nanos => 2u,
+                                _ => 0u
+                            },
                         adjusted = descriptor.Adjusted ? (byte)1 : (byte)0
                     }
                 };
