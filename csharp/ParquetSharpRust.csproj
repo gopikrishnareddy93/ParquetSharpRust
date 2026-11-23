@@ -27,6 +27,8 @@
     <None Include="..\README.NuGet.md" Pack="true" PackagePath="\" />
     <None Include="..\LICENSE.txt" Pack="true" PackagePath="\" />
     <None Include="..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" />
+    <None Include="..\llms.txt" Pack="true" PackagePath="\" />
+    <None Include="..\skills\parquetsharprust\SKILL.md" Pack="true" PackagePath="skills\parquetsharprust\SKILL.md" />
     <None Include="..\artifacts\native\win-x64\native\*.dll" Pack="true" PackagePath="runtimes\win-x64\native" />
     <None Include="..\artifacts\native\linux-x64\native\*" Pack="true" PackagePath="runtimes\linux-x64\native" />
     <None Include="..\artifacts\notices\**\*" Pack="true" PackagePath="licenses" />

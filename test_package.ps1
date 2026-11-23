@@ -48,6 +48,12 @@ try {
         if (-not $archive.GetEntry("LICENSE.txt")) {
             throw "Package is missing LICENSE.txt."
         }
+        if (-not $archive.GetEntry("llms.txt")) {
+            throw "Package is missing llms.txt."
+        }
+        if (-not $archive.GetEntry("skills/parquetsharprust/SKILL.md")) {
+            throw "Package is missing skills/parquetsharprust/SKILL.md."
+        }
         foreach ($nativeAsset in @(
             "runtimes/win-x64/native/parquet_sharp_rust_ffi.dll",
             "runtimes/linux-x64/native/libparquet_sharp_rust_ffi.so"
