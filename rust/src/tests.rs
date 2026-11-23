@@ -2471,3 +2471,67 @@ fn max_statistics_size_nan_count_and_column_order_metadata() {
         assert_eq!(flt_stats["isMaxValueExact"], true);
     }
 }
+
+#[test]
+fn writer_live_metrics_track_in_progress_rows_bytes_and_peak_memory() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 1);
+    let initial = writer.live_metrics().unwrap();
+    assert_eq!(initial.in_progress_rows, 0);
+    assert_eq!(initial.estimated_in_progress_bytes, 0);
+
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    let col0 = writer.apply(|w| w.next_column(generation)).unwrap();
+    let batch1: Vec<i32> = (0..256).collect();
+    writer
+        .apply(|w| w.write_batch(generation, col0, &batch1, &[]))
+        .unwrap();
+
+    let after_batch1 = writer.live_metrics().unwrap();
+    let rg_after_batch1 = writer.row_group_live_metrics(generation).unwrap();
+    assert_eq!(after_batch1.in_progress_rows, 256);
+    assert_eq!(rg_after_batch1.0, 256);
+    assert!(after_batch1.estimated_in_progress_bytes >= 1024);
+    assert_eq!(after_batch1.estimated_in_progress_bytes, rg_after_batch1.1);
+    assert!(after_batch1.estimated_memory_bytes > 0);
+    assert!(after_batch1.peak_estimated_memory_bytes >= after_batch1.estimated_memory_bytes);
+
+    let batch2: Vec<i32> = (256..512).collect();
+    writer
+        .apply(|w| w.write_batch(generation, col0, &batch2, &[]))
+        .unwrap();
+
+    let after_batch2 = writer.live_metrics().unwrap();
+    assert_eq!(after_batch2.in_progress_rows, 512);
+    assert!(after_batch2.estimated_in_progress_bytes > after_batch1.estimated_in_progress_bytes);
+    assert!(after_batch2.peak_estimated_memory_bytes >= after_batch1.peak_estimated_memory_bytes);
+
+    let col1 = writer.apply(|w| w.next_column(generation)).unwrap();
+    let defs = vec![1i16; 512];
+    let values: Vec<i32> = (0..512).collect();
+    writer
+        .apply(|w| w.write_batch(generation, col1, &values, &defs))
+        .unwrap();
+
+    let after_col1 = writer.live_metrics().unwrap();
+    assert_eq!(after_col1.in_progress_rows, 512);
+    assert!(after_col1.estimated_in_progress_bytes > after_batch2.estimated_in_progress_bytes);
+
+    writer.apply(|w| w.close_row_group(generation)).unwrap();
+
+    let after_flush = writer.live_metrics().unwrap();
+    assert_eq!(after_flush.in_progress_rows, 0);
+    assert_eq!(after_flush.estimated_in_progress_bytes, 0);
+    assert!(after_flush.peak_estimated_memory_bytes >= after_col1.estimated_memory_bytes);
+
+    writer.apply(ParquetFileWriter::close).unwrap();
+    let after_close = writer.live_metrics().unwrap();
+    assert_eq!(after_close.in_progress_rows, 0);
+    assert_eq!(after_close.estimated_in_progress_bytes, 0);
+    assert!(after_close.peak_estimated_memory_bytes >= after_flush.peak_estimated_memory_bytes);
+}

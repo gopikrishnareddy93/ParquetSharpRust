@@ -21,16 +21,27 @@ struct TrackingAllocator;
 static CURRENT_BYTES: AtomicI64 = AtomicI64::new(0);
 static MAX_BYTES: AtomicI64 = AtomicI64::new(0);
 
+thread_local! {
+    static THREAD_ALLOCATED_BYTES: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+pub(crate) fn thread_allocated_bytes() -> i64 {
+    THREAD_ALLOCATED_BYTES.try_with(|c| c.get()).unwrap_or(0)
+}
+
 #[inline]
 fn record_alloc(size: usize) {
     let delta = size as i64;
     let current = CURRENT_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
     MAX_BYTES.fetch_max(current, Ordering::Relaxed);
+    let _ = THREAD_ALLOCATED_BYTES.try_with(|c| c.set(c.get().wrapping_add(delta)));
 }
 
 #[inline]
 fn record_dealloc(size: usize) {
     CURRENT_BYTES.fetch_sub(size as i64, Ordering::Relaxed);
+    let _ = THREAD_ALLOCATED_BYTES.try_with(|c| c.set(c.get().wrapping_sub(size as i64)));
 }
 
 unsafe impl GlobalAlloc for TrackingAllocator {

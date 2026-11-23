@@ -302,6 +302,14 @@ namespace ParquetSharpRust.Interop.Generated
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("int32_t")]
+        public static extern int psr_writer_live_metrics(void* handle, [NativeTypeName("uint64_t *")] ulong* in_progress_rows, [NativeTypeName("uint64_t *")] ulong* estimated_in_progress_bytes, [NativeTypeName("uint64_t *")] ulong* estimated_memory_bytes, [NativeTypeName("uint64_t *")] ulong* total_rows_written, [NativeTypeName("uint64_t *")] ulong* row_groups_flushed, [NativeTypeName("uint64_t *")] ulong* total_uncompressed_bytes, [NativeTypeName("uint64_t *")] ulong* total_compressed_bytes, [NativeTypeName("uint64_t *")] ulong* peak_estimated_memory_bytes, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_writer_row_group_live_metrics(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint64_t *")] ulong* in_progress_rows, [NativeTypeName("uint64_t *")] ulong* estimated_in_progress_bytes, [NativeTypeName("uint64_t *")] ulong* estimated_memory_bytes, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
         public static extern int psr_writer_close_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("uint64_t *")] ulong* bytes_written, [NativeTypeName("char **")] sbyte** error);
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

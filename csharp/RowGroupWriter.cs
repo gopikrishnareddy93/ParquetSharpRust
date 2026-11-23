@@ -40,6 +40,33 @@ public sealed class RowGroupWriter : IDisposable
         }
     }
 
+    public long InProgressRows
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+            return ParquetFileWriter.GetRowGroupLiveMetrics(_generation).InProgressRows;
+        }
+    }
+
+    public long EstimatedInProgressBytes
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+            return ParquetFileWriter.GetRowGroupLiveMetrics(_generation).EstimatedInProgressBytes;
+        }
+    }
+
+    public long EstimatedMemoryBytes
+    {
+        get
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+            return ParquetFileWriter.GetRowGroupLiveMetrics(_generation).EstimatedMemoryBytes;
+        }
+    }
+
     public ColumnWriter NextColumn()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));

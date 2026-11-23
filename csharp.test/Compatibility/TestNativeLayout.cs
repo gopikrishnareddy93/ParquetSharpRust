@@ -31,6 +31,10 @@ public sealed class TestNativeLayout
         AssertLayout("PsrColumnKey", 48, "metadata_length", 40);
         AssertLayout("PsrEncryptionOptions", 72, "columns", 56);
         AssertLayout("PsrDecryptionOptions", 72, "check_footer_integrity", 64);
+
+        var methods = Assembly.Load("ParquetSharpRust").GetType("ParquetSharpRust.Interop.Generated.Methods", throwOnError: true)!;
+        Assert.NotNull(methods.GetMethod("psr_writer_live_metrics", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_writer_row_group_live_metrics", BindingFlags.Public | BindingFlags.Static));
     }
 
     private static void AssertLayout(string name, int size, string field, int offset)
