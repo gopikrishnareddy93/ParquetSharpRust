@@ -15,6 +15,7 @@ Framework base: `Enum` (framework-inherited members excluded).
 | `LogicalTypeEnum` | `const ParquetSharp.LogicalTypeEnum Date = 6` | ✓ | ✓ |
 | `LogicalTypeEnum` | `const ParquetSharp.LogicalTypeEnum Decimal = 5` | ✓ | ✓ |
 | `LogicalTypeEnum` | `const ParquetSharp.LogicalTypeEnum Enum = 4` | ✓ | ✓ |
+| `LogicalTypeEnum` | `const ParquetSharp.LogicalTypeEnum File = 20` | ✗ | ✓ |
 | `LogicalTypeEnum` | `const ParquetSharp.LogicalTypeEnum Float16 = 16` | ✓ | ✓ |
 | `LogicalTypeEnum` | `const ParquetSharp.LogicalTypeEnum Geography = 18` | ✓ | ✓ |
 | `LogicalTypeEnum` | `const ParquetSharp.LogicalTypeEnum Geometry = 17` | ✓ | ✓ |

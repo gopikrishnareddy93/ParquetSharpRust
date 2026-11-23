@@ -17,7 +17,10 @@ Framework base: `object` (framework-inherited members excluded).
 | `LogicalType` | `void Dispose()` | ✓ | ✓ |
 | `LogicalType` | `static ParquetSharp.LogicalType Enum()` | ✓ | ✓ |
 | `LogicalType` | `bool Equals(ParquetSharp.LogicalType other)` | ✓ | ✓ |
+| `LogicalType` | `static ParquetSharp.LogicalType File()` | ✗ | ✓ |
 | `LogicalType` | `static ParquetSharp.LogicalType Float16()` | ✓ | ✓ |
+| `LogicalType` | `static ParquetSharp.GeographyLogicalType Geography(string? crs, ParquetSharp.EdgeInterpolationAlgorithm algorithm)` | ✗ | ✓ |
+| `LogicalType` | `static ParquetSharp.GeometryLogicalType Geometry(string? crs)` | ✗ | ✓ |
 | `LogicalType` | `static ParquetSharp.LogicalType Int(int bitWidth, bool isSigned)` | ✓ | ✓ |
 | `LogicalType` | `static ParquetSharp.LogicalType Interval()` | ✓ | ✓ |
 | `LogicalType` | `static ParquetSharp.LogicalType Json()` | ✓ | ✓ |
