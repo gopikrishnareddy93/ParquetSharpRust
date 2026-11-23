@@ -21,6 +21,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowGroupWriter` | `void WriteVariant(ReadOnlySpan<ParquetSharp.VariantValue?> values)` | ✗ | ✓ |
 | `RowGroupWriter` | `property bool Buffered { get; }` | ✓ | ✓ |
 | `RowGroupWriter` | `property int CurrentColumn { get; }` | ✓ | ✓ |
+| `RowGroupWriter` | `property long EstimatedInProgressBytes { get; }` | ✗ | ✓ |
+| `RowGroupWriter` | `property long EstimatedMemoryBytes { get; }` | ✗ | ✓ |
+| `RowGroupWriter` | `property long InProgressRows { get; }` | ✗ | ✓ |
 | `RowGroupWriter` | `property int NumColumns { get; }` | ✓ | ✓ |
 | `RowGroupWriter` | `property long NumRows { get; }` | ✓ | ✓ |
 | `RowGroupWriter` | `property ParquetSharp.ParquetFileWriter ParquetFileWriter { get; }` | ✗ | ✓ |

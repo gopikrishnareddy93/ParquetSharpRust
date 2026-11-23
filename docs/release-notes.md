@@ -1,3 +1,12 @@
+# 0.9.0
+
+## Highlights
+
+- Added `ParquetInspector` (`Inspect` overloads for file paths, `Stream`, `ParquetFileReader`, and `FileMetaData`, plus `FileMetaData.Inspect(ParquetInspectionOptions?)`) and structured report models (`ParquetFileInspectionReport`, `ParquetInspectionOptions`, `RowGroupDistributionSummary`, `RowGroupSummary`, `ColumnInspectionSummary`, `ColumnStatisticsSummary`, and `PageIndexInspectionSummary`) with deterministic JSON serialization (`ToJson(bool indented = true)`) and privacy-safe `IncludeSampleStatisticsValues = false` redaction.
+- Added `ParquetTuningAdvisor` (`Analyze` overloads and `AnalyzeSample(Apache.Arrow.RecordBatch, TuningGoal)`), `ParquetTuningReport` (`ApplyTo(WriterPropertiesBuilder)`, `ApplyTo(ReaderProperties)`, `ToCSharpBuilderCode`, `ToJson`), `TuningRecommendation`, `TuningGoal` (`Balanced`, `MaxWriteThroughput`, `MinFileSize`, `FastSelectiveReads`, `LowMemory`), `TuningSeverity`, and `TuningImpact`, implementing deterministic tuning rules `PSR_TUNE_001` through `PSR_TUNE_007`.
+- Added live active row-group sizing (`InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`) on `ParquetFileWriter`, `RowGroupWriter`, `Arrow.FileWriter`, and `RowOriented.ParquetRowWriter<TTuple>` backed by Rust `SerializedFileWriter` / `SerializedRowGroupWriter` metrics, plus `GetMetricsSnapshot()` (`WriterMetricsSnapshot` and `ReaderMetricsSnapshot`) across writers and readers and `System.Diagnostics.Metrics` instrumentation under `ParquetSharpRustTelemetry.MeterName` (`Meter("ParquetSharpRust")`).
+- Added the [Diagnostics, Automated Tuning & Live Telemetry Guide](diagnostics-and-tuning.md), embedded AI agent skill (`skills/parquetsharprust/SKILL.md`), `llms.txt` documentation index, and repository coding agent instructions (`AGENTS.md`, `.github/copilot-instructions.md`, and `.github/instructions/*.instructions.md`), with `skills/parquetsharprust/SKILL.md` and `llms.txt` bundled directly inside the NuGet package.
+
 # 0.8.0
 
 ## Highlights

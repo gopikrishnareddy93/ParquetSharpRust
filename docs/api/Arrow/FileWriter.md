@@ -18,6 +18,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.FileWriter` | `FileWriter(string path, Apache.Arrow.Schema schema, ParquetSharp.WriterProperties properties, ParquetSharp.Arrow.ArrowWriterProperties arrowProperties)` | ✓ | ✓ |
 | `Arrow.FileWriter` | `void Close()` | ✓ | ✓ |
 | `Arrow.FileWriter` | `void Dispose()` | ✓ | ✓ |
+| `Arrow.FileWriter` | `ParquetSharp.WriterMetricsSnapshot GetMetricsSnapshot()` | ✗ | ✓ |
 | `Arrow.FileWriter` | `void NewBufferedRowGroup()` | ✓ | ✓ |
 | `Arrow.FileWriter` | `void NewRowGroup()` | ✓ | ✓ |
 | `Arrow.FileWriter` | `void NewRowGroup(long chunkSize)` | ✓ | ✓ |
@@ -26,4 +27,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.FileWriter` | `void WriteColumnChunk(Apache.Arrow.IArrowArray array)` | ✓ | ✓ |
 | `Arrow.FileWriter` | `void WriteRecordBatch(Apache.Arrow.RecordBatch recordBatch, long chunkSize)` | ✓ | ✓ |
 | `Arrow.FileWriter` | `void WriteTable(Apache.Arrow.Table table, long chunkSize)` | ✓ | ✓ |
+| `Arrow.FileWriter` | `property long EstimatedInProgressBytes { get; }` | ✗ | ✓ |
+| `Arrow.FileWriter` | `property long EstimatedMemoryBytes { get; }` | ✗ | ✓ |
+| `Arrow.FileWriter` | `property long InProgressRows { get; }` | ✗ | ✓ |
 | `Arrow.FileWriter` | `property Apache.Arrow.Schema Schema { get; }` | ✓ | ✓ |

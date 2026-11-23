@@ -14,10 +14,11 @@ Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy
 | `rust/src/parquet_file_writer.rs`, `column_writer.rs`, `parquet_reader.rs`, `schema.rs`, `writer_properties.rs`, `variant.rs`, `geospatial.rs` | Native Rust Parquet reader/writer engine, schema JSON serialization, column batch encoding, Variant shredding/unshredding, Bloom filters, and WKB geospatial statistics. |
 | `csharp/Interop/Generated/NativeMethods.cs` & `csharp/Interop/Generation/generate.rsp` | Auto-generated P/Invoke bindings produced by `ClangSharpPInvokeGenerator` (`23.1.5` via `.config/dotnet-tools.json`). **Never edit `NativeMethods.cs` by hand.** |
 | `csharp/Interop/NativeAbi.cs`, `WriterHandle.cs`, `NativeException.cs`, `EncryptionInterop.cs` | Managed ABI version handshake (`NativeAbi.Verify()` checking `Methods.psr_abi_version()` / `parquet_sharp_rust_abi_version`), `SafeHandle` lifetime management (`WriterHandle`), and status-code-to-exception translation (`NativeException.Check`). |
-| `csharp/` | Managed ParquetSharp-compatible public facade (`ParquetFileReader`, `ParquetFileWriter`, `RowGroupReader`, `RowGroupWriter`, `ColumnReader`, `ColumnWriter`, `LogicalColumnReader`, `LogicalColumnWriter`, `Arrow/`, `RowOriented/`, `Encryption/`, `IO/`, `Schema/`). |
+| `csharp/` | Managed ParquetSharp-compatible public facade (`ParquetFileReader`, `ParquetFileWriter`, `RowGroupReader`, `RowGroupWriter`, `ColumnReader`, `ColumnWriter`, `LogicalColumnReader`, `LogicalColumnWriter`, `ParquetInspector`, `ParquetTuningAdvisor`, `Telemetry`, `Arrow/`, `RowOriented/`, `Encryption/`, `IO/`, `Schema/`). |
 | `csharp.test/` | xUnit test suite across `net8.0;net10.0;net11.0`, including `Compatibility/TestNativeLayout.cs` (64-bit struct size/offset ABI checks), `Compatibility/AssemblyIdentityTests.cs`, and cross-compatibility tests against `ParquetSharp`. |
 | `csharp.smoketest/` | Multi-framework (`net8.0;net10.0;net11.0`) standalone smoke test executable (`ParquetSharpRust.SmokeTest.csproj`) used in both checkout builds and outside-checkout NuGet package verification. |
 | `csharp.benchmark/` | BenchmarkDotNet suites (`RustWriterTuning.cs`, `WriteBenchmark.cs`, `ArrowRecordBatchWrite.cs`, and workload benchmarks). |
+| `skills/parquetsharprust/SKILL.md` & `llms.txt` | Embedded AI agent skill and root documentation index packed inside the NuGet package. |
 | `docs/` | Public API reference (`docs/api/**/*.md`), `docs/parquet-spec-compatibility.md`, `docs/benchmarks.md`, and `docs/release-notes.md`. |
 
 ---
