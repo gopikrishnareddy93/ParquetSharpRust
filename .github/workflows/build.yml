@@ -179,7 +179,7 @@ jobs:
           if (Test-Path "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb") {
             Copy-Item "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb" $destination
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request'
         with:
           name: native-${{ matrix.rid }}
@@ -260,7 +260,7 @@ jobs:
           $body = $notes.Substring($start, $end - $start).Trim()
           if ([string]::IsNullOrWhiteSpace($body)) { throw "Release notes for $version are empty." }
           $body | Set-Content artifacts/packages/release-notes.md -Encoding utf8
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages
           path: artifacts/packages
