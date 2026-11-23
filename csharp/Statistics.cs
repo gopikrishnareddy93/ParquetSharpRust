@@ -60,6 +60,25 @@ public class Statistics : IDisposable
 
     public void Dispose() { }
 
+    internal int GetEstimatedMetadataBytes()
+    {
+        var total = 0;
+        if (_metadata.TryGetProperty("min", out var min) && min.ValueKind == JsonValueKind.Array)
+            total += min.GetArrayLength();
+        if (_metadata.TryGetProperty("max", out var max) && max.ValueKind == JsonValueKind.Array)
+            total += max.GetArrayLength();
+        if (NullCount >= 0) total += sizeof(long);
+        if (DistinctCount >= 0) total += sizeof(long);
+        if (HasNanCount) total += sizeof(long);
+        if (_metadata.TryGetProperty("isMinValueExact", out var minExact) &&
+            minExact.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            total += sizeof(bool);
+        if (_metadata.TryGetProperty("isMaxValueExact", out var maxExact) &&
+            maxExact.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            total += sizeof(bool);
+        return total;
+    }
+
     internal object Decode(string propertyName)
     {
         var value = _metadata.GetProperty(propertyName);

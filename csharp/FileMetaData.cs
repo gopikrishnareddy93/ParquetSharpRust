@@ -42,6 +42,8 @@ public sealed class FileMetaData : IDisposable, IEquatable<FileMetaData>
 
     public bool Equals(FileMetaData? other) => other != null &&
         string.Equals(_root.GetRawText(), other._root.GetRawText(), StringComparison.Ordinal);
+    public ParquetFileInspectionReport Inspect(ParquetInspectionOptions? options = null) =>
+        ParquetInspector.Inspect(this, options);
     public void Dispose() { }
 
     private JsonElement[] GetColumns()
