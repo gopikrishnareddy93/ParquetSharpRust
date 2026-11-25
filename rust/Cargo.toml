@@ -30,3 +30,6 @@ debug = false
 
 [profile.release]
 debug = "line-tables-only"
+
+[profile.release.package."*"]
+debug = false
