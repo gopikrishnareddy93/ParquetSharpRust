@@ -30,19 +30,18 @@ env:
 
 jobs:
   native:
-    if: github.event_name == 'workflow_dispatch' || matrix.rid == 'linux-x64'
+    name: native (${{ matrix.runner }}, ${{ matrix.rid }}, ${{ matrix.target }}, ${{ matrix.library }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2022
-            rid: win-x64
-            target: x86_64-pc-windows-msvc
-            library: parquet_sharp_rust_ffi.dll
-          - runner: ubuntu-22.04
-            rid: linux-x64
-            target: x86_64-unknown-linux-gnu
-            library: libparquet_sharp_rust_ffi.so
+        include: >-
+          ${{
+            fromJSON(
+              github.event_name == 'workflow_dispatch' &&
+              '[{"runner":"windows-2022","rid":"win-x64","target":"x86_64-pc-windows-msvc","library":"parquet_sharp_rust_ffi.dll"},{"runner":"ubuntu-22.04","rid":"linux-x64","target":"x86_64-unknown-linux-gnu","library":"libparquet_sharp_rust_ffi.so"}]' ||
+              '[{"runner":"ubuntu-22.04","rid":"linux-x64","target":"x86_64-unknown-linux-gnu","library":"libparquet_sharp_rust_ffi.so"}]'
+            )
+          }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -222,6 +221,13 @@ jobs:
         with:
           name: native-${{ matrix.rid }}
           path: artifacts/native
+
+  native-win-x64-skipped:
+    name: ${{ github.event_name != 'workflow_dispatch' && 'native (windows-2022, win-x64, x86_64-pc-windows-msvc, parquet_sharp_rust_ffi.dll)' || 'native-win-x64-skipped' }}
+    if: false
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo "Windows native build runs on workflow_dispatch only."
 
   package:
     needs: native
