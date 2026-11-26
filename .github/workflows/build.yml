@@ -44,7 +44,7 @@ jobs:
           }}
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - name: Check for code changes on pull request
@@ -223,7 +223,7 @@ jobs:
           path: artifacts/native
 
   native-win-x64-skipped:
-    name: ${{ github.event_name != 'workflow_dispatch' && 'native (windows-2022, win-x64, x86_64-pc-windows-msvc, parquet_sharp_rust_ffi.dll)' || 'native-win-x64-skipped' }}
+    name: native (windows-2022, win-x64, x86_64-pc-windows-msvc, parquet_sharp_rust_ffi.dll)
     if: false
     runs-on: ubuntu-22.04
     steps:
@@ -234,7 +234,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
@@ -318,7 +318,7 @@ jobs:
         runner: [windows-2022, ubuntu-22.04]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure Windows Defender exclusions
         if: matrix.runner == 'windows-2022'
         shell: pwsh
@@ -382,7 +382,7 @@ jobs:
       group: release
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@v6

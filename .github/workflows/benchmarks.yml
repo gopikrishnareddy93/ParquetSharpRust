@@ -63,7 +63,7 @@ jobs:
       BENCHMARK_FRAMEWORK: ${{ inputs.framework || 'net11.0' }}
       BENCHMARK_FILTER: ${{ inputs.filter || '*Write.*' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure Windows Defender exclusions
         if: matrix.rid == 'win-x64'
         shell: pwsh
