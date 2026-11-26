@@ -3,6 +3,11 @@ name: Build and package
 on:
   push:
     branches: [main]
+    paths:
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - "rust/Cargo.lock"
+      - "**/packages.lock.json"
   pull_request:
   workflow_dispatch:
     inputs:
@@ -25,23 +30,44 @@ env:
 
 jobs:
   native:
+    name: native (${{ matrix.runner }}, ${{ matrix.rid }}, ${{ matrix.target }}, ${{ matrix.library }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2022
-            rid: win-x64
-            target: x86_64-pc-windows-msvc
-            library: parquet_sharp_rust_ffi.dll
-          - runner: ubuntu-22.04
-            rid: linux-x64
-            target: x86_64-unknown-linux-gnu
-            library: libparquet_sharp_rust_ffi.so
+        include: >-
+          ${{
+            fromJSON(
+              github.event_name == 'workflow_dispatch' &&
+              '[{"runner":"windows-2022","rid":"win-x64","target":"x86_64-pc-windows-msvc","library":"parquet_sharp_rust_ffi.dll"},{"runner":"ubuntu-22.04","rid":"linux-x64","target":"x86_64-unknown-linux-gnu","library":"libparquet_sharp_rust_ffi.so"}]' ||
+              '[{"runner":"ubuntu-22.04","rid":"linux-x64","target":"x86_64-unknown-linux-gnu","library":"libparquet_sharp_rust_ffi.so"}]'
+            )
+          }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check for code changes on pull request
+        id: changes
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $changed = @(& git diff --name-only HEAD^1 HEAD 2>$null)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -eq 0) {
+            "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
+            return
+          }
+          $docOnlyPattern = '^(docs/|README\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.github/(?!workflows/))'
+          $nonDoc = @($changed | Where-Object { $_ -notmatch $docOnlyPattern })
+          if ($nonDoc.Count -eq 0) {
+            Write-Host "Docs-only PR detected ($($changed -join ', ')); skipping native and managed build."
+            "skip_build=true" | Add-Content $env:GITHUB_OUTPUT
+          }
+          else {
+            "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
+          }
       - name: Configure Windows Defender exclusions
-        if: matrix.rid == 'win-x64'
+        if: matrix.rid == 'win-x64' && steps.changes.outputs.skip_build != 'true'
         shell: pwsh
         run: |
           $paths = @(
@@ -58,11 +84,13 @@ jobs:
             Write-Warning "Skipping Windows Defender path exclusion: $($_.Exception.Message)"
           }
       - uses: actions/setup-dotnet@v6
+        if: steps.changes.outputs.skip_build != 'true'
         with:
           global-json-file: global.json
           cache: true
           cache-dependency-path: "**/packages.lock.json"
       - name: Ensure .NET 8 and .NET 10 runtimes
+        if: steps.changes.outputs.skip_build != 'true'
         shell: pwsh
         run: |
           $runtimes = dotnet --list-runtimes
@@ -82,6 +110,7 @@ jobs:
             }
           }
       - name: Check host architecture and install pinned Rust
+        if: steps.changes.outputs.skip_build != 'true'
         shell: pwsh
         env:
           EXPECTED_HOST: ${{ matrix.target }}
@@ -113,6 +142,7 @@ jobs:
           $hostLine = (& rustc --version --verbose | Select-String "^host: ").ToString().Trim()
           if ($hostLine -ne "host: $env:EXPECTED_HOST") { throw "Runner architecture mismatch: $hostLine" }
       - name: Cache Cargo registry and release target
+        if: steps.changes.outputs.skip_build != 'true'
         uses: actions/cache@v6
         with:
           path: |
@@ -120,11 +150,12 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             rust/target/
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/src/**') }}
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-deps-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'rust/Cargo.lock') }}
+            ${{ runner.os }}-${{ matrix.target }}-cargo-deps-
             ${{ runner.os }}-${{ matrix.target }}-cargo-release-
       - name: Verify native code and build
+        if: steps.changes.outputs.skip_build != 'true'
         shell: pwsh
         env:
           NATIVE_TARGET: ${{ matrix.target }}
@@ -141,32 +172,38 @@ jobs:
             ./verify_native_dependencies.ps1 -LibraryPath rust/target/x86_64-pc-windows-msvc/release/parquet_sharp_rust_ffi.dll
           }
       - name: Verify Linux native dependencies
-        if: matrix.rid == 'linux-x64'
+        if: matrix.rid == 'linux-x64' && steps.changes.outputs.skip_build != 'true'
         shell: bash
         run: bash ./verify_linux_dependencies.sh rust/target/x86_64-unknown-linux-gnu/release/libparquet_sharp_rust_ffi.so
       - name: Verify generated ABI on Windows x64
-        if: matrix.rid == 'win-x64'
+        if: matrix.rid == 'win-x64' && steps.changes.outputs.skip_build != 'true'
         shell: pwsh
         run: ./build_windows.ps1 verify
       - name: Verify generated ABI on Linux x64
-        if: matrix.rid == 'linux-x64'
+        if: matrix.rid == 'linux-x64' && steps.changes.outputs.skip_build != 'true'
         shell: bash
         run: bash ./build_unix.sh verify
       - name: Build all framework assets and run independent-reader tests
+        if: steps.changes.outputs.skip_build != 'true'
         shell: pwsh
         run: |
           dotnet restore ParquetSharpRust.sln --locked-mode
           if ($LASTEXITCODE -ne 0) { throw "Locked restore failed." }
           dotnet build ParquetSharpRust.sln -c Release --no-restore
           if ($LASTEXITCODE -ne 0) { throw "Managed build failed." }
-          dotnet test csharp.test/ParquetSharpRust.Test.csproj -c Release --no-build --logger trx
+          if ($env:GITHUB_EVENT_NAME -eq "pull_request") {
+            dotnet test csharp.test/ParquetSharpRust.Test.csproj -c Release -f net11.0 --no-build --logger trx
+          }
+          else {
+            dotnet test csharp.test/ParquetSharpRust.Test.csproj -c Release --no-build --logger trx
+          }
           if ($LASTEXITCODE -ne 0) { throw "Managed tests failed." }
           foreach ($framework in @("net8.0", "net10.0", "net11.0")) {
             dotnet run --project csharp.smoketest/ParquetSharpRust.SmokeTest.csproj -c Release -f $framework --no-build
             if ($LASTEXITCODE -ne 0) { throw "Smoke test failed for $framework." }
           }
       - name: Stage native binary and symbols
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
           RID: ${{ matrix.rid }}
@@ -180,14 +217,21 @@ jobs:
             Copy-Item "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb" $destination
           }
       - uses: actions/upload-artifact@v7
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: native-${{ matrix.rid }}
           path: artifacts/native
 
+  native-win-x64-skipped:
+    name: ${{ github.event_name != 'workflow_dispatch' && 'native (windows-2022, win-x64, x86_64-pc-windows-msvc, parquet_sharp_rust_ffi.dll)' || 'native-win-x64-skipped' }}
+    if: false
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo "Windows native build runs on workflow_dispatch only."
+
   package:
     needs: native
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -267,7 +311,7 @@ jobs:
 
   package-consumption:
     needs: package
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

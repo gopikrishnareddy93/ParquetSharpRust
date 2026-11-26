@@ -162,7 +162,7 @@ In those historical tables, `Rust` / `Rust default` rows reflect the earlier
 global dictionary-enabled baseline, while `Rust no dictionary` rows reflect the
 dictionary-disabled configuration now used by default for numeric and decimal
 columns. To refresh the benchmark numbers on your hardware after building the
-native release library (or via the weekly/on-demand [Benchmarks workflow](../.github/workflows/benchmarks.yml) in GitHub Actions), run:
+native release library (or via the on-demand [Benchmarks workflow](../.github/workflows/benchmarks.yml) in GitHub Actions), run:
 
 ```powershell
 dotnet run -c Release -f net10.0 --project csharp.benchmark -- --filter '*Write.*'
