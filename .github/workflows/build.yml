@@ -223,7 +223,7 @@ jobs:
           path: artifacts/native
 
   native-win-x64-skipped:
-    name: ${{ github.event_name != 'workflow_dispatch' && 'native (windows-2022, win-x64, x86_64-pc-windows-msvc, parquet_sharp_rust_ffi.dll)' || 'native-win-x64-skipped' }}
+    name: native (windows-2022, win-x64, x86_64-pc-windows-msvc, parquet_sharp_rust_ffi.dll)
     if: false
     runs-on: ubuntu-22.04
     steps:
