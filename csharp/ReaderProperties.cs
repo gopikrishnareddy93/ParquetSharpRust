@@ -74,10 +74,6 @@ public sealed class ReaderProperties : IDisposable
     internal void ValidateForMetadataRead()
     {
         ThrowIfDisposed();
-        if (_footerReadSize != 64 * 1024 ||
-            _thriftContainerSizeLimit != 1_000_000 ||
-            _thriftStringSizeLimit != 100_000_000)
-            throw new NotSupportedException("Custom footer and Thrift limits are not supported by the metadata reader.");
     }
 
     private void ThrowIfDisposed()

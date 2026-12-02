@@ -100,6 +100,17 @@ pub type KeyRetrievalCallback = Option<
     ) -> i32,
 >;
 
+/// Invoked by native reader handle when backed by a managed seekable stream or RandomAccessFile.
+pub type ReadAtCallback = Option<
+    unsafe extern "C" fn(
+        context: *mut c_void,
+        position: u64,
+        buffer: *mut u8,
+        length: usize,
+        bytes_read: *mut usize,
+    ) -> i32,
+>;
+
 #[repr(C)]
 pub struct PsrDecryptionOptions {
     pub footer_key: *const u8,
@@ -891,6 +902,258 @@ pub unsafe extern "C" fn psr_writer_free(handle: *mut c_void) {
 pub unsafe extern "C" fn psr_error_free(error: *mut c_char) {
     if !error.is_null() {
         drop(unsafe { CString::from_raw(error) });
+    }
+}
+
+unsafe fn inspect_reader<T>(
+    handle: *mut c_void,
+    action: impl FnOnce(&parquet_reader::ParquetFileReaderState) -> Result<T>,
+) -> Result<T> {
+    if handle.is_null() {
+        return Err(Error::Argument("reader handle is null".into()));
+    }
+    let state = unsafe { &*handle.cast::<parquet_reader::ParquetFileReaderState>() };
+    action(state)
+}
+
+unsafe fn create_reader_handle(
+    source: parquet_reader::ReaderSource,
+    decryption: *const PsrDecryptionOptions,
+    out_reader: *mut *mut c_void,
+    out_metadata_ptr: *mut *mut u8,
+    out_metadata_len: *mut usize,
+) -> Result<()> {
+    if out_reader.is_null() {
+        return Err(Error::Argument(
+            "reader handle output pointer is null".into(),
+        ));
+    }
+    unsafe {
+        *out_reader = std::ptr::null_mut();
+    }
+    let decryption_props = unsafe { decryption_properties(decryption)? };
+    unsafe {
+        write_output_buffer(out_metadata_ptr, out_metadata_len, || {
+            let (state, metadata_bytes) =
+                parquet_reader::ParquetFileReaderState::from_source(source, decryption_props)?;
+            *out_reader = Box::into_raw(Box::new(state)).cast::<c_void>();
+            Ok(metadata_bytes)
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_create_from_path(
+    path: *const u8,
+    path_length: usize,
+    decryption: *const PsrDecryptionOptions,
+    out_reader: *mut *mut c_void,
+    out_metadata_ptr: *mut *mut u8,
+    out_metadata_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if !out_reader.is_null() {
+                *out_reader = std::ptr::null_mut();
+            }
+            if !out_metadata_ptr.is_null() {
+                *out_metadata_ptr = std::ptr::null_mut();
+            }
+            if !out_metadata_len.is_null() {
+                *out_metadata_len = 0;
+            }
+            let path_str = text(path, path_length)?;
+            let source =
+                parquet_reader::ReaderSource::File(parquet_reader::FileSource::open(&path_str)?);
+            create_reader_handle(
+                source,
+                decryption,
+                out_reader,
+                out_metadata_ptr,
+                out_metadata_len,
+            )
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_create_from_bytes(
+    data: *const u8,
+    data_length: usize,
+    decryption: *const PsrDecryptionOptions,
+    out_reader: *mut *mut c_void,
+    out_metadata_ptr: *mut *mut u8,
+    out_metadata_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if !out_reader.is_null() {
+                *out_reader = std::ptr::null_mut();
+            }
+            if !out_metadata_ptr.is_null() {
+                *out_metadata_ptr = std::ptr::null_mut();
+            }
+            if !out_metadata_len.is_null() {
+                *out_metadata_len = 0;
+            }
+            let data = slice(data, data_length)?;
+            parquet_reader::validate_input(data)?;
+            let source = parquet_reader::ReaderSource::Bytes(parquet_reader::BytesSource(
+                bytes::Bytes::copy_from_slice(data),
+            ));
+            create_reader_handle(
+                source,
+                decryption,
+                out_reader,
+                out_metadata_ptr,
+                out_metadata_len,
+            )
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_create_from_callbacks(
+    context: *mut c_void,
+    read_at: ReadAtCallback,
+    file_length: u64,
+    decryption: *const PsrDecryptionOptions,
+    out_reader: *mut *mut c_void,
+    out_metadata_ptr: *mut *mut u8,
+    out_metadata_len: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if !out_reader.is_null() {
+                *out_reader = std::ptr::null_mut();
+            }
+            if !out_metadata_ptr.is_null() {
+                *out_metadata_ptr = std::ptr::null_mut();
+            }
+            if !out_metadata_len.is_null() {
+                *out_metadata_len = 0;
+            }
+            let Some(callback) = read_at else {
+                return Err(Error::Argument("read_at callback is null".into()));
+            };
+            let source = parquet_reader::ReaderSource::Callback(
+                parquet_reader::CallbackSource::new(context, callback, file_length),
+            );
+            create_reader_handle(
+                source,
+                decryption,
+                out_reader,
+                out_metadata_ptr,
+                out_metadata_len,
+            )
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_free(reader: *mut c_void) {
+    if !reader.is_null() {
+        drop(unsafe { Box::from_raw(reader.cast::<parquet_reader::ParquetFileReaderState>()) });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_set_verify_checksums(
+    reader: *mut c_void,
+    verify_checksums: u8,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            if verify_checksums > 1 {
+                return Err(Error::Argument(
+                    "verify_checksums flag must be 0 or 1".into(),
+                ));
+            }
+            inspect_reader(reader, |state| {
+                state.set_verify_checksums(verify_checksums != 0);
+                Ok(())
+            })
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_footer_size(reader: *const c_void) -> u32 {
+    if reader.is_null() {
+        return 0;
+    }
+    let state = unsafe { &*reader.cast::<parquet_reader::ParquetFileReaderState>() };
+    state.footer_size
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_handle_column_json(
+    reader: *mut c_void,
+    row_group_index: usize,
+    column_index: usize,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            write_output_buffer(result, result_length, || {
+                inspect_reader(reader, |state| {
+                    state.column_json(row_group_index, column_index)
+                })
+            })
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_handle_variant(
+    reader: *mut c_void,
+    row_group_index: usize,
+    column_path: *const u8,
+    column_path_length: usize,
+    mode: i32,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            write_output_buffer(result, result_length, || {
+                let path_slice = if column_path_length == 0 {
+                    &[][..]
+                } else {
+                    slice(column_path, column_path_length)?
+                };
+                inspect_reader(reader, |state| {
+                    state.read_variant(row_group_index, path_slice, mode)
+                })
+            })
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_handle_bloom_filter(
+    reader: *mut c_void,
+    row_group_index: usize,
+    column_index: usize,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    unsafe {
+        boundary(error, || {
+            write_output_buffer(result, result_length, || {
+                inspect_reader(reader, |state| {
+                    state.bloom_filter_bytes(row_group_index, column_index)
+                })
+            })
+        })
     }
 }
 

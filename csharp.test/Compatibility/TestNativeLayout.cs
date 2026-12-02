@@ -35,6 +35,13 @@ public sealed class TestNativeLayout
         var methods = Assembly.Load("ParquetSharpRust").GetType("ParquetSharpRust.Interop.Generated.Methods", throwOnError: true)!;
         Assert.NotNull(methods.GetMethod("psr_writer_live_metrics", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_writer_row_group_live_metrics", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_create_from_path", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_create_from_bytes", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_create_from_callbacks", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_free", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_handle_column_json", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_handle_variant", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_handle_bloom_filter", BindingFlags.Public | BindingFlags.Static));
     }
 
     private static void AssertLayout(string name, int size, string field, int offset)

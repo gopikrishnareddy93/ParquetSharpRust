@@ -648,9 +648,11 @@ public sealed class TestParquetFileReader
         Assert.Equal(0, properties.MemoryPool.BytesAllocated);
         Assert.True(properties.MemoryPool.MaxMemory >= properties.MemoryPool.BytesAllocated);
 
+        properties.SetFooterReadSize(128 * 1024);
+        properties.SetThriftContainerSizeLimit(2_000_000);
         properties.SetThriftStringSizeLimit(1024);
-        Assert.Throws<NotSupportedException>(() =>
-            new ParquetFileReader(new MemoryStream(output.ToArray()), properties, leaveOpen: true));
+        using var customLimitsReader = new ParquetFileReader(new MemoryStream(output.ToArray()), properties, leaveOpen: true);
+        Assert.Equal(0, customLimitsReader.FileMetaData.NumRows);
     }
 
     [Theory]
@@ -868,6 +870,101 @@ public sealed class TestParquetFileReader
         Assert.Throws<ArgumentOutOfRangeException>(() => rowGroup.GetColumnIndex(2));
         Assert.Throws<ArgumentOutOfRangeException>(() => rowGroup.GetOffsetIndex(-1));
         Assert.Throws<ArgumentOutOfRangeException>(() => rowGroup.GetOffsetIndex(2));
+    }
+
+    [Fact]
+    public void PathAndNonSeekableStreamReadersSupportConcurrentPositionalReads()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), $"psr-reader-test-{Guid.NewGuid():N}.parquet");
+        try
+        {
+            var col0 = Enumerable.Range(0, 500).ToArray();
+            var col1 = Enumerable.Range(0, 500).Select(i => (long)i * 100L).ToArray();
+            var col2 = Enumerable.Range(0, 500).Select(i => $"row-{i:D4}").ToArray();
+            var col3 = Enumerable.Range(0, 500).Select(i => i * 0.25).ToArray();
+
+            using (var writer = new ParquetFileWriter(
+                       tempPath,
+                       new Column[]
+                       {
+                           new Column<int>("c0"),
+                           new Column<long>("c1"),
+                           new Column<string>("c2"),
+                           new Column<double>("c3")
+                       }))
+            {
+                using var rg = writer.AppendRowGroup();
+                rg.NextColumn().LogicalWriter<int>().WriteBatch(col0);
+                rg.NextColumn().LogicalWriter<long>().WriteBatch(col1);
+                rg.NextColumn().LogicalWriter<string>().WriteBatch(col2);
+                rg.NextColumn().LogicalWriter<double>().WriteBatch(col3);
+                writer.Close();
+            }
+
+            using (var pathReader = new ParquetFileReader(tempPath))
+            {
+                Assert.Equal(0L, pathReader.GetMetricsSnapshot().ManagedStreamBytesRead);
+                System.Threading.Tasks.Parallel.For(0, 16, iteration =>
+                {
+                    using var rg = pathReader.RowGroup(0);
+                    var cIdx = iteration % 4;
+                    switch (cIdx)
+                    {
+                        case 0:
+                            Assert.Equal(col0, rg.Column(0).LogicalReader<int>().ReadAll(500));
+                            break;
+                        case 1:
+                            Assert.Equal(col1, rg.Column(1).LogicalReader<long>().ReadAll(500));
+                            break;
+                        case 2:
+                            Assert.Equal(col2, rg.Column(2).LogicalReader<string>().ReadAll(500));
+                            break;
+                        case 3:
+                            Assert.Equal(col3, rg.Column(3).LogicalReader<double>().ReadAll(500));
+                            break;
+                    }
+                });
+                Assert.Equal(0L, pathReader.GetMetricsSnapshot().ManagedStreamBytesRead);
+            }
+
+            var rawBytes = File.ReadAllBytes(tempPath);
+            using var nonSeekable = new NonSeekableReadStream(rawBytes);
+            using var streamReader = new ParquetFileReader(nonSeekable);
+            Assert.Equal(rawBytes.LongLength, streamReader.GetMetricsSnapshot().ManagedStreamBytesRead);
+            using var streamRg = streamReader.RowGroup(0);
+            Assert.Equal(col0, streamRg.Column(0).LogicalReader<int>().ReadAll(500));
+            Assert.Equal(col2, streamRg.Column(2).LogicalReader<string>().ReadAll(500));
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+                File.Delete(tempPath);
+        }
+    }
+
+    private sealed class NonSeekableReadStream : Stream
+    {
+        private readonly MemoryStream _inner;
+        public NonSeekableReadStream(byte[] bytes) => _inner = new MemoryStream(bytes, writable: false);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class DisposedStream : MemoryStream
