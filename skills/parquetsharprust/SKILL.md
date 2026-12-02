@@ -6,7 +6,7 @@ version: 0.9.0
 
 # ParquetSharpRust Agent Skill
 
-`ParquetSharpRust` brings the official Apache Parquet Rust engine (`parquet` crate `60.1.0`) to .NET behind a `ParquetSharp`-compatible C# API over a memory-safe C ABI.
+`ParquetSharpRust` brings the official Apache Parquet Rust engine (`parquet` crate `60.2.0`) to .NET behind a `ParquetSharp`-compatible C# API over a memory-safe C ABI.
 
 - **Assembly & Root Namespace:** `ParquetSharpRust`
 - **Sub-namespaces:** `ParquetSharpRust.Arrow`, `ParquetSharpRust.RowOriented`, `ParquetSharpRust.Schema`, `ParquetSharpRust.Encryption`, `ParquetSharpRust.IO`

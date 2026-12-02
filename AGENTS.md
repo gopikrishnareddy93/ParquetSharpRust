@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy93/ParquetSharpRust`), a Rust-backed Apache Parquet library for .NET that pairs the official Rust `parquet` crate (`60.1.0`) with a ParquetSharp-compatible C# API over a C ABI / P/Invoke boundary.
+Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy93/ParquetSharpRust`), a Rust-backed Apache Parquet library for .NET that pairs the official Rust `parquet` crate (`60.2.0`) with a ParquetSharp-compatible C# API over a C ABI / P/Invoke boundary.
 
 ---
 

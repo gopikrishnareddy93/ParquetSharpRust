@@ -1,6 +1,6 @@
 # Apache Parquet Specification Compatibility Matrix
 
-This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crate `60.1.0` and `parquet-variant` `60.1.0`) against the latest official [Apache Parquet format specification](https://github.com/apache/parquet-format) (`apache/parquet-format` master / v2.14.0+).
+This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crate `60.2.0` and `parquet-variant` `60.2.0`) against the latest official [Apache Parquet format specification](https://github.com/apache/parquet-format) (`apache/parquet-format` master / v2.14.0+).
 
 **Legend:**
 - **✅ Supported** — Implemented end-to-end across C# API and Rust FFI
@@ -26,7 +26,7 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 
 ## 2. Logical Types (`LogicalType` in `parquet.thrift`)
 
-| Logical Type | Spec Version | Read | Write | Underlying `parquet 60.1` | Tracking Issue & Notes |
+| Logical Type | Spec Version | Read | Write | Underlying `parquet 60.2` | Tracking Issue & Notes |
 |---|---|:---:|:---:|:---:|---|
 | `STRING` (`UTF8`) | 2.4.0 | ✅ | ✅ | ✅ | `LogicalType.String()` (`string`, `byte[]`) |
 | `MAP` | 2.4.0 | ✅ | ✅ | ✅ | `LogicalType.Map()` (`IReadOnlyDictionary<K,V>`, `KeyValuePair<K,V>[]`, Arrow `MapArray`) |
@@ -47,7 +47,7 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | `GEOMETRY` (WKB, `crs`) | 2.11.0 | ✅ | ✅ | ✅ | `LogicalType.Geometry(string? crs = null)` (`GeometryLogicalType` on `BYTE_ARRAY`, physical `ByteArray` / logical `byte[]` / Arrow `BinaryArray`, and automatic `GeospatialStatistics` computation) |
 | `GEOGRAPHY` (WKB, `crs`, `algorithm`) | 2.11.0 | ✅ | ✅ | ✅ | `LogicalType.Geography(string? crs = null, EdgeInterpolationAlgorithm algorithm = EdgeInterpolationAlgorithm.Spherical)` (`GeographyLogicalType` on `BYTE_ARRAY`, `EdgeInterpolationAlgorithm`: `Spherical`, `Vincenty`, `Thomas`, `Andoyer`, `Karney`) |
 | `FILE` (`FileType` group annotation) | 2.14.0 | ✅ | ✅ | ✅ | `LogicalType.File()` (`FileLogicalType` on `Schema.GroupNode` with required `uri` `STRING` leaf and optional `offset` `INT64 >= 0`, `size` `INT64 >= 0`, and `data` `BYTE_ARRAY` leaves) |
-| `FINITE_VECTOR` (`FiniteVectorType` on 3-level list) | Post-2.14 | ❌ | ❌ | ❌ | Not yet in `parquet 60.1.0` or C# `LogicalType` (Arrow `FixedSizeListArray` uses a standard `LIST` group with Arrow schema metadata). |
+| `FINITE_VECTOR` (`FiniteVectorType` on 3-level list) | Post-2.14 | ❌ | ❌ | ❌ | Not yet in `parquet 60.2.0` or C# `LogicalType` (Arrow `FixedSizeListArray` uses a standard `LIST` group with Arrow schema metadata). |
 
 ---
 
@@ -70,7 +70,7 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 
 ## 4. Compression Codecs (`CompressionCodec` in `parquet.thrift`)
 
-| Codec | Spec ID | Spec Version | Read | Write | Underlying `parquet 60.1` | Tracking Issue & Notes |
+| Codec | Spec ID | Spec Version | Read | Write | Underlying `parquet 60.2` | Tracking Issue & Notes |
 |---|---:|---|:---:|:---:|:---:|---|
 | `UNCOMPRESSED` | 0 | 2.0.0 | ✅ | ✅ | ✅ | `Compression.Uncompressed` |
 | `SNAPPY` | 1 | 2.0.0 | ✅ | ✅ | ✅ | `Compression.Snappy` |
@@ -85,7 +85,7 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 
 ## 5. Pages, Checksums, Page Index, & Bloom Filters
 
-| Feature | Spec Version | Read | Write | Underlying `parquet 60.1` | Tracking Issue & Notes |
+| Feature | Spec Version | Read | Write | Underlying `parquet 60.2` | Tracking Issue & Notes |
 |---|---|:---:|:---:|:---:|---|
 | Data Page V1 (`DataPageHeader`) | 2.0.0 | ✅ | ❌ | ✅ | Decoded on read; writing legacy V1 pages (`ParquetDataPageVersion.V1`) is intentionally not planned (`V2` is the sole writer format). |
 | Data Page V2 (`DataPageHeaderV2`) | 2.0.0 | ✅ | ✅ | ✅ | Default and supported write mode (`ParquetDataPageVersion.V2`). |
@@ -93,13 +93,13 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | Page CRC32 Checksums (`PageHeader.crc`) | 2.0.0 / 2.6.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.EnablePageChecksum()` / `DisablePageChecksum()`, `DefaultWriterProperties.PageChecksumEnabled`, `WriterProperties.PageChecksumEnabled`, and `ReaderProperties.EnablePageChecksumVerification()` / `DisablePageChecksumVerification()` (`PageChecksumVerification`). |
 | Page Index Writing (`ColumnIndex` & `OffsetIndex`) | 2.4.0 | — | ✅ | ✅ | `WriterPropertiesBuilder.EnableWritePageIndex()` / `DisableWritePageIndex()` (globally and per column). |
 | Page Index Reading / Inspection (`ColumnIndex` & `OffsetIndex`) | 2.4.0 | ✅ | — | ✅ | `ColumnIndex`, `ColumnIndex<TValue>`, `OffsetIndex`, `PageLocation`, `BoundaryOrder`, `ColumnChunkMetaData.ColumnIndex` / `OffsetIndex` (plus `ColumnIndexOffset`/`Length` and `OffsetIndexOffset`/`Length`), `RowGroupMetaData.GetColumnIndex` / `GetOffsetIndex`, `RowGroupReader.GetColumnIndex` / `GetOffsetIndex`, and `ParquetFileReader.GetColumnIndex` / `GetOffsetIndex`. |
-| Split-Block Bloom Filters (`BloomFilterHeader`, `XXHASH`) | 2.7.0 / 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.EnableBloomFilter` / `DisableBloomFilter` / `BloomFilterFpp` / `BloomFilterNdv` (globally and per column), `ColumnChunkMetaData.BloomFilterOffset` / `BloomFilterLength`, and `RowGroupReader.GetBloomFilter(int columnIndex)` returning `BloomFilter?` (`Contains`, `FindHash`, `ComputeHash`, `HashBytes`, `ByteSize`, `BlockCount`, `GetBitsetBytes`). |
+| Split-Block Bloom Filters (`BloomFilterHeader`, `XXHASH`) | 2.7.0 / 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.EnableBloomFilter` / `DisableBloomFilter` / `BloomFilterFpp` / `BloomFilterNdv` (globally and per column), `ColumnChunkMetaData.BloomFilterOffset` / `BloomFilterLength`, and `RowGroupReader.GetBloomFilter(int columnIndex)` returning `BloomFilter?` (`Contains`, `FindHash`, `ComputeHash`, `HashBytes`, `ByteSize`, `BlockCount`, `GetBitsetBytes`). Supported on unencrypted columns (including inside encrypted files); enabling a Bloom filter on an encrypted column throws `ParquetException` (`parquet 60.2.0`). |
 
 ---
 
 ## 6. Statistics, Sorting, & Column Orders
 
-| Feature | Spec Version | Read | Write | Underlying `parquet 60.1` | Tracking Issue & Notes |
+| Feature | Spec Version | Read | Write | Underlying `parquet 60.2` | Tracking Issue & Notes |
 |---|---|:---:|:---:|:---:|---|
 | `Statistics` (`min_value`, `max_value`, `null_count`, `distinct_count`) | 2.4.0 | ✅ | ✅ | ✅ | `ColumnChunkMetaData.Statistics` (`Statistics<TValue>`), `EnableStatistics` / `DisableStatistics`. |
 | `Statistics` exactness flags (`is_min_value_exact`, `is_max_value_exact`) | 2.10.0 | ✅ | ✅ | ✅ | `WriterPropertiesBuilder.SetMaxStatisticsSize(ulong)`, `WriterProperties.MaxStatisticsSize(ColumnPath)`, and `Statistics.IsMinValueExact` / `Statistics.IsMaxValueExact`. |
@@ -128,7 +128,7 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 
 ## 8. Modular Encryption (`Encryption.md` / Parquet 2.7.0)
 
-| Feature | Spec Version | Read | Write | Underlying `parquet 60.1` | Tracking Issue & Notes |
+| Feature | Spec Version | Read | Write | Underlying `parquet 60.2` | Tracking Issue & Notes |
 |---|---|:---:|:---:|:---:|---|
 | `AES_GCM_V1` (128-bit & 256-bit keys) | 2.7.0 | ✅ | ✅ | ✅ | `ParquetCipher.AesGcmV1` |
 | `AES_GCM_CTR_V1` | 2.7.0 | ❌ | ❌ | ❌ | [#24](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/24) — `ParquetCipher.AesGcmCtrV1` is not yet implemented upstream in `arrow-rs` (`parquet` crate). |
@@ -137,4 +137,4 @@ This document compares **`ParquetSharpRust`** (backed by the Rust `parquet` crat
 | Uniform & per-column keys (`ColumnEncryptionProperties`) | 2.7.0 | ✅ | ✅ | ✅ | `ColumnEncryptionPropertiesBuilder`, `ColumnDecryptionPropertiesBuilder`, `DecryptionKeyRetriever` |
 | KMS Client (`IKmsClient`, `CryptoFactory`, internal key material `PKMT1`) | 2.7.0 | ✅ | ✅ | ✅ | `ParquetSharpRust.Encryption.CryptoFactory`, `KeyMaterial` |
 | Encrypted repeated columns on low-level `ColumnReader` | 2.7.0 | ✅ | ✅ | ✅ | Canonical 3-level `LIST` and `MAP` columns (including nested lists, lists of structs, and single-column `MAP` key/value projection) are supported across `ParquetFileWriter`, `ColumnReader`, and `Arrow.FileReader`. |
-| File AAD prefix, `AadPrefixVerifier`, `PlaintextFilesAllowed`, & `RotateMasterKeys` | 2.7.0 | ❌ | ❌ | 🟡 | [#24](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/24) — `FileAad`, `AadPrefixVerifier`, `PlaintextFilesAllowed` (supported in `parquet 60.1.0`), and `CryptoFactory.RotateMasterKeys` currently throw `NotImplementedException`. |
+| File AAD prefix, `AadPrefixVerifier`, `PlaintextFilesAllowed`, & `RotateMasterKeys` | 2.7.0 | ❌ | ❌ | 🟡 | [#24](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/24) — `FileAad`, `AadPrefixVerifier`, `PlaintextFilesAllowed` (supported in `parquet 60.2.0`), and `CryptoFactory.RotateMasterKeys` currently throw `NotImplementedException`. |

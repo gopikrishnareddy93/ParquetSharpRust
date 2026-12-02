@@ -1,6 +1,6 @@
 # GitHub Copilot Instructions for ParquetSharpRust
 
-`ParquetSharpRust` brings the official Apache Parquet Rust engine (`parquet` crate `60.1.0`) to .NET behind a `ParquetSharp`-compatible C# API over a versioned C ABI (`cbindgen` + `ClangSharpPInvokeGenerator`).
+`ParquetSharpRust` brings the official Apache Parquet Rust engine (`parquet` crate `60.2.0`) to .NET behind a `ParquetSharp`-compatible C# API over a versioned C ABI (`cbindgen` + `ClangSharpPInvokeGenerator`).
 
 ## Repository Architecture
 

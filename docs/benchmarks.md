@@ -1,6 +1,6 @@
 # Writer benchmarks
 
-## Latest 6-workload benchmark suite and hot-path optimizations (`parquet` 60.1.0 / `ParquetSharp` 25.0.1.2 / `Parquet.Net` 6.1.0 / `Apache.Arrow` 23.0.0)
+## Latest 6-workload benchmark suite and hot-path optimizations (`parquet` 60.2.0 / `ParquetSharp` 25.0.1.2 / `Parquet.Net` 6.1.0 / `Apache.Arrow` 23.0.0)
 
 The writer benchmark suite covers six column-oriented and Arrow write workloads:
 
