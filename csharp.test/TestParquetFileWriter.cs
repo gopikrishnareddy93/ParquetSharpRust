@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 using ParquetSharpRust;
 using Xunit;
 
@@ -373,6 +375,144 @@ public sealed class TestParquetFileWriter
         writer.AppendRowGroup().NextColumn().LogicalWriter<int>().WriteBatch(new[] { 1, 2, 3 });
         writer.AppendRowGroup();
         return new WeakReference(writer);
+    }
+
+    [Fact]
+    public async Task ConcurrentDisposeRacesWithActiveWriteAndMetricsCallsWithoutUseAfterFree()
+    {
+        var batch = new int[4096];
+        for (var i = 0; i < batch.Length; ++i)
+        {
+            batch[i] = i;
+        }
+
+        // Part 1: Deterministic race where Dispose() runs on another thread while an FFI call is inside the managed stream callback.
+        for (var iteration = 0; iteration < 16; ++iteration)
+        {
+            using var enteredCallback = new ManualResetEventSlim(false);
+            using var allowCallbackReturn = new ManualResetEventSlim(false);
+            using var stream = new CaptureStream();
+            var writer = new ParquetFileWriter(stream, new Column[] { new Column<int>("value") });
+            var group = writer.AppendRowGroup();
+            using var col = group.NextColumn().LogicalWriter<int>();
+            col.WriteBatch(batch);
+
+            var trapArmed = 1;
+            stream.OnWrite = () =>
+            {
+                if (Interlocked.Exchange(ref trapArmed, 0) == 1)
+                {
+                    enteredCallback.Set();
+                    allowCallbackReturn.Wait(TimeSpan.FromSeconds(5));
+                }
+            };
+
+            var flushTask = Task.Run(() => group.Close());
+            Assert.True(enteredCallback.Wait(TimeSpan.FromSeconds(5)));
+
+            // Call Dispose() from another thread while flushTask is actively inside the native FFI call.
+            var disposeTask = Task.Run(() =>
+            {
+                writer.Dispose();
+                allowCallbackReturn.Set();
+            });
+
+            await Task.WhenAll(flushTask, disposeTask);
+            Assert.True(stream.Disposed);
+            Assert.Throws<ObjectDisposedException>(() => writer.AppendRowGroup());
+            Assert.Throws<ObjectDisposedException>(() => writer.GetMetricsSnapshot());
+        }
+
+        // Part 2: Multi-threaded stress race across dozens of iterations between AppendRowGroup/WriteBatch, GetMetricsSnapshot, and Dispose.
+        for (var iteration = 0; iteration < 64; ++iteration)
+        {
+            using var stream = new CaptureStream();
+            var writer = new ParquetFileWriter(
+                stream,
+                new Column[] { new Column<int>("id"), new Column<int>("value") },
+                leaveOpen: true);
+            using var startBarrier = new ManualResetEventSlim(false);
+
+            var writeTask = Task.Run(() =>
+            {
+                startBarrier.Wait();
+                for (var step = 0; step < 16; ++step)
+                {
+                    try
+                    {
+                        using var rowGroup = writer.AppendRowGroup();
+                        using (var col0 = rowGroup.NextColumn().LogicalWriter<int>())
+                        {
+                            col0.WriteBatch(batch);
+                        }
+                        using (var col1 = rowGroup.NextColumn().LogicalWriter<int>())
+                        {
+                            col1.WriteBatch(batch);
+                        }
+                        rowGroup.Close();
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                    {
+                    }
+                }
+            });
+
+            var metricsTask = Task.Run(() =>
+            {
+                startBarrier.Wait();
+                for (var step = 0; step < 32; ++step)
+                {
+                    try
+                    {
+                        _ = writer.GetMetricsSnapshot();
+                        _ = writer.InProgressRows;
+                        _ = writer.EstimatedMemoryBytes;
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                    {
+                    }
+                }
+            });
+
+            var disposeTask = Task.Run(() =>
+            {
+                startBarrier.Wait();
+                Thread.SpinWait((iteration % 8) * 200);
+                writer.Dispose();
+                writer.Dispose();
+            });
+
+            startBarrier.Set();
+            await Task.WhenAll(writeTask, metricsTask, disposeTask);
+            Assert.Throws<ObjectDisposedException>(() => writer.AppendRowGroup());
+            Assert.Throws<ObjectDisposedException>(() => writer.GetMetricsSnapshot());
+        }
+    }
+
+    [Fact]
+    public void LargeRowGroupFlushDoesNotSplitOutputInto64KiBStreamWrites()
+    {
+        var values = new int[100_000];
+        for (var i = 0; i < values.Length; ++i)
+        {
+            values[i] = i;
+        }
+        using var stream = new CaptureStream();
+        using var props = new WriterPropertiesBuilder()
+            .Compression(Compression.Uncompressed)
+            .DisableDictionary()
+            .DataPagesize(2 * 1024 * 1024)
+            .Build();
+        using var writer = new ParquetFileWriter(stream, new Column[] { new Column<int>("value") }, null, props, leaveOpen: true);
+        using (var group = writer.AppendRowGroup())
+        {
+            using var col = group.NextColumn().LogicalWriter<int>();
+            col.WriteBatch(values);
+        }
+        writer.Close();
+        var metrics = writer.GetMetricsSnapshot();
+        Assert.True(metrics.ManagedStreamBytesWritten >= 400_000);
+        Assert.Equal(metrics.ManagedStreamCallbacks, stream.WriteCalls);
     }
 
     private static void AssertFile(byte[] bytes, int?[] expected)

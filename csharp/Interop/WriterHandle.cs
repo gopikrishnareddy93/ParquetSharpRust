@@ -165,6 +165,7 @@ internal sealed unsafe class WriterHandle : SafeHandle
                     pin.Free();
                 }
             }
+            GC.KeepAlive(output.Callback);
             GC.KeepAlive(output);
         }
     }
@@ -172,6 +173,7 @@ internal sealed unsafe class WriterHandle : SafeHandle
     protected override bool ReleaseHandle()
     {
         Methods.psr_writer_free((void*)handle);
+        GC.KeepAlive(_output.Callback);
         GC.KeepAlive(_output);
         return true;
     }
