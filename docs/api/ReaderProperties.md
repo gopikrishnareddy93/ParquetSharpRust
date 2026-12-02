@@ -18,9 +18,9 @@ Framework base: `object` (framework-inherited members excluded).
 | `ReaderProperties` | `void EnableBufferedStream()` | ✓ | ✗ |
 | `ReaderProperties` | `void EnablePageChecksumVerification()` | ✓ | ✓ |
 | `ReaderProperties` | `static ParquetSharp.ReaderProperties GetDefaultReaderProperties()` | ✓ | ✓ |
-| `ReaderProperties` | `void SetFooterReadSize(long size)` | ✓ | ✗ |
-| `ReaderProperties` | `void SetThriftContainerSizeLimit(int size)` | ✓ | ✗ |
-| `ReaderProperties` | `void SetThriftStringSizeLimit(int size)` | ✓ | ✗ |
+| `ReaderProperties` | `void SetFooterReadSize(long size)` | ✓ | ✓ |
+| `ReaderProperties` | `void SetThriftContainerSizeLimit(int size)` | ✓ | ✓ |
+| `ReaderProperties` | `void SetThriftStringSizeLimit(int size)` | ✓ | ✓ |
 | `ReaderProperties` | `static ParquetSharp.ReaderProperties WithMemoryPool(ParquetSharp.MemoryPool memoryPool)` | ✓ | ✓ |
 | `ReaderProperties` | `property long BufferSize { get; set; }` | ✓ | ✓ |
 | `ReaderProperties` | `property ParquetSharp.FileDecryptionProperties FileDecryptionProperties { get; set; }` | ✓ | ✓ |

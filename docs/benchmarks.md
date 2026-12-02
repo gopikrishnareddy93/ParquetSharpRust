@@ -13,7 +13,9 @@ The writer benchmark suite covers six column-oriented and Arrow write workloads:
 
 ### Key write-path optimizations
 
-- **In-memory column page staging (`StagingStorage::Memory`) with 64 MiB disk spill threshold**: Column chunks stay in memory up to 64 MiB per column and spill to `NamedTempFile` only when exceeded (or when fault/spill test hooks request it), eliminating per-column temporary file creation/deletion syscalls on normal workloads.
+- **In-memory column page staging (`StagingStorage::Memory`) with 256 MiB per-column and 1 GiB per-row-group disk spill thresholds**: Column chunks stay in memory up to 256 MiB per column and 1 GiB aggregate across the active row group, spilling to `NamedTempFile` only when exceeded (or when fault/spill test hooks request it), eliminating per-column temporary file creation/deletion syscalls on petabyte-scale workloads.
+- **Native Rust `ReaderHandle` & streaming 64-bit `ChunkReader` (`ParquetFileReaderState`)**: `ParquetFileReader` opens files directly in Rust via positional OS reads (`seek_read` on Windows / `read_exact_at` on Unix) or streams `Stream`/`RandomAccessFile` chunks on demand via `ReadAtCallback` (with a `<= 64 KiB` tail prefetch cache for single-read footer/metadata parsing), eliminating whole-file managed `byte[]` buffering and supporting multi-GB/TB Parquet files.
+- **Apache Arrow C Data Interface (`FFI_ArrowArray` / `FFI_ArrowSchema`) zero-copy bridge & single-pin `16 KiB` UTF-8 interop arenas**: `Arrow.FileWriter` exports flat 2-buffer and 3-buffer Arrow columns via stack-pinned `CArrowArray` / `CArrowSchema` descriptors (`psr_writer_write_arrow_column`, `0 B` managed allocations during `WriteRecordBatch`), `Arrow.FileReader` decodes batches natively via `psr_reader_read_arrow_batch`, and `WriterHandle.Create` / `EncryptionInterop` encode schema and encryption metadata into single-pin contiguous UTF-8 byte arenas (`16 KiB` `stackalloc` fast path).
 - **Lazy `FileMetaData` serialization & flat-schema `ToJson()` bypass**: `ParquetFileWriter.Close()` retains `closed_metadata` natively and only serializes/parses `FileMetaData` JSON when `writer.FileMetaData` is accessed; flat `Column[]` schemas skip `schema.ToJson()` and construct the Arrow/Parquet schema directly from `PsrColumn*`.
 - **In-place file overwrite (`FileMode.OpenOrCreate` + `SetLength`)**: `ParquetFileWriter(string path, ...)` opens existing files with `FileMode.OpenOrCreate` and truncates to `Position` on `Flush()`/`Dispose()` (or `0` on constructor fault), avoiding Windows NTFS/Defender `FILE_OVERWRITE_IF` stalls when overwriting paths in tight loops.
 - **Contiguous span writes, constant-divisor temporal loops, and native scratch reuse**:
@@ -35,24 +37,40 @@ To provide complete visibility across both managed and native heaps without dist
 
 | Workload (100k rows, Snappy) | Library | Warm GC `Allocated` | `NativePeak` (Rust / C++ Heap) |
 | :--- | :--- | ---: | ---: |
-| **FloatTimeSeriesWrite** | **ParquetSharpRust** | **8.06 KB** | **1.98 MB** |
+| **FloatTimeSeriesWrite** | **ParquetSharpRust** | **8.71 KB** | **1.98 MB** |
 | | ParquetSharp (C++) | 69.72 KB | 5.18 MB |
 | | Parquet.Net | 3,146.97 KB | 0 B |
-| **DecimalWrite** | **ParquetSharpRust** | **8.05 KB** | **2.98 MB** |
+| **DecimalWrite** | **ParquetSharpRust** | **7.47 KB** | **2.98 MB** |
 | | ParquetSharp (C++) | 2,071.45 KB | 8.98 MB |
 | | Parquet.Net | 12.66 KB | 0 B |
-| **StringBinaryWrite** | **ParquetSharpRust** | **8.56 KB** | **2.84 MB** |
+| **StringBinaryWrite** | **ParquetSharpRust** | **7.90 KB** | **2.84 MB** |
 | | ParquetSharp (C++) | 1,911.82 KB | 411.00 KB |
 | | Parquet.Net | 4,840.23 KB | 0 B |
-| **NullablePrimitivesWrite** | **ParquetSharpRust** | **14.36 KB** | **3.09 MB** |
+| **NullablePrimitivesWrite** | **ParquetSharpRust** | **11.53 KB** | **3.09 MB** |
 | | ParquetSharp (C++) | 165.11 KB | 7.77 MB |
 | | Parquet.Net | 2,711.24 KB | 0 B |
-| **TemporalAndUuidWrite** | **ParquetSharpRust** | **9.56 KB** | **3.67 MB** |
+| **TemporalAndUuidWrite** | **ParquetSharpRust** | **8.82 KB** | **3.67 MB** |
 | | ParquetSharp (C++) | 2,122.53 KB | 8.00 MB |
 | | Parquet.Net | 7,836.07 KB | 0 B |
-| **ArrowRecordBatchWrite** | **ParquetSharpRust** | **13.48 KB** | **3.12 MB** |
+| **ArrowRecordBatchWrite** | **ParquetSharpRust** | **5.73 KB** | **3.12 MB** |
 | | ParquetSharp (C++) | 3.01 KB | 8.00 MB |
 | | Parquet.Net | 4,854.59 KB | 0 B |
+
+### 0.10.0 Reader & Arrow C Data Interface Benchmarks (`100,000` rows, `.NET 11.0`, Release `win-x64`)
+
+Measured with `csharp.benchmark` (`--probe-read 100000` across a 5-column `2,475,018`-byte Parquet file and `--probe arrow 100000` / `--diagnose arrow 100000`) comparing pre-`0.10.0` (`0.9.0`) against `0.10.0` (`ReaderHandle` streaming `ChunkReader`, Arrow C Data Interface zero-copy bridge, and single-pin `16 KiB` UTF-8 interop arenas):
+
+| Scenario / Phase | Metric | `0.9.0` (Before) | `0.10.0` (After) | Improvement |
+| :--- | :--- | ---: | ---: | :--- |
+| **`ParquetFileReader` (`path_open_only`)** | Elapsed (`ms`) | `2.565 ms` | **`0.500–0.730 ms`** | **3.5x–5.1x faster (`-71.5%` to `-80.5%`)** |
+| **`ParquetFileReader` (`path_open_only`)** | Warm Managed `Allocated` | `2,499,216 B` | **`24,216 B`** | **103.2x lower (`-99.0%`)** |
+| **`ParquetFileReader` (`path_open_only`)** | Rust `NativePeak` | `2,490,696 B` | **`81,374 B`** | **30.6x lower (`-96.7%`)** |
+| **`ParquetFileReader` (`path_read_1_of_5_cols`)** | Warm Managed `Allocated` | `12,250,272 B` | **`6,574,840 B`** | **-46.3% (`-5.68 MB`)** |
+| **`ParquetFileReader` (`path_read_1_of_5_cols`)** | Rust `NativePeak` | `4,263,018 B` | **`2,143,483 B`** | **2.00x lower (`-49.7%`)** |
+| **`ParquetFileReader` (`stream_read_1_of_5_cols`)** | Warm Managed `Allocated` | `20,622,584 B` | **`6,578,200 B`** | **3.13x lower (`-68.1%`)** |
+| **`ArrowRecordBatchWrite` (`100k`, Snappy)** | `--probe` Warm Managed `Allocated` | `13,376 B` | **`5,872 B`** | **-56.1% (`-7,504 B`)** |
+| **`ArrowRecordBatchWrite` (`100k`, Snappy)** | `--diagnose` `write_batch` `Allocated` | `1,472 B` | **`0 B`** | **-100% (zero managed allocations)** |
+| **`ArrowRecordBatchWrite` (`100k`, Snappy)** | `--diagnose` `write_batch` Time | `14.19 ms` | **`11.08 ms`** | **1.28x faster (`-21.9%`)** |
 
 ### GitHub Actions CI Benchmark Results (`.NET 11.0.0`, `win-x64` & `linux-x64`)
 

@@ -4,7 +4,7 @@
 
 ## Repository Architecture
 
-- **`rust/src/lib.rs` & `rust/src/ffi.rs`:** Native `cdylib` (`parquet_sharp_rust_ffi`), `#![forbid(unsafe_op_in_unsafe_fn)]`, global `TrackingAllocator` (`psr_memory_*`), `psr_abi_version()` (`parquet_sharp_rust_abi_version` handshake), `#[repr(C)]` FFI structs, and `extern "C"` entrypoints (`psr_*`).
+- **`rust/src/lib.rs` & `rust/src/ffi.rs`:** Native `cdylib` (`parquet_sharp_rust_ffi`), `#![forbid(unsafe_op_in_unsafe_fn)]`, `#![deny(clippy::undocumented_unsafe_blocks)]`, global `TrackingAllocator` (`psr_memory_*`), `psr_abi_version()` (`parquet_sharp_rust_abi_version` handshake), `#[repr(C)]` FFI structs, and `extern "C"` entrypoints (`psr_*`).
 - **`rust/include/parquet_sharp_rust_ffi.h`:** Committed C ABI header generated from `rust/` via `cbindgen` (`0.29.4`, `rust/cbindgen.toml`).
 - **`csharp/Interop/Generated/NativeMethods.cs` & `csharp/Interop/NativeAbi.cs`:** Auto-generated `ClangSharpPInvokeGenerator` (`23.1.5`, `csharp/Interop/Generation/generate.rsp`) P/Invoke declarations and managed ABI version check (`NativeAbi.Verify()`).
 - **`csharp/`:** Managed `ParquetSharp`-compatible facade (`ParquetFileReader`, `ParquetFileWriter`, `ParquetInspector`, `ParquetTuningAdvisor`, `Telemetry`, `Arrow`, `RowOriented`, `Encryption`, `IO`, `Schema`, `Interop`). Multi-targets `net8.0;net10.0;net11.0`.

@@ -16,7 +16,7 @@ These instructions apply whenever inspecting or modifying the Rust native crate 
   - Caught panic -> status code `4` (`"native writer panicked; the writer must be discarded"`, mapped to managed `ParquetException`)
 - **Pointer & slice validation:**
   - Validate all raw pointer/length pairs with `slice(pointer, length)` and UTF-8 strings with `text(pointer, length)` before dereferencing. Zero-length slices must return `Ok(&[])` without dereferencing a potentially null pointer.
-  - `#![forbid(unsafe_op_in_unsafe_fn)]` is enforced at the crate root (`rust/src/lib.rs`). Keep `unsafe { ... }` blocks minimal and document pointer lifetime/alignment invariants.
+  - `#![forbid(unsafe_op_in_unsafe_fn)]` and `#![deny(clippy::undocumented_unsafe_blocks)]` are enforced at the crate root (`rust/src/lib.rs`). Keep `unsafe { ... }` blocks minimal and document every `unsafe` block and `unsafe impl` with a `// SAFETY:` comment explaining pointer lifetime/alignment invariants.
 - **Resource & buffer ownership:**
   - All input pointers passed from C# are borrowed only for the duration of a single synchronous FFI call (including synchronous callbacks such as `WriteCallback` and `KeyRetrievalCallback`). Never store borrowed managed pointers inside long-lived Rust structs.
   - Zero sensitive key material (`key.fill(0)`) before returning from `ManagedKeyRetriever::retrieve_key`.
