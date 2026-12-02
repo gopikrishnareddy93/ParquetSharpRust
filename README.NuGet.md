@@ -7,7 +7,7 @@
 ## Why ParquetSharpRust?
 
 - **Near-100% Parquet Spec Coverage (`v2.14.0+`):** Supports all 8 physical types (including `INT96`), 19 logical types (including shredded & unshredded `VARIANT`, `GEOMETRY` & `GEOGRAPHY` with `GeospatialStatistics`, Parquet 2.14 `FILE` group annotations, `FLOAT16`/`Half`, `DECIMAL`, `UUID`, `INTERVAL`, nanosecond `TIMESTAMP`/`TIME`), modern encodings (`ALP`, `BYTE_STREAM_SPLIT`, `DELTA_*`, `RLE_DICTIONARY`), all modern compression codecs (`SNAPPY`, `ZSTD`, `GZIP`, `BROTLI`, `LZ4_RAW`), Page CRC32 checksums, Page Index writing & reader inspection (`ColumnIndex` / `OffsetIndex`), xxHash Split-Block Bloom filters (`BloomFilter`), `SizeStatistics` & exact/NaN statistics, and Parquet Modular Encryption (`AES_GCM_V1` with KMS support, including encrypted repeated `LIST`/`MAP` columns).
-- **High Throughput & Minimal Memory Footprint:** Up to **3–13x faster** than `ParquetSharp` (C++) and up to **1.4–9.5x faster** than `Parquet.Net` across numeric, decimal, temporal, and Arrow workloads, while keeping warm managed GC allocations around **~5.9–11.8 KB/op** (`0 B` during `ArrowRecordBatchWrite` batch writes) and peak native heap usage **2–3x lower** than C++.
+- **High Throughput & Minimal Memory Footprint:** Up to **2–9x faster** than `ParquetSharp` (C++) and up to **1.2–4.8x faster** than `Parquet.Net` across numeric, decimal, temporal, string/binary, and Arrow workloads, while keeping warm managed GC allocations around **~5.6–11.7 KB/op** (`0 B` during `ArrowRecordBatchWrite` batch writes) and peak native heap usage **1.5–3x lower** than C++.
 - **Rust Memory Safety & Predictable Lifetimes:** Built in safe Rust (`#![forbid(unsafe_op_in_unsafe_fn)]`, `#![deny(clippy::undocumented_unsafe_blocks)]`, Miri-verified FFI boundary) with a thin C ABI boundary, pure-Rust compression codecs (`zlib-rs`, `brotli`, `lz4_flex`), deterministic reference-counted `SafeHandle` (`WriterHandle` / `ReaderHandle`) lifetimes, petabyte-scale quantized `GC.AddMemoryPressure` tracking, and observable managed + native heap telemetry via `MemoryPool` (`NativeBytesAllocated`, `NativeMaxMemory`), live writer sizing (`InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`), `GetMetricsSnapshot()` (`WriterMetricsSnapshot` / `ReaderMetricsSnapshot`), and `System.Diagnostics.Metrics` (`Meter("ParquetSharpRust")`).
 - **AI Agent Readiness & Closed-Loop Tuning:** Ships with `ParquetInspector` (`ParquetFileInspectionReport` and `FileMetaData.Inspect(...)`), `ParquetTuningAdvisor` (deterministic rule engine `PSR_TUNE_001`–`PSR_TUNE_007` across `TuningGoal` presets with `.ApplyTo(...)` and `.ToCSharpBuilderCode()`), and an embedded agent skill (`skills/parquetsharprust/SKILL.md`) plus `llms.txt` inside the NuGet package.
 - **Four Ergonomic API Surfaces:**
@@ -34,16 +34,16 @@ See the full [Apache Parquet Specification Compatibility Matrix](https://github.
 
 ## Performance & Memory Snapshot
 
-Measured in GitHub Actions CI (`100,000 rows`, `Snappy`, `.NET 11.0`, comparing `ParquetSharpRust 0.6.0` / `parquet 60.1.0` against `ParquetSharp 25.0.1.2` and `Parquet.Net 6.1.0`). Lower is better.
+Measured with BenchmarkDotNet (`100,000 rows`, `Snappy`, `.NET 11.0`, comparing `ParquetSharpRust` / `parquet 60.2.0` against `ParquetSharp 25.0.1.2` and `Parquet.Net 6.1.0`). Lower is better.
 
 | Workload (100k rows, Snappy) | ParquetSharpRust (Win / Linux) | ParquetSharp C++ (Win / Linux) | Parquet.Net (Win / Linux) | Rust Managed `Allocated` | Rust `NativePeak` (vs C++) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Float / Time-Series** | **0.94 ms** / **0.36 ms** | 7.03 ms / 4.89 ms | 2.61 ms / 3.45 ms | **9.5 KB** | **1.98 MB** (vs 5.2 MB) |
-| **Decimal (`DECIMAL(29,3)`)** | **6.88 ms** / **4.58 ms** | 14.45 ms / 8.40 ms | 24.28 ms / 16.60 ms | **8.1 KB** | **2.98 MB** (vs 9.0 MB) |
-| **Nullable String / Binary** | **8.05 ms** / 21.15 ms | 10.84 ms / **5.52 ms** | 8.55 ms / 6.04 ms | **8.6 KB** | **2.84 MB** (vs 0.4 MB) |
-| **Nullable Primitives (5 cols)** | 7.83 ms / **3.76 ms** | 19.93 ms / 19.77 ms | **5.92 ms** / 9.87 ms | **12.7 KB** | **3.09 MB** (vs 7.8 MB) |
-| **Temporal, UUID & Float16** | **6.78 ms** / **4.02 ms** | 15.80 ms / 15.06 ms | 7.83 ms / 10.20 ms | **9.6 KB** | **3.67 MB** (vs 8.0 MB) |
-| **Apache Arrow `RecordBatch`** | **9.70 ms** / 22.34 ms | 25.39 ms / 10.67 ms | 9.94 ms / **8.71 ms** | **12.7 KB** | **3.12 MB** (vs 8.0 MB) |
+| **Float / Time-Series** | **1.74 ms** / **0.82 ms** | 9.39 ms / 7.34 ms | 3.95 ms / 3.28 ms | **8.7 KB** | **1.98 MB** (vs 5.2 MB) |
+| **Decimal (`DECIMAL(29,3)`)** | **8.88 ms** / **6.82 ms** | 18.13 ms / 13.79 ms | 31.62 ms / 32.72 ms | **7.4 KB** | **2.98 MB** (vs 9.0 MB) |
+| **Nullable String / Binary** | **11.25 ms** / **8.82 ms** | 13.16 ms / 10.31 ms | 11.92 ms / 11.18 ms | **7.9 KB** | **2.84 MB** (vs 0.5 MB) |
+| **Nullable Primitives (5 cols)** | **8.23 ms** / **7.82 ms** | 25.53 ms / 19.12 ms | 8.73 ms / 8.28 ms | **11.5 KB** | **3.09 MB** (vs 7.8 MB) |
+| **Temporal, UUID & Float16** | **9.12 ms** / **6.73 ms** | 21.02 ms / 15.41 ms | 11.04 ms / 10.44 ms | **8.8 KB** | **3.67 MB** (vs 8.0 MB) |
+| **Apache Arrow `RecordBatch`** | **9.29 ms** / **10.80 ms** | 27.90 ms / 19.20 ms | 13.72 ms / 13.14 ms | **5.6 KB** | **5.40 MB** (vs 8.0 MB) |
 
 Full methodology, uncompressed benchmarks, and tuning guidance are in the [Benchmark Report](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/benchmarks.md).
 
