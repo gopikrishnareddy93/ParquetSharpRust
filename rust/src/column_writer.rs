@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -12,7 +13,8 @@ use parquet::file::properties::WriterPropertiesPtr;
 use parquet::file::writer::{SerializedPageWriter, TrackedWrite};
 use parquet::schema::types::ColumnDescPtr;
 
-const MEMORY_STAGING_SPILL_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const IN_MEMORY_SPILL_THRESHOLD_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES: usize = 1024 * 1024 * 1024;
 
 const CRC32_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
@@ -109,16 +111,28 @@ impl Storage {
 }
 
 enum StagingStorage {
-    Memory { buffer: Vec<u8>, allow_spill: bool },
+    Memory {
+        buffer: Vec<u8>,
+        allow_spill: bool,
+        spill_threshold_bytes: usize,
+        row_group_memory_bytes: Arc<AtomicUsize>,
+        row_group_max_memory_bytes: usize,
+    },
     File(tempfile::NamedTempFile),
 }
 
 impl StagingStorage {
     fn spill_to_file(&mut self) -> std::io::Result<&mut tempfile::NamedTempFile> {
-        if let Self::Memory { buffer, .. } = self {
+        if let Self::Memory {
+            buffer,
+            row_group_memory_bytes,
+            ..
+        } = self
+        {
             let mut file = tempfile::NamedTempFile::new()?;
             if !buffer.is_empty() {
                 file.write_all(buffer)?;
+                row_group_memory_bytes.fetch_sub(buffer.len(), Ordering::Relaxed);
             }
             *self = Self::File(file);
         }
@@ -152,18 +166,25 @@ impl Write for StagingStorage {
             Self::Memory {
                 buffer,
                 allow_spill,
+                spill_threshold_bytes,
+                row_group_memory_bytes,
+                row_group_max_memory_bytes,
             } => {
-                if *allow_spill
-                    && buffer
-                        .len()
-                        .checked_add(bytes.len())
-                        .is_none_or(|total| total > MEMORY_STAGING_SPILL_BYTES)
-                {
+                let exceeds_column_limit = buffer
+                    .len()
+                    .checked_add(bytes.len())
+                    .is_none_or(|total| total > *spill_threshold_bytes);
+                let exceeds_row_group_limit = row_group_memory_bytes
+                    .load(Ordering::Relaxed)
+                    .checked_add(bytes.len())
+                    .is_none_or(|total| total > *row_group_max_memory_bytes);
+                if *allow_spill && (exceeds_column_limit || exceeds_row_group_limit) {
                     let file = self.spill_to_file()?;
                     file.write_all(bytes)?;
                     Ok(bytes.len())
                 } else {
                     buffer.extend_from_slice(bytes);
+                    row_group_memory_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
                     Ok(bytes.len())
                 }
             }
@@ -289,16 +310,40 @@ pub(crate) struct ColumnWriter {
 }
 
 impl ColumnWriter {
+    #[allow(dead_code)]
     pub(crate) fn new(
         descriptor: ColumnDescPtr,
         properties: WriterPropertiesPtr,
         in_memory: bool,
         write_page_checksum: bool,
     ) -> Result<Self> {
+        Self::new_with_row_group_budget(
+            descriptor,
+            properties,
+            in_memory,
+            write_page_checksum,
+            IN_MEMORY_SPILL_THRESHOLD_BYTES,
+            Arc::new(AtomicUsize::new(0)),
+            MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES,
+        )
+    }
+
+    pub(crate) fn new_with_row_group_budget(
+        descriptor: ColumnDescPtr,
+        properties: WriterPropertiesPtr,
+        in_memory: bool,
+        write_page_checksum: bool,
+        spill_threshold_bytes: usize,
+        row_group_memory_bytes: Arc<AtomicUsize>,
+        row_group_max_memory_bytes: usize,
+    ) -> Result<Self> {
         crate::geospatial::ensure_geo_stats_accumulator_initialized();
         let staging = StagingStorage::Memory {
             buffer: Vec::new(),
             allow_spill: !in_memory,
+            spill_threshold_bytes,
+            row_group_memory_bytes,
+            row_group_max_memory_bytes,
         };
         let storage = Arc::new(Mutex::new(Storage {
             file: Some(TrackedWrite::new(staging)),
@@ -735,6 +780,50 @@ impl ColumnWriter {
 #[cfg(test)]
 mod tests {
     use super::ColumnWriter;
+
+    #[test]
+    fn petabyte_staging_thresholds_and_aggregate_row_group_budget_spill_correctly() {
+        use super::{
+            IN_MEMORY_SPILL_THRESHOLD_BYTES, MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES, StagingStorage,
+        };
+        use std::io::Write;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        assert_eq!(IN_MEMORY_SPILL_THRESHOLD_BYTES, 256 * 1024 * 1024);
+        assert_eq!(MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES, 1024 * 1024 * 1024);
+
+        let rg_budget = Arc::new(AtomicUsize::new(0));
+        let mut col1 = StagingStorage::Memory {
+            buffer: Vec::new(),
+            allow_spill: true,
+            spill_threshold_bytes: 100,
+            row_group_memory_bytes: Arc::clone(&rg_budget),
+            row_group_max_memory_bytes: 150,
+        };
+        let mut col2 = StagingStorage::Memory {
+            buffer: Vec::new(),
+            allow_spill: true,
+            spill_threshold_bytes: 100,
+            row_group_memory_bytes: Arc::clone(&rg_budget),
+            row_group_max_memory_bytes: 150,
+        };
+
+        // col1 writes 90 bytes (< 100 per-column threshold, < 150 row-group cap): stays in memory
+        col1.write_all(&[1u8; 90]).unwrap();
+        assert!(matches!(col1, StagingStorage::Memory { .. }));
+        assert_eq!(rg_budget.load(Ordering::Relaxed), 90);
+
+        // col2 writes 70 bytes (< 100 per-column threshold, but 90 + 70 = 160 > 150 row-group cap): spills to disk
+        col2.write_all(&[2u8; 70]).unwrap();
+        assert!(matches!(col2, StagingStorage::File(_)));
+        assert_eq!(rg_budget.load(Ordering::Relaxed), 90);
+
+        // col1 writes 20 more bytes (90 + 20 = 110 > 100 per-column threshold): spills to disk and releases its 90-byte reservation
+        col1.write_all(&[1u8; 20]).unwrap();
+        assert!(matches!(col1, StagingStorage::File(_)));
+        assert_eq!(rg_budget.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn binary_batches_validate_lengths_counts_and_trailing_bytes() {

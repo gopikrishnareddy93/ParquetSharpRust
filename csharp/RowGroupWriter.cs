@@ -127,6 +127,21 @@ public sealed class RowGroupWriter : IDisposable
         ParquetFileWriter.WriteVariant(_generation, values);
     }
 
+    internal void WriteArrowColumn(
+        int firstColumnIndex,
+        Apache.Arrow.IArrowArray array,
+        int offset,
+        int length,
+        Apache.Arrow.Field field,
+        byte[]? cdiFormatBytes = null,
+        byte[]? cdiNameBytes = null)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
+        if (_closed) throw new InvalidOperationException("The row group writer is closed.");
+        ParquetFileWriter.WriteArrowColumn(
+            _generation, firstColumnIndex, array, offset, length, field, cdiFormatBytes, cdiNameBytes);
+    }
+
     public void Close()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));

@@ -514,6 +514,63 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         }
     }
 
+    internal Apache.Arrow.RecordBatch ReadArrowBatch(
+        int rowGroupIndex,
+        int rowOffset,
+        int maxRows,
+        ReadOnlySpan<nuint> leafIndices,
+        Apache.Arrow.Schema? targetSchema)
+    {
+        var addedRef = false;
+        try
+        {
+            DangerousAddRef(ref addedRef);
+            Apache.Arrow.C.CArrowSchema cTargetSchema = default;
+            Apache.Arrow.C.CArrowArray cOutArray = default;
+            Apache.Arrow.C.CArrowSchema cOutSchema = default;
+            try
+            {
+                void* targetSchemaPtr = null;
+                if (targetSchema != null)
+                {
+                    Apache.Arrow.C.CArrowSchemaExporter.ExportSchema(targetSchema, &cTargetSchema);
+                    targetSchemaPtr = &cTargetSchema;
+                }
+
+                fixed (nuint* leafPtr = leafIndices)
+                {
+                    sbyte* error = null;
+                    var status = Methods.psr_reader_read_arrow_batch(
+                        (void*)DangerousGetHandle(),
+                        (nuint)rowGroupIndex,
+                        (nuint)rowOffset,
+                        (nuint)maxRows,
+                        leafPtr,
+                        (nuint)leafIndices.Length,
+                        targetSchemaPtr,
+                        &cOutArray,
+                        &cOutSchema,
+                        &error);
+                    ParquetSharpRustTelemetry.RecordFfiCall();
+                    CheckStatus(status, error, _decryption, _source, "Read Parquet Arrow batch");
+                }
+
+                var importedSchema = Apache.Arrow.C.CArrowSchemaImporter.ImportSchema(&cOutSchema);
+                return Apache.Arrow.C.CArrowArrayImporter.ImportRecordBatch(&cOutArray, importedSchema);
+            }
+            finally
+            {
+                Methods.psr_arrow_release(&cOutArray, &cOutSchema);
+                Methods.psr_arrow_release(null, &cTargetSchema);
+            }
+        }
+        finally
+        {
+            if (addedRef)
+                DangerousRelease();
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);

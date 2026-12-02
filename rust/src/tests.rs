@@ -82,7 +82,7 @@ fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(std::mem::offset_of!(PsrOptions, writer_version), 56);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_fpp), 64);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_ndv), 72);
-    assert_eq!(crate::psr_abi_version(), 8);
+    assert_eq!(crate::psr_abi_version(), 9);
     assert_eq!(size_of::<PsrColumn>(), 80);
     assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json), 64);

@@ -782,6 +782,75 @@ public sealed class TestArrow
         Assert.Throws<ObjectDisposedException>(() => writer.NewRowGroup());
     }
 
+    [Fact]
+    public async Task ArrowCDataInterfaceZeroAllocWriteBatchAndSlicedBatchRoundTrip()
+    {
+        var schema = new ArrowSchema(new[]
+        {
+            new Field("id", Int64Type.Default, true),
+            new Field("score", DoubleType.Default, false),
+            new Field("name", StringType.Default, true)
+        }, null);
+
+        using var idCol = new Int64Array.Builder().Append(10L).AppendNull().Append(30L).Append(40L).Build();
+        using var scoreCol = new DoubleArray.Builder().Append(1.5).Append(2.5).Append(3.5).Append(4.5).Build();
+        using var nameCol = new StringArray.Builder().Append("a").Append("b").AppendNull().Append("d").Build();
+        using var batch = new RecordBatch(schema, new IArrowArray[] { idCol, scoreCol, nameCol }, 4);
+
+        using var warmupStream = new MemoryStream();
+        using (var warmupWriter = new ArrowWriter(warmupStream, schema, leaveOpen: true))
+        {
+            warmupWriter.WriteRecordBatch(batch);
+            warmupWriter.Close();
+        }
+
+        using var measuredStream = new MemoryStream(64 * 1024);
+        using (var measuredWriter = new ArrowWriter(measuredStream, schema, leaveOpen: true))
+        {
+            var beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+            measuredWriter.WriteRecordBatch(batch);
+            var afterBytes = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Equal(0L, afterBytes - beforeBytes);
+            measuredWriter.Close();
+        }
+
+        // Verify slicing (non-zero offset and chunkSize splitting) does not dispose parent buffers and round-trips via CDI
+        var slicedBatch = new RecordBatch(
+            schema,
+            new IArrowArray[]
+            {
+                ArrowArrayFactory.Slice(idCol, 1, 3),
+                ArrowArrayFactory.Slice(scoreCol, 1, 3),
+                ArrowArrayFactory.Slice(nameCol, 1, 3)
+            },
+            3);
+        using var slicedStream = new MemoryStream();
+        using (var slicedWriter = new ArrowWriter(slicedStream, schema, leaveOpen: true))
+        {
+            slicedWriter.WriteRecordBatch(slicedBatch, chunkSize: 2);
+            slicedWriter.Close();
+        }
+
+        // Parent arrays must still be readable after sliced writes
+        Assert.Equal(10L, idCol.GetValue(0));
+        Assert.Equal("d", nameCol.GetString(3));
+
+        using var reader = new ArrowReader(new MemoryStream(slicedStream.ToArray()));
+        Assert.Equal(2, reader.NumRowGroups);
+        using var batchReader = reader.GetRecordBatchReader();
+        using var first = await batchReader.ReadNextRecordBatchAsync();
+        using var second = await batchReader.ReadNextRecordBatchAsync();
+        Assert.Null(await batchReader.ReadNextRecordBatchAsync());
+
+        Assert.Equal(new long?[] { null, 30L }, ((Int64Array)first.Column(0)).ToArray());
+        Assert.Equal(new double?[] { 2.5, 3.5 }, ((DoubleArray)first.Column(1)).ToArray());
+        Assert.Equal(new[] { "b", null }, Enumerable.Range(0, 2).Select(i => first.Column(2).IsNull(i) ? null : ((StringArray)first.Column(2)).GetString(i)).ToArray());
+
+        Assert.Equal(new long?[] { 40L }, ((Int64Array)second.Column(0)).ToArray());
+        Assert.Equal(new double?[] { 4.5 }, ((DoubleArray)second.Column(1)).ToArray());
+        Assert.Equal("d", ((StringArray)second.Column(2)).GetString(0));
+    }
+
     private sealed class FailingOutputStream : MemoryStream
     {
         internal bool FailWrites { get; set; }

@@ -15,9 +15,9 @@ parquet = { version = "=60.2.0", default-features = false, features = ["arrow", 
 parquet-variant = { version = "=60.2.0", default-features = false }
 parquet-variant-compute = { version = "=60.2.0", default-features = false }
 parquet-variant-json = { version = "=60.2.0", default-features = false }
-arrow-array = { version = "=60.2.0", default-features = false }
+arrow-array = { version = "=60.2.0", default-features = false, features = ["ffi"] }
 arrow-cast = { version = "=60.2.0", default-features = false }
-arrow-schema = { version = "=60.2.0", default-features = false }
+arrow-schema = { version = "=60.2.0", default-features = false, features = ["ffi"] }
 tempfile = "=3.27.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

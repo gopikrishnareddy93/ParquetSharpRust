@@ -616,6 +616,180 @@ pub unsafe extern "C" fn psr_writer_create_with_encryption_options(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_writer_write_arrow_column(
+    handle: *mut c_void,
+    generation: u64,
+    first_column_index: u32,
+    c_array: *mut c_void,
+    c_schema: *mut c_void,
+    out_leaf_count: *mut u32,
+    out_bytes_written: *mut u64,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: All raw pointers (`handle`, `c_array`, `c_schema`, `out_leaf_count`, `out_bytes_written`, `error`)
+    // are checked for null before dereferencing and move/zero semantics follow the Arrow C Data Interface contract.
+    unsafe {
+        boundary(error, || {
+            let ffi_array = if c_array.is_null() {
+                None
+            } else {
+                // SAFETY: c_array points to a caller-initialized FFI_ArrowArray; moving it and
+                // zeroing the caller struct transfers C Data Interface ownership to Rust.
+                let arr = std::ptr::read(c_array.cast::<arrow_array::ffi::FFI_ArrowArray>());
+                std::ptr::write_bytes(
+                    c_array.cast::<u8>(),
+                    0,
+                    std::mem::size_of::<arrow_array::ffi::FFI_ArrowArray>(),
+                );
+                Some(arr)
+            };
+            let ffi_schema = if c_schema.is_null() {
+                None
+            } else {
+                // SAFETY: c_schema points to a caller-initialized FFI_ArrowSchema; moving it and
+                // zeroing the caller struct transfers C Data Interface ownership to Rust.
+                let sch = std::ptr::read(c_schema.cast::<arrow_schema::ffi::FFI_ArrowSchema>());
+                std::ptr::write_bytes(
+                    c_schema.cast::<u8>(),
+                    0,
+                    std::mem::size_of::<arrow_schema::ffi::FFI_ArrowSchema>(),
+                );
+                Some(sch)
+            };
+            let Some(ffi_array) = ffi_array else {
+                return Err(Error::Argument("Arrow C array pointer is null".into()));
+            };
+            let Some(ffi_schema) = ffi_schema else {
+                return Err(Error::Argument("Arrow C schema pointer is null".into()));
+            };
+            if out_leaf_count.is_null() || out_bytes_written.is_null() {
+                return Err(Error::Argument(
+                    "Arrow column output pointers must not be null".into(),
+                ));
+            }
+            *out_leaf_count = 0;
+            *out_bytes_written = 0;
+            let field = arrow_schema::Field::try_from(&ffi_schema)
+                .map_err(|err| Error::Argument(err.to_string()))?;
+            let array_data = arrow_array::ffi::from_ffi(ffi_array, &ffi_schema)
+                .map_err(|err| Error::Argument(err.to_string()))?;
+            let array = arrow_array::make_array(array_data);
+            let (leaf_count, bytes_written) = with_writer(handle, |writer| {
+                writer.write_arrow_column(generation, first_column_index as usize, &field, &array)
+            })?;
+            *out_leaf_count = leaf_count;
+            *out_bytes_written = bytes_written;
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_arrow_release(c_array: *mut c_void, c_schema: *mut c_void) {
+    if !c_array.is_null() {
+        // SAFETY: c_array points to a caller-owned FFI_ArrowArray struct; reading and zeroing
+        // drops it in Rust, which invokes its release callback if still non-null.
+        let arr = unsafe {
+            let arr = std::ptr::read(c_array.cast::<arrow_array::ffi::FFI_ArrowArray>());
+            std::ptr::write_bytes(
+                c_array.cast::<u8>(),
+                0,
+                std::mem::size_of::<arrow_array::ffi::FFI_ArrowArray>(),
+            );
+            arr
+        };
+        drop(arr);
+    }
+    if !c_schema.is_null() {
+        // SAFETY: c_schema points to a caller-owned FFI_ArrowSchema struct; reading and zeroing
+        // drops it in Rust, which invokes its release callback if still non-null.
+        let sch = unsafe {
+            let sch = std::ptr::read(c_schema.cast::<arrow_schema::ffi::FFI_ArrowSchema>());
+            std::ptr::write_bytes(
+                c_schema.cast::<u8>(),
+                0,
+                std::mem::size_of::<arrow_schema::ffi::FFI_ArrowSchema>(),
+            );
+            sch
+        };
+        drop(sch);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_read_arrow_batch(
+    reader: *mut c_void,
+    row_group_index: usize,
+    row_offset: usize,
+    max_rows: usize,
+    leaf_indices: *const usize,
+    leaf_count: usize,
+    c_target_schema: *mut c_void,
+    out_array: *mut c_void,
+    out_schema: *mut c_void,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: All raw pointers (`reader`, `leaf_indices`, `c_target_schema`, `out_array`, `out_schema`, `error`)
+    // are validated for null/length before dereferencing, and Arrow C Data Interface structs are moved/written safely.
+    unsafe {
+        boundary(error, || {
+            let owned_target_schema = if c_target_schema.is_null() {
+                None
+            } else {
+                // SAFETY: c_target_schema points to a caller-initialized FFI_ArrowSchema; moving it
+                // and zeroing the caller struct ensures its release callback runs on drop.
+                let sch =
+                    std::ptr::read(c_target_schema.cast::<arrow_schema::ffi::FFI_ArrowSchema>());
+                std::ptr::write_bytes(
+                    c_target_schema.cast::<u8>(),
+                    0,
+                    std::mem::size_of::<arrow_schema::ffi::FFI_ArrowSchema>(),
+                );
+                Some(sch)
+            };
+            if out_array.is_null() || out_schema.is_null() {
+                return Err(Error::Argument(
+                    "Arrow C Data Interface output pointers must not be null".into(),
+                ));
+            }
+            // SAFETY: out_array and out_schema point to caller-allocated FFI_ArrowArray and FFI_ArrowSchema buffers.
+            std::ptr::write_bytes(
+                out_array.cast::<u8>(),
+                0,
+                std::mem::size_of::<arrow_array::ffi::FFI_ArrowArray>(),
+            );
+            std::ptr::write_bytes(
+                out_schema.cast::<u8>(),
+                0,
+                std::mem::size_of::<arrow_schema::ffi::FFI_ArrowSchema>(),
+            );
+            let leaves = slice(leaf_indices, leaf_count)?;
+            let target_schema = match &owned_target_schema {
+                None => None,
+                Some(ffi_schema) => Some(
+                    arrow_schema::Schema::try_from(ffi_schema)
+                        .map_err(|err| Error::Argument(err.to_string()))?,
+                ),
+            };
+            drop(owned_target_schema);
+            let (ffi_array, ffi_schema) = inspect_reader(reader, |state| {
+                state.read_arrow_batch(row_group_index, row_offset, max_rows, leaves, target_schema)
+            })?;
+            // SAFETY: writing the moved FFI structs into caller-provided buffers transfers ownership to C#.
+            std::ptr::write(
+                out_array.cast::<arrow_array::ffi::FFI_ArrowArray>(),
+                ffi_array,
+            );
+            std::ptr::write(
+                out_schema.cast::<arrow_schema::ffi::FFI_ArrowSchema>(),
+                ffi_schema,
+            );
+            Ok(())
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn psr_writer_append_row_group(
     handle: *mut c_void,
     generation: *mut u64,

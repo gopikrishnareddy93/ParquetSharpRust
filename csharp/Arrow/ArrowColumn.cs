@@ -16,10 +16,76 @@ namespace ParquetSharpRust.Arrow;
 
 internal abstract class ArrowColumn
 {
-    protected ArrowColumn(Field field) => Field = field;
+    private static readonly byte[] FormatBool = { (byte)'b', 0 };
+    private static readonly byte[] FormatInt8 = { (byte)'c', 0 };
+    private static readonly byte[] FormatUInt8 = { (byte)'C', 0 };
+    private static readonly byte[] FormatInt16 = { (byte)'s', 0 };
+    private static readonly byte[] FormatUInt16 = { (byte)'S', 0 };
+    private static readonly byte[] FormatInt32 = { (byte)'i', 0 };
+    private static readonly byte[] FormatUInt32 = { (byte)'I', 0 };
+    private static readonly byte[] FormatInt64 = { (byte)'l', 0 };
+    private static readonly byte[] FormatUInt64 = { (byte)'L', 0 };
+    private static readonly byte[] FormatHalfFloat = { (byte)'e', 0 };
+    private static readonly byte[] FormatFloat = { (byte)'f', 0 };
+    private static readonly byte[] FormatDouble = { (byte)'g', 0 };
+    private static readonly byte[] FormatDate32 = { (byte)'t', (byte)'d', (byte)'D', 0 };
+    private static readonly byte[] FormatString = { (byte)'u', 0 };
+    private static readonly byte[] FormatLargeString = { (byte)'U', 0 };
+    private static readonly byte[] FormatBinary = { (byte)'z', 0 };
+    private static readonly byte[] FormatLargeBinary = { (byte)'Z', 0 };
+    private static readonly byte[] FormatDurationSec = { (byte)'t', (byte)'D', (byte)'s', 0 };
+    private static readonly byte[] FormatDurationMs = { (byte)'t', (byte)'D', (byte)'m', 0 };
+    private static readonly byte[] FormatDurationUs = { (byte)'t', (byte)'D', (byte)'u', 0 };
+    private static readonly byte[] FormatDurationNs = { (byte)'t', (byte)'D', (byte)'n', 0 };
+
+    protected ArrowColumn(Field field)
+    {
+        Field = field;
+        CdiNameBytes = System.Text.Encoding.UTF8.GetBytes(field.Name + "\0");
+        CdiFormatBytes = GetFlatCdiFormatBytes(field.DataType);
+    }
+
     internal Field Field { get; }
+    internal virtual Field CdiField => Field;
+    internal virtual byte[]? CdiFormatBytes { get; }
+    internal byte[] CdiNameBytes { get; }
+    internal virtual bool SupportsWriteCdi => false;
+    internal virtual bool SupportsReadCdi => false;
     internal abstract int LeafCount { get; }
     internal abstract Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options);
+
+    private static byte[]? GetFlatCdiFormatBytes(IArrowType dataType) => dataType switch
+    {
+        BooleanType => FormatBool,
+        Int8Type => FormatInt8,
+        UInt8Type => FormatUInt8,
+        Int16Type => FormatInt16,
+        UInt16Type => FormatUInt16,
+        Int32Type => FormatInt32,
+        UInt32Type => FormatUInt32,
+        Int64Type => FormatInt64,
+        UInt64Type => FormatUInt64,
+        HalfFloatType => FormatHalfFloat,
+        FloatType => FormatFloat,
+        DoubleType => FormatDouble,
+        Date32Type => FormatDate32,
+        StringType => FormatString,
+        LargeStringType => FormatLargeString,
+        BinaryType => FormatBinary,
+        LargeBinaryType => FormatLargeBinary,
+        DurationType d => d.Unit switch
+        {
+            ArrowTimeUnit.Second => FormatDurationSec,
+            ArrowTimeUnit.Millisecond => FormatDurationMs,
+            ArrowTimeUnit.Microsecond => FormatDurationUs,
+            ArrowTimeUnit.Nanosecond => FormatDurationNs,
+            _ => null
+        },
+        TimestampType ts => System.Text.Encoding.UTF8.GetBytes(
+            $"ts{ts.Unit switch { ArrowTimeUnit.Second => 's', ArrowTimeUnit.Millisecond => 'm', ArrowTimeUnit.Microsecond => 'u', _ => 'n' }}:{ts.Timezone ?? string.Empty}\0"),
+        FixedSizeBinaryType fsb => System.Text.Encoding.UTF8.GetBytes($"w:{fsb.ByteWidth}\0"),
+        _ => null
+    };
 
     private static Node RenameNode(Node node, string name)
     {
@@ -129,13 +195,13 @@ internal abstract class ArrowColumn
                 (a, i) => a.IsNull(i) ? null : ((StringViewArray)a).GetString(i),
                 values => { var b = new StringViewArray.Builder(); foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append(v); } return b.Build(); }),
             ArrowTypeId.Binary => new ReferenceColumn<byte[]>(field, System.Array.Empty<byte>(),
-                (a, i) => a.IsNull(i) ? null : ((BinaryArray)a).GetBytes(i).ToArray(),
+                (a, i) => a.IsNull(i) ? null : CopySpan(((BinaryArray)a).GetBytes(i)),
                 values => { var b = new BinaryArray.Builder(); foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append(v.AsSpan()); } return b.Build(); }),
             ArrowTypeId.LargeBinary => new ReferenceColumn<byte[]>(field, System.Array.Empty<byte>(),
-                (a, i) => a.IsNull(i) ? null : ((LargeBinaryArray)a).GetBytes(i).ToArray(),
+                (a, i) => a.IsNull(i) ? null : CopySpan(((LargeBinaryArray)a).GetBytes(i)),
                 BuildLargeBinary),
             ArrowTypeId.BinaryView => new ReferenceColumn<byte[]>(field, System.Array.Empty<byte>(),
-                (a, i) => a.IsNull(i) ? null : ((BinaryViewArray)a).GetBytes(i).ToArray(),
+                (a, i) => a.IsNull(i) ? null : CopySpan(((BinaryViewArray)a).GetBytes(i)),
                 values => { var b = new BinaryViewArray.Builder(); foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append(v.AsSpan()); } return b.Build(); }),
             ArrowTypeId.FixedSizedBinary => FixedSizeBinary(field),
             ArrowTypeId.Date32 => new ScalarColumn<DateOnly>(field,
@@ -151,10 +217,27 @@ internal abstract class ArrowColumn
             ArrowTypeId.List => new ListColumn(field, Create(((ListType)field.DataType).ValueField, properties)),
             ArrowTypeId.LargeList => new LargeListColumn(field, Create(((LargeListType)field.DataType).ValueField, properties)),
             ArrowTypeId.FixedSizeList => new FixedSizeListColumn(field, Create(((FixedSizeListType)field.DataType).ValueField, properties)),
-            ArrowTypeId.Struct => new StructColumn(field, ((StructType)field.DataType).Fields.Select(f => Create(f, properties)).ToArray()),
+            ArrowTypeId.Struct => CreateStruct(field, properties),
             ArrowTypeId.Map => CreateMap(field, properties),
             _ => throw new NotSupportedException($"Arrow field '{field.Name}' of type {field.DataType.Name} is not supported.")
         };
+    }
+
+    private static ArrowColumn CreateStruct(Field field, ArrowWriterProperties properties)
+    {
+        var structFields = ((StructType)field.DataType).Fields;
+        var children = new ArrowColumn[structFields.Count];
+        for (var i = 0; i < children.Length; ++i)
+            children[i] = Create(structFields[i], properties);
+        return new StructColumn(field, children);
+    }
+
+    private static byte[] CopySpan(ReadOnlySpan<byte> span)
+    {
+        if (span.IsEmpty) return System.Array.Empty<byte>();
+        var copy = new byte[span.Length];
+        span.CopyTo(copy);
+        return copy;
     }
 
     internal static Field[] FromParquetSchema(SchemaDescriptor schema, ArrowReaderProperties options)
@@ -293,35 +376,68 @@ internal abstract class ArrowColumn
         _ => BinaryType.Default
     };
 
-    internal static ArrowColumn[] ForReadSchema(Apache.Arrow.Schema arrowSchema, SchemaDescriptor parquetSchema)
+    internal static ArrowColumn[] ForReadSchema(Apache.Arrow.Schema arrowSchema, Field[] parquetFields, SchemaDescriptor parquetSchema)
     {
         var leafIndex = 0;
         var columns = new ArrowColumn[arrowSchema.FieldsList.Count];
         for (var i = 0; i < columns.Length; ++i)
-            columns[i] = ForReadField(arrowSchema.FieldsList[i], parquetSchema, ref leafIndex);
+            columns[i] = ForReadField(arrowSchema.FieldsList[i], parquetFields[i], parquetSchema, ref leafIndex);
         return columns;
     }
 
-    private static ArrowColumn ForReadField(Field field, SchemaDescriptor parquetSchema, ref int leafIndex)
+    private static Field RenameField(Field field, string name) =>
+        field.Name == name ? field : new Field(name, field.DataType, field.IsNullable, field.Metadata);
+
+    private static ArrowColumn ForReadField(Field field, Field parquetField, SchemaDescriptor parquetSchema, ref int leafIndex)
     {
         var readProps = new ArrowWriterProperties(coerce: false, storeSchema: true);
         switch (field.DataType)
         {
             case ListType list:
-                return new ListColumn(field, ForReadField(list.ValueField, parquetSchema, ref leafIndex));
+            {
+                var pChild = parquetField.DataType is ListType pl
+                    ? pl.ValueField
+                    : parquetField.DataType is LargeListType pll
+                        ? pll.ValueField
+                        : list.ValueField;
+                return new ListColumn(field, ForReadField(RenameField(list.ValueField, pChild.Name), pChild, parquetSchema, ref leafIndex));
+            }
             case LargeListType largeList:
-                return new LargeListColumn(field, ForReadField(largeList.ValueField, parquetSchema, ref leafIndex));
+            {
+                var pChild = parquetField.DataType is ListType pl
+                    ? pl.ValueField
+                    : parquetField.DataType is LargeListType pll
+                        ? pll.ValueField
+                        : largeList.ValueField;
+                return new LargeListColumn(field, ForReadField(RenameField(largeList.ValueField, pChild.Name), pChild, parquetSchema, ref leafIndex));
+            }
             case FixedSizeListType fixedList:
-                return new FixedSizeListColumn(field, ForReadField(fixedList.ValueField, parquetSchema, ref leafIndex));
+            {
+                var pChild = parquetField.DataType is ListType pl
+                    ? pl.ValueField
+                    : parquetField.DataType is LargeListType pll
+                        ? pll.ValueField
+                        : fixedList.ValueField;
+                return new FixedSizeListColumn(field, ForReadField(RenameField(fixedList.ValueField, pChild.Name), pChild, parquetSchema, ref leafIndex));
+            }
             case StructType structType:
+            {
+                var pStruct = parquetField.DataType as StructType;
                 var children = new ArrowColumn[structType.Fields.Count];
                 for (var i = 0; i < children.Length; ++i)
-                    children[i] = ForReadField(structType.Fields[i], parquetSchema, ref leafIndex);
+                    children[i] = ForReadField(structType.Fields[i], pStruct != null ? pStruct.Fields[i] : structType.Fields[i], parquetSchema, ref leafIndex);
                 return new StructColumn(field, children);
+            }
             case MapType mapType:
-                return new MapColumn(field, mapType.Fields[0].Name,
-                    ForReadField(mapType.KeyField, parquetSchema, ref leafIndex),
-                    ForReadField(mapType.ValueField, parquetSchema, ref leafIndex));
+            {
+                var pMap = parquetField.DataType as MapType;
+                var entriesName = pMap != null ? pMap.Fields[0].Name : mapType.Fields[0].Name;
+                var pKey = pMap != null ? pMap.KeyField : mapType.KeyField;
+                var pVal = pMap != null ? pMap.ValueField : mapType.ValueField;
+                return new MapColumn(field, entriesName,
+                    ForReadField(RenameField(mapType.KeyField, pKey.Name), pKey, parquetSchema, ref leafIndex),
+                    ForReadField(RenameField(mapType.ValueField, pVal.Name), pVal, parquetSchema, ref leafIndex));
+            }
             default:
                 return Create(field, readProps, parquetSchema.Column(leafIndex++));
         }
@@ -346,10 +462,10 @@ internal abstract class ArrowColumn
             (a, i) =>
             {
                 if (a.IsNull(i)) return null;
-                var bytes = ((FixedSizeBinaryArray)a).GetBytes(i).ToArray();
+                var bytes = ((FixedSizeBinaryArray)a).GetBytes(i);
                 if (bytes.Length != binary.ByteWidth)
                     throw new ArgumentException($"FixedSizeBinary field '{field.Name}' requires {binary.ByteWidth} bytes.");
-                return bytes;
+                return CopySpan(bytes);
             },
             values =>
             {
@@ -366,10 +482,10 @@ internal abstract class ArrowColumn
                     new[] { nulls == 0 ? ArrowBuffer.Empty : validity.Build(), bytes.Build() }));
             },
             length: binary.ByteWidth,
-            requiresElementValidation: true);
+            requiresElementValidation: false);
     }
 
-    private static IArrowArray BuildLargeString(string?[] values)
+    private static IArrowArray BuildLargeString(ReadOnlySpan<string?> values)
     {
         var offsets = new ArrowBuffer.Builder<long>(values.Length + 1);
         var data = new ArrowBuffer.Builder<byte>();
@@ -393,7 +509,7 @@ internal abstract class ArrowColumn
             nulls == 0 ? ArrowBuffer.Empty : validity.Build(), nulls);
     }
 
-    private static IArrowArray BuildLargeBinary(byte[]?[] values)
+    private static IArrowArray BuildLargeBinary(ReadOnlySpan<byte[]?> values)
     {
         var offsets = new ArrowBuffer.Builder<long>(values.Length + 1);
         var data = new ArrowBuffer.Builder<byte>();
@@ -553,7 +669,7 @@ internal abstract class ArrowColumn
         where TBuilder : IArrowArrayBuilder<T, TArray, TBuilder>, new()
         => new ScalarColumn<T>(field, get, values => Build<T, T, TArray, TBuilder>(values, new TBuilder(), v => v));
 
-    private static IArrowArray Build<T, TArrow, TArray, TBuilder>(T?[] values, TBuilder builder, Func<T, TArrow> convert)
+    private static IArrowArray Build<T, TArrow, TArray, TBuilder>(ReadOnlySpan<T?> values, TBuilder builder, Func<T, TArrow> convert)
         where T : struct where TArray : IArrowArray
         where TBuilder : IArrowArrayBuilder<TArrow, TArray, TBuilder>
     {
@@ -669,8 +785,12 @@ internal abstract class ArrowColumn
         if (!SameType(Field.DataType, array.Data.DataType)) throw new ArgumentException($"Array type does not match field '{Field.Name}'.");
         if (offset < 0 || length < 0 || offset > array.Length - length) throw new ArgumentOutOfRangeException(nameof(length));
         if (!Field.IsNullable && array.NullCount > 0)
+        {
+            if (offset == 0 && length == array.Length)
+                throw new ArgumentException($"Null supplied for required field '{Field.Name}'.");
             for (var i = offset; i < offset + length; ++i)
                 if (array.IsNull(i)) throw new ArgumentException($"Null supplied for required field '{Field.Name}'.");
+        }
     }
 
     internal static bool SameField(Field left, Field right) =>
@@ -706,7 +826,7 @@ internal abstract class ArrowColumn
         _ => throw new NotSupportedException($"Unsupported dictionary index type {indices.Data.DataType.Name}.")
     };
 
-    internal static IArrowArray BuildIndexArray(IArrowType indexType, int?[] indices) => indexType.TypeId switch
+    internal static IArrowArray BuildIndexArray(IArrowType indexType, ReadOnlySpan<int?> indices) => indexType.TypeId switch
     {
         ArrowTypeId.Int8 => Build<int, sbyte, Int8Array, Int8Array.Builder>(indices, new Int8Array.Builder(), v => checked((sbyte)v)),
         ArrowTypeId.UInt8 => Build<int, byte, UInt8Array, UInt8Array.Builder>(indices, new UInt8Array.Builder(), v => checked((byte)v)),
@@ -759,6 +879,8 @@ internal abstract class ArrowColumn
             _dictType = dictType;
             _inner = inner;
         }
+        internal override bool SupportsWriteCdi => _inner.SupportsWriteCdi;
+        internal override bool SupportsReadCdi => _inner.SupportsReadCdi && _dictType.IndexType.TypeId == ArrowTypeId.Int32;
         internal override Column Column => _inner.Column;
         internal override IArrowArray EncodeDictionary(DictionaryType dictType, IArrowArray valuesArray) =>
             _inner.EncodeDictionary(dictType, valuesArray);
@@ -817,7 +939,9 @@ internal abstract class ArrowColumn
         private readonly LeafColumn _inner;
     }
 
-    private static IArrowArray ReadArrowColumn<T>(ColumnReader reader, int length, Func<T[], IArrowArray> build)
+    private delegate IArrowArray SpanArrayBuilder<T>(ReadOnlySpan<T> values);
+
+    private static IArrowArray ReadArrowColumn<T>(ColumnReader reader, int length, SpanArrayBuilder<T> build)
     {
         using var logical = reader.LogicalReader<T>();
         var values = logical.ReadAll(length);
@@ -827,7 +951,7 @@ internal abstract class ArrowColumn
 
     private sealed class ScalarColumn<T> : LeafColumn where T : struct
     {
-        internal ScalarColumn(Field field, Func<IArrowArray, int, T?> get, Func<T?[], IArrowArray> build,
+        internal ScalarColumn(Field field, Func<IArrowArray, int, T?> get, SpanArrayBuilder<T?> build,
             LogicalType? logical = null, bool requiresElementValidation = false)
             : base(field)
         {
@@ -846,6 +970,14 @@ internal abstract class ArrowColumn
             _requiresElementValidation = requiresElementValidation;
             Column = new Column(field.IsNullable ? typeof(T?) : typeof(T), field.Name, logical);
         }
+        internal override bool SupportsWriteCdi =>
+            !_requiresElementValidation && Field.DataType.TypeId is
+                ArrowTypeId.Boolean or ArrowTypeId.Int8 or ArrowTypeId.UInt8 or
+                ArrowTypeId.Int16 or ArrowTypeId.UInt16 or ArrowTypeId.Int32 or ArrowTypeId.UInt32 or
+                ArrowTypeId.Int64 or ArrowTypeId.UInt64 or ArrowTypeId.HalfFloat or
+                ArrowTypeId.Float or ArrowTypeId.Double or ArrowTypeId.Date32 or
+                ArrowTypeId.Timestamp or ArrowTypeId.Duration;
+        internal override bool SupportsReadCdi => SupportsWriteCdi;
         internal override Column Column { get; }
 
         internal override void Validate(IArrowArray array, int offset, int length)
@@ -880,6 +1012,31 @@ internal abstract class ArrowColumn
                 && writer.ColumnDescriptor.SchemaNode.Parent?.Parent == null
                 && writer.LogicalWriteConverterFactory == LogicalWriteConverterFactory.Default)
             {
+                if (typeof(T) == typeof(bool) && array is BooleanArray b8)
+                {
+                    WriteBooleanSpanDirect(writer, b8, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(sbyte) && array is Int8Array i8)
+                {
+                    WriteWidenedInt32SpanDirect(writer, i8, offset, length, static v => v);
+                    return;
+                }
+                if (typeof(T) == typeof(byte) && array is UInt8Array u8)
+                {
+                    WriteWidenedInt32SpanDirect(writer, u8, offset, length, static v => v);
+                    return;
+                }
+                if (typeof(T) == typeof(short) && array is Int16Array i16)
+                {
+                    WriteWidenedInt32SpanDirect(writer, i16, offset, length, static v => v);
+                    return;
+                }
+                if (typeof(T) == typeof(ushort) && array is UInt16Array u16)
+                {
+                    WriteWidenedInt32SpanDirect(writer, u16, offset, length, static v => v);
+                    return;
+                }
                 if (typeof(T) == typeof(int) && array is Int32Array i32)
                 {
                     WritePrimitiveSpanDirect(writer, i32, offset, length);
@@ -898,6 +1055,11 @@ internal abstract class ArrowColumn
                 if (typeof(T) == typeof(ulong) && array is UInt64Array u64)
                 {
                     WritePrimitiveSpanDirect(writer, u64, offset, length);
+                    return;
+                }
+                if (typeof(T) == typeof(Half) && array is HalfFloatArray f16)
+                {
+                    WritePrimitiveSpanDirect(writer, f16, offset, length);
                     return;
                 }
                 if (typeof(T) == typeof(float) && array is FloatArray f32)
@@ -1057,6 +1219,157 @@ internal abstract class ArrowColumn
             }
         }
 
+        private void WriteBooleanSpanDirect(ColumnWriter writer, BooleanArray array, int offset, int length)
+        {
+            const int BatchSize = 4096;
+            writer.BeginWrite();
+            try
+            {
+                if (length == 0)
+                {
+                    writer.WriteBatch(default, 0, default);
+                    return;
+                }
+                var batchLength = Math.Min(length, BatchSize);
+                var packed = ArrayPool<byte>.Shared.Rent(batchLength);
+                var levels = Field.IsNullable ? ArrayPool<short>.Shared.Rent(batchLength) : System.Array.Empty<short>();
+                try
+                {
+                    var valueBitmap = array.ValueBuffer.Span;
+                    var nullBitmap = array.NullBitmapBuffer.Span;
+                    var hasNulls = array.NullCount > 0 && !nullBitmap.IsEmpty;
+                    var baseBitOffset = array.Offset + offset;
+                    for (var pos = 0; pos < length; pos += BatchSize)
+                    {
+                        var chunk = Math.Min(length - pos, BatchSize);
+                        var bitOffset = baseBitOffset + pos;
+                        var physicalCount = 0;
+                        if (!hasNulls)
+                        {
+                            for (var i = 0; i < chunk; ++i)
+                            {
+                                var bitIndex = bitOffset + i;
+                                packed[i] = (byte)((valueBitmap[bitIndex >> 3] >> (bitIndex & 7)) & 1);
+                            }
+                            if (Field.IsNullable) levels.AsSpan(0, chunk).Fill(1);
+                            physicalCount = chunk;
+                        }
+                        else
+                        {
+                            var levelSpan = levels.AsSpan(0, chunk);
+                            for (var i = 0; i < chunk; ++i)
+                            {
+                                var bitIndex = bitOffset + i;
+                                if ((nullBitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) != 0)
+                                {
+                                    levelSpan[i] = 1;
+                                    packed[physicalCount++] = (byte)((valueBitmap[bitIndex >> 3] >> (bitIndex & 7)) & 1);
+                                }
+                                else
+                                {
+                                    levelSpan[i] = 0;
+                                }
+                            }
+                        }
+                        writer.WriteBatch(
+                            packed.AsSpan(0, physicalCount),
+                            physicalCount,
+                            Field.IsNullable ? levels.AsSpan(0, chunk) : default);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(packed, clearArray: false);
+                    if (levels.Length != 0)
+                        ArrayPool<short>.Shared.Return(levels, clearArray: false);
+                }
+            }
+            catch
+            {
+                writer.Fault();
+                throw;
+            }
+            finally
+            {
+                writer.EndWrite();
+            }
+        }
+
+        private void WriteWidenedInt32SpanDirect<TSource>(
+            ColumnWriter writer, PrimitiveArray<TSource> array, int offset, int length, Func<TSource, int> widen)
+            where TSource : unmanaged, IEquatable<TSource>
+        {
+            const int BatchSize = 4096;
+            writer.BeginWrite();
+            try
+            {
+                if (length == 0)
+                {
+                    writer.WriteBatch(default, 0, default);
+                    return;
+                }
+                var src = array.Values.Slice(offset, length);
+                var batchLength = Math.Min(length, BatchSize);
+                var packed = ArrayPool<int>.Shared.Rent(batchLength);
+                var levels = Field.IsNullable ? ArrayPool<short>.Shared.Rent(batchLength) : System.Array.Empty<short>();
+                try
+                {
+                    var nullBitmap = array.NullBitmapBuffer.Span;
+                    var hasNulls = array.NullCount > 0 && !nullBitmap.IsEmpty;
+                    var baseBitOffset = array.Offset + offset;
+                    for (var pos = 0; pos < length; pos += BatchSize)
+                    {
+                        var chunk = Math.Min(length - pos, BatchSize);
+                        var physicalCount = 0;
+                        if (!hasNulls)
+                        {
+                            for (var i = 0; i < chunk; ++i)
+                                packed[i] = widen(src[pos + i]);
+                            if (Field.IsNullable) levels.AsSpan(0, chunk).Fill(1);
+                            physicalCount = chunk;
+                        }
+                        else
+                        {
+                            var levelSpan = levels.AsSpan(0, chunk);
+                            var bitOffset = baseBitOffset + pos;
+                            for (var i = 0; i < chunk; ++i)
+                            {
+                                var bitIndex = bitOffset + i;
+                                if ((nullBitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) != 0)
+                                {
+                                    levelSpan[i] = 1;
+                                    packed[physicalCount++] = widen(src[pos + i]);
+                                }
+                                else
+                                {
+                                    levelSpan[i] = 0;
+                                }
+                            }
+                        }
+                        writer.WriteBatch(
+                            MemoryMarshal.AsBytes(packed.AsSpan(0, physicalCount)),
+                            physicalCount,
+                            Field.IsNullable ? levels.AsSpan(0, chunk) : default);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(packed, clearArray: false);
+                    if (levels.Length != 0)
+                        ArrayPool<short>.Shared.Return(levels, clearArray: false);
+                }
+            }
+            catch
+            {
+                writer.Fault();
+                throw;
+            }
+            finally
+            {
+                writer.EndWrite();
+            }
+        }
+
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             ReadArrowColumn(readers[0], length, _build);
 
@@ -1116,19 +1429,19 @@ internal abstract class ArrowColumn
             }
             internal override void AppendNullSlot() =>
                 _values.Add(_column.Field.IsNullable ? null : default(T));
-            internal override IArrowArray Build() => _column._build(_values.ToArray());
+            internal override IArrowArray Build() => _column._build(CollectionsMarshal.AsSpan(_values));
             private readonly ScalarColumn<T> _column;
             private readonly List<T?> _values = new();
         }
 
         private readonly Func<IArrowArray, int, T?> _get;
-        private readonly Func<T?[], IArrowArray> _build;
+        private readonly SpanArrayBuilder<T?> _build;
         private readonly bool _requiresElementValidation;
     }
 
     private sealed class ReferenceColumn<T> : LeafColumn where T : class
     {
-        internal ReferenceColumn(Field field, T emptyValue, Func<IArrowArray, int, T?> get, Func<T?[], IArrowArray> build,
+        internal ReferenceColumn(Field field, T emptyValue, Func<IArrowArray, int, T?> get, SpanArrayBuilder<T?> build,
             int length = -1, bool requiresElementValidation = false)
             : base(field)
         {
@@ -1150,11 +1463,23 @@ internal abstract class ArrowColumn
                 ? new Column(typeof(T), field.Name, LogicalType.None(), length)
                 : new Column(typeof(T), field.Name);
         }
+        internal override bool SupportsWriteCdi =>
+            !_requiresElementValidation && Field.DataType.TypeId is
+                ArrowTypeId.String or ArrowTypeId.LargeString or ArrowTypeId.StringView or
+                ArrowTypeId.Binary or ArrowTypeId.LargeBinary or ArrowTypeId.BinaryView or
+                ArrowTypeId.FixedSizedBinary;
+        internal override bool SupportsReadCdi => SupportsWriteCdi;
         internal override Column Column { get; }
 
         internal override void Validate(IArrowArray array, int offset, int length)
         {
             CheckArray(array, offset, length);
+            if (Field.DataType is FixedSizeBinaryType fixedBinary && array is FixedSizeBinaryArray fba)
+            {
+                if (length > 0 && fba.ValueBuffer.Length < (fba.Offset + offset + length) * fixedBinary.ByteWidth)
+                    throw new ArgumentException($"FixedSizeBinary field '{Field.Name}' requires {fixedBinary.ByteWidth} bytes.");
+                return;
+            }
             if (_requiresElementValidation || array is DictionaryArray)
             {
                 for (var i = offset; i < offset + length; ++i) _ = _get(array, i);
@@ -1180,13 +1505,29 @@ internal abstract class ArrowColumn
         {
             var writer = writers[0];
             var descriptor = writer.ColumnDescriptor;
-            if (array is BinaryArray binaryArray
-                && descriptor.Physical != 6
-                && descriptor.SchemaNode.Parent?.Parent == null
+            if (descriptor.SchemaNode.Parent?.Parent == null
                 && writer.LogicalWriteConverterFactory == LogicalWriteConverterFactory.Default)
             {
-                WriteBinaryArrayDirect(writer, descriptor, binaryArray, offset, length);
-                return;
+                if (array is BinaryArray binaryArray && descriptor.Physical != 6)
+                {
+                    WriteBinaryArrayDirect(writer, descriptor, binaryArray, offset, length);
+                    return;
+                }
+                if (array is LargeBinaryArray largeBinaryArray && descriptor.Physical != 6)
+                {
+                    WriteLargeBinaryArrayDirect(writer, descriptor, largeBinaryArray, offset, length);
+                    return;
+                }
+                if (array is BinaryViewArray binaryViewArray && descriptor.Physical != 6)
+                {
+                    WriteBinaryViewArrayDirect(writer, descriptor, binaryViewArray, offset, length);
+                    return;
+                }
+                if (array is FixedSizeBinaryArray fixedBinaryArray && descriptor.Physical == 6)
+                {
+                    WriteFixedSizeBinaryArrayDirect(writer, descriptor, fixedBinaryArray, offset, length);
+                    return;
+                }
             }
             const int BatchSize = 4096;
             var batchLength = Math.Min(Math.Max(length, 1), BatchSize);
@@ -1308,6 +1649,280 @@ internal abstract class ArrowColumn
             }
         }
 
+        private static void WriteLargeBinaryArrayDirect(
+            ColumnWriter writer, ColumnDescriptor descriptor, LargeBinaryArray array, int offset, int length)
+        {
+            const int BatchSize = 4096;
+            writer.BeginWrite();
+            try
+            {
+                if (length == 0)
+                {
+                    writer.WriteBatch(default, 0, default);
+                    return;
+                }
+                var offsets = array.ValueOffsets;
+                var valueBytes = array.ValueBuffer.Span;
+                var bitmap = array.NullBitmapBuffer.Span;
+                var arrayOffset = array.Offset;
+                var hasNulls = array.NullCount > 0 && !bitmap.IsEmpty;
+                var batchCapacity = Math.Min(length, BatchSize);
+                var totalBytesHint = checked((int)Math.Max(0L, offsets[offset + batchCapacity] - offsets[offset]));
+                using var buffer = new ByteBuffer(Math.Max(4096, checked(batchCapacity * 4 + totalBytesHint)));
+                var nullable = descriptor.Nullable;
+                var levels = nullable ? ArrayPool<short>.Shared.Rent(batchCapacity) : System.Array.Empty<short>();
+                try
+                {
+                    var remaining = length;
+                    var currentOffset = offset;
+                    while (remaining > 0)
+                    {
+                        var count = Math.Min(remaining, BatchSize);
+                        buffer.Clear();
+                        var payloadCapacity = checked((int)Math.Max(0L, offsets[currentOffset + count] - offsets[currentOffset]));
+                        var dest = buffer.ReserveSpan(checked(count * 4 + payloadCapacity));
+                        var writePos = 0;
+                        var physicalCount = 0;
+                        if (!hasNulls)
+                        {
+                            for (var i = 0; i < count; ++i)
+                            {
+                                var row = currentOffset + i;
+                                var start = checked((int)offsets[row]);
+                                var byteLen = checked((int)(offsets[row + 1] - offsets[row]));
+                                BinaryPrimitives.WriteInt32LittleEndian(dest.Slice(writePos, 4), byteLen);
+                                valueBytes.Slice(start, byteLen).CopyTo(dest.Slice(writePos + 4, byteLen));
+                                writePos += 4 + byteLen;
+                            }
+                            if (nullable) levels.AsSpan(0, count).Fill(1);
+                            physicalCount = count;
+                        }
+                        else
+                        {
+                            for (var i = 0; i < count; ++i)
+                            {
+                                var row = currentOffset + i;
+                                var bitIndex = arrayOffset + row;
+                                if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) == 0)
+                                {
+                                    if (!nullable) throw new ArgumentException("Null supplied for a required column.");
+                                    levels[i] = 0;
+                                }
+                                else
+                                {
+                                    if (nullable) levels[i] = 1;
+                                    ++physicalCount;
+                                    var start = checked((int)offsets[row]);
+                                    var byteLen = checked((int)(offsets[row + 1] - offsets[row]));
+                                    BinaryPrimitives.WriteInt32LittleEndian(dest.Slice(writePos, 4), byteLen);
+                                    valueBytes.Slice(start, byteLen).CopyTo(dest.Slice(writePos + 4, byteLen));
+                                    writePos += 4 + byteLen;
+                                }
+                            }
+                        }
+                        buffer.Advance(writePos);
+                        writer.WriteBatch(buffer.WrittenSpan, physicalCount,
+                            nullable ? levels.AsSpan(0, count) : default);
+                        currentOffset += count;
+                        remaining -= count;
+                    }
+                }
+                finally
+                {
+                    if (levels.Length != 0)
+                        ArrayPool<short>.Shared.Return(levels, clearArray: false);
+                }
+            }
+            catch
+            {
+                writer.Fault();
+                throw;
+            }
+            finally
+            {
+                writer.EndWrite();
+            }
+        }
+
+        private static void WriteBinaryViewArrayDirect(
+            ColumnWriter writer, ColumnDescriptor descriptor, BinaryViewArray array, int offset, int length)
+        {
+            const int BatchSize = 4096;
+            writer.BeginWrite();
+            try
+            {
+                if (length == 0)
+                {
+                    writer.WriteBatch(default, 0, default);
+                    return;
+                }
+                var bitmap = array.NullBitmapBuffer.Span;
+                var arrayOffset = array.Offset;
+                var hasNulls = array.NullCount > 0 && !bitmap.IsEmpty;
+                var batchCapacity = Math.Min(length, BatchSize);
+                using var buffer = new ByteBuffer(Math.Max(4096, batchCapacity * 16));
+                var nullable = descriptor.Nullable;
+                var levels = nullable ? ArrayPool<short>.Shared.Rent(batchCapacity) : System.Array.Empty<short>();
+                try
+                {
+                    var remaining = length;
+                    var currentOffset = offset;
+                    while (remaining > 0)
+                    {
+                        var count = Math.Min(remaining, BatchSize);
+                        buffer.Clear();
+                        var physicalCount = 0;
+                        if (!hasNulls)
+                        {
+                            for (var i = 0; i < count; ++i)
+                            {
+                                var bytes = array.GetBytes(currentOffset + i);
+                                var dest = buffer.ReserveSpan(4 + bytes.Length);
+                                BinaryPrimitives.WriteInt32LittleEndian(dest.Slice(0, 4), bytes.Length);
+                                bytes.CopyTo(dest.Slice(4, bytes.Length));
+                                buffer.Advance(4 + bytes.Length);
+                            }
+                            if (nullable) levels.AsSpan(0, count).Fill(1);
+                            physicalCount = count;
+                        }
+                        else
+                        {
+                            for (var i = 0; i < count; ++i)
+                            {
+                                var row = currentOffset + i;
+                                var bitIndex = arrayOffset + row;
+                                if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) == 0)
+                                {
+                                    if (!nullable) throw new ArgumentException("Null supplied for a required column.");
+                                    levels[i] = 0;
+                                }
+                                else
+                                {
+                                    if (nullable) levels[i] = 1;
+                                    ++physicalCount;
+                                    var bytes = array.GetBytes(row);
+                                    var dest = buffer.ReserveSpan(4 + bytes.Length);
+                                    BinaryPrimitives.WriteInt32LittleEndian(dest.Slice(0, 4), bytes.Length);
+                                    bytes.CopyTo(dest.Slice(4, bytes.Length));
+                                    buffer.Advance(4 + bytes.Length);
+                                }
+                            }
+                        }
+                        writer.WriteBatch(buffer.WrittenSpan, physicalCount,
+                            nullable ? levels.AsSpan(0, count) : default);
+                        currentOffset += count;
+                        remaining -= count;
+                    }
+                }
+                finally
+                {
+                    if (levels.Length != 0)
+                        ArrayPool<short>.Shared.Return(levels, clearArray: false);
+                }
+            }
+            catch
+            {
+                writer.Fault();
+                throw;
+            }
+            finally
+            {
+                writer.EndWrite();
+            }
+        }
+
+        private static void WriteFixedSizeBinaryArrayDirect(
+            ColumnWriter writer, ColumnDescriptor descriptor, FixedSizeBinaryArray array, int offset, int length)
+        {
+            const int BatchSize = 4096;
+            writer.BeginWrite();
+            try
+            {
+                if (length == 0)
+                {
+                    writer.WriteBatch(default, 0, default);
+                    return;
+                }
+                var width = descriptor.TypeLength;
+                var valueBytes = array.ValueBuffer.Span;
+                var baseByteOffset = (array.Offset + offset) * width;
+                var src = valueBytes.Slice(baseByteOffset, length * width);
+                var nullable = descriptor.Nullable;
+                if (!nullable)
+                {
+                    writer.WriteBatch(src, length, default);
+                    return;
+                }
+                var batchLength = Math.Min(length, BatchSize);
+                var levels = ArrayPool<short>.Shared.Rent(batchLength);
+                try
+                {
+                    var bitmap = array.NullBitmapBuffer.Span;
+                    if (array.NullCount == 0 || bitmap.IsEmpty)
+                    {
+                        levels.AsSpan(0, batchLength).Fill(1);
+                        for (var pos = 0; pos < length; pos += BatchSize)
+                        {
+                            var chunk = Math.Min(length - pos, BatchSize);
+                            writer.WriteBatch(
+                                src.Slice(pos * width, chunk * width),
+                                chunk,
+                                levels.AsSpan(0, chunk));
+                        }
+                        return;
+                    }
+                    var packed = ArrayPool<byte>.Shared.Rent(batchLength * width);
+                    try
+                    {
+                        var baseBitOffset = array.Offset + offset;
+                        for (var pos = 0; pos < length; pos += BatchSize)
+                        {
+                            var chunk = Math.Min(length - pos, BatchSize);
+                            var levelSpan = levels.AsSpan(0, chunk);
+                            var bitOffset = baseBitOffset + pos;
+                            var physicalCount = 0;
+                            for (var i = 0; i < chunk; ++i)
+                            {
+                                var bitIndex = bitOffset + i;
+                                if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) != 0)
+                                {
+                                    levelSpan[i] = 1;
+                                    src.Slice((pos + i) * width, width)
+                                        .CopyTo(packed.AsSpan(physicalCount * width, width));
+                                    ++physicalCount;
+                                }
+                                else
+                                {
+                                    levelSpan[i] = 0;
+                                }
+                            }
+                            writer.WriteBatch(
+                                packed.AsSpan(0, physicalCount * width),
+                                physicalCount,
+                                levelSpan);
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(packed, clearArray: false);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<short>.Shared.Return(levels, clearArray: false);
+                }
+            }
+            catch
+            {
+                writer.Fault();
+                throw;
+            }
+            finally
+            {
+                writer.EndWrite();
+            }
+        }
+
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             ReadArrowColumn(readers[0], length, _build);
 
@@ -1370,18 +1985,18 @@ internal abstract class ArrowColumn
             }
             internal override void AppendNullSlot() =>
                 _values.Add(_column.Field.IsNullable ? null : _column._emptyValue);
-            internal override IArrowArray Build() => _column._build(_values.ToArray());
+            internal override IArrowArray Build() => _column._build(CollectionsMarshal.AsSpan(_values));
             private readonly ReferenceColumn<T> _column;
             private readonly List<T?> _values = new();
         }
 
         private readonly T _emptyValue;
         private readonly Func<IArrowArray, int, T?> _get;
-        private readonly Func<T?[], IArrowArray> _build;
+        private readonly SpanArrayBuilder<T?> _build;
         private readonly bool _requiresElementValidation;
     }
 
-    private static IArrowArray BuildDictionaryArray<T>(DictionaryType dictType, T?[] values, Func<T?[], IArrowArray> buildDict, IEqualityComparer<T> comparer)
+    private static IArrowArray BuildDictionaryArray<T>(DictionaryType dictType, ReadOnlySpan<T?> values, SpanArrayBuilder<T?> buildDict, IEqualityComparer<T> comparer)
         where T : struct
     {
         var map = new Dictionary<T, int>(comparer);
@@ -1399,10 +2014,10 @@ internal abstract class ArrowColumn
             }
             indices[i] = idx;
         }
-        return new DictionaryArray(dictType, BuildIndexArray(dictType.IndexType, indices), buildDict(unique.ToArray()));
+        return new DictionaryArray(dictType, BuildIndexArray(dictType.IndexType, indices), buildDict(CollectionsMarshal.AsSpan(unique)));
     }
 
-    private static IArrowArray BuildDictionaryArrayRef<T>(DictionaryType dictType, T?[] values, Func<T?[], IArrowArray> buildDict, IEqualityComparer<T> comparer)
+    private static IArrowArray BuildDictionaryArrayRef<T>(DictionaryType dictType, ReadOnlySpan<T?> values, SpanArrayBuilder<T?> buildDict, IEqualityComparer<T> comparer)
         where T : class
     {
         var map = new Dictionary<T, int>(comparer);
@@ -1420,7 +2035,7 @@ internal abstract class ArrowColumn
             }
             indices[i] = idx;
         }
-        return new DictionaryArray(dictType, BuildIndexArray(dictType.IndexType, indices), buildDict(unique.ToArray()));
+        return new DictionaryArray(dictType, BuildIndexArray(dictType.IndexType, indices), buildDict(CollectionsMarshal.AsSpan(unique)));
     }
 
     private sealed class ByteArrayComparer : IEqualityComparer<byte[]>
@@ -1492,7 +2107,17 @@ internal abstract class ArrowColumn
 
     private sealed class ListColumn : ArrowColumn
     {
-        internal ListColumn(Field field, ArrowColumn itemColumn) : base(field) => _itemColumn = itemColumn;
+        internal ListColumn(Field field, ArrowColumn itemColumn) : base(field)
+        {
+            _itemColumn = itemColumn;
+            var listValueField = ((ListType)field.DataType).ValueField;
+            _cdiField = ReferenceEquals(itemColumn.CdiField, listValueField)
+                ? field
+                : new Field(field.Name, new ListType(itemColumn.CdiField), field.IsNullable, field.Metadata);
+        }
+        internal override Field CdiField => _cdiField;
+        internal override bool SupportsWriteCdi => _itemColumn.SupportsWriteCdi;
+        internal override bool SupportsReadCdi => _itemColumn.SupportsReadCdi;
         internal override int LeafCount => _itemColumn.LeafCount;
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
@@ -1507,6 +2132,15 @@ internal abstract class ArrowColumn
         internal override void Validate(IArrowArray array, int offset, int length)
         {
             CheckArray(array, offset, length);
+            var list = (ListArray)array;
+            if (list.NullCount == 0 && length > 0)
+            {
+                var offsets = list.ValueOffsets;
+                var start = offsets[offset];
+                var count = offsets[offset + length] - start;
+                _itemColumn.Validate(list.Values, start, count);
+                return;
+            }
             for (var i = offset; i < offset + length; ++i) ValidateRow(array, i);
         }
 
@@ -1618,11 +2252,22 @@ internal abstract class ArrowColumn
         }
 
         private readonly ArrowColumn _itemColumn;
+        private readonly Field _cdiField;
     }
 
     private sealed class LargeListColumn : ArrowColumn
     {
-        internal LargeListColumn(Field field, ArrowColumn itemColumn) : base(field) => _itemColumn = itemColumn;
+        internal LargeListColumn(Field field, ArrowColumn itemColumn) : base(field)
+        {
+            _itemColumn = itemColumn;
+            var listValueField = ((LargeListType)field.DataType).ValueField;
+            _cdiField = ReferenceEquals(itemColumn.CdiField, listValueField)
+                ? field
+                : new Field(field.Name, new LargeListType(itemColumn.CdiField), field.IsNullable, field.Metadata);
+        }
+        internal override Field CdiField => _cdiField;
+        internal override bool SupportsWriteCdi => _itemColumn.SupportsWriteCdi;
+        internal override bool SupportsReadCdi => _itemColumn.SupportsReadCdi;
         internal override int LeafCount => _itemColumn.LeafCount;
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
@@ -1637,6 +2282,15 @@ internal abstract class ArrowColumn
         internal override void Validate(IArrowArray array, int offset, int length)
         {
             CheckArray(array, offset, length);
+            var list = (LargeListArray)array;
+            if (list.NullCount == 0 && length > 0)
+            {
+                var offsets = list.ValueOffsets;
+                var start = checked((int)offsets[offset]);
+                var count = checked((int)(offsets[offset + length] - offsets[offset]));
+                _itemColumn.Validate(list.Values, start, count);
+                return;
+            }
             for (var i = offset; i < offset + length; ++i) ValidateRow(array, i);
         }
 
@@ -1748,6 +2402,7 @@ internal abstract class ArrowColumn
         }
 
         private readonly ArrowColumn _itemColumn;
+        private readonly Field _cdiField;
     }
 
     private sealed class FixedSizeListColumn : ArrowColumn
@@ -1757,7 +2412,14 @@ internal abstract class ArrowColumn
             _itemColumn = itemColumn;
             _listSize = ((FixedSizeListType)field.DataType).ListSize;
             if (_listSize <= 0) throw new ArgumentOutOfRangeException(nameof(field), "FixedSizeList size must be positive.");
+            var listValueField = ((FixedSizeListType)field.DataType).ValueField;
+            _cdiField = ReferenceEquals(itemColumn.CdiField, listValueField)
+                ? field
+                : new Field(field.Name, new FixedSizeListType(itemColumn.CdiField, _listSize), field.IsNullable, field.Metadata);
         }
+        internal override Field CdiField => _cdiField;
+        internal override bool SupportsWriteCdi => _itemColumn.SupportsWriteCdi;
+        internal override bool SupportsReadCdi => _itemColumn.SupportsReadCdi;
         internal override int LeafCount => _itemColumn.LeafCount;
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
@@ -1775,6 +2437,11 @@ internal abstract class ArrowColumn
             var fsl = (FixedSizeListArray)array;
             if (fsl.Values.Length < (fsl.Offset + offset + length) * _listSize)
                 throw new ArgumentException($"FixedSizeList values array is shorter than required for '{Field.Name}'.");
+            if (fsl.NullCount == 0 && length > 0)
+            {
+                _itemColumn.Validate(fsl.Values, (fsl.Offset + offset) * _listSize, length * _listSize);
+                return;
+            }
             for (var i = offset; i < offset + length; ++i) ValidateRow(array, i);
         }
 
@@ -1880,6 +2547,7 @@ internal abstract class ArrowColumn
 
         private readonly ArrowColumn _itemColumn;
         private readonly int _listSize;
+        private readonly Field _cdiField;
     }
 
     private sealed class StructColumn : ArrowColumn
@@ -1888,13 +2556,42 @@ internal abstract class ArrowColumn
         {
             if (children.Length == 0) throw new NotSupportedException("Struct columns must contain at least one child field.");
             _children = children;
-            LeafCount = children.Sum(c => c.LeafCount);
+            var leafCount = 0;
+            var supportsWrite = true;
+            var supportsRead = true;
+            var anyChangedCdiField = false;
+            for (var i = 0; i < children.Length; ++i)
+            {
+                leafCount += children[i].LeafCount;
+                supportsWrite &= children[i].SupportsWriteCdi;
+                supportsRead &= children[i].SupportsReadCdi;
+                anyChangedCdiField |= !ReferenceEquals(children[i].CdiField, children[i].Field);
+            }
+            LeafCount = leafCount;
+            SupportsWriteCdi = supportsWrite;
+            SupportsReadCdi = supportsRead;
+            if (!anyChangedCdiField)
+            {
+                _cdiField = field;
+            }
+            else
+            {
+                var cdiChildren = new Field[children.Length];
+                for (var i = 0; i < children.Length; ++i)
+                    cdiChildren[i] = children[i].CdiField;
+                _cdiField = new Field(field.Name, new StructType(cdiChildren), field.IsNullable, field.Metadata);
+            }
         }
+        internal override Field CdiField => _cdiField;
+        internal override bool SupportsWriteCdi { get; }
+        internal override bool SupportsReadCdi { get; }
         internal override int LeafCount { get; }
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
         {
-            var nodes = _children.Select(c => c.CreateSchemaNode(storeDecimalAsInteger, options)).ToArray();
+            var nodes = new Node[_children.Length];
+            for (var i = 0; i < _children.Length; ++i)
+                nodes[i] = _children[i].CreateSchemaNode(storeDecimalAsInteger, options);
             return new GroupNode(Field.Name, Field.IsNullable ? Repetition.Optional : Repetition.Required,
                 nodes, LogicalType.None());
         }
@@ -1906,6 +2603,18 @@ internal abstract class ArrowColumn
             for (var c = 0; c < _children.Length; ++c)
                 if (!SameType(_children[c].Field.DataType, structArray.Fields[c].Data.DataType))
                     throw new ArgumentException($"Struct child field '{_children[c].Field.Name}' does not match.");
+            if (structArray.NullCount == 0 && length > 0)
+            {
+                for (var c = 0; c < _children.Length; ++c)
+                {
+                    var childArr = structArray.Fields[c];
+                    var childOffset = childArr.Offset == 0 && structArray.Offset != 0 && childArr.Length >= structArray.Offset + structArray.Length
+                        ? structArray.Offset + offset
+                        : offset;
+                    _children[c].Validate(childArr, childOffset, length);
+                }
+                return;
+            }
             for (var i = offset; i < offset + length; ++i)
                 ValidateRow(structArray, i);
         }
@@ -1959,8 +2668,13 @@ internal abstract class ArrowColumn
             }
         }
 
-        internal override ArrowColumnBuilder CreateBuilder() =>
-            new Builder(Field, _children, _children.Select(c => c.CreateBuilder()).ToArray());
+        internal override ArrowColumnBuilder CreateBuilder()
+        {
+            var builders = new ArrowColumnBuilder[_children.Length];
+            for (var i = 0; i < _children.Length; ++i)
+                builders[i] = _children[i].CreateBuilder();
+            return new Builder(Field, _children, builders);
+        }
 
         private sealed class Builder : ArrowColumnBuilder
         {
@@ -2004,9 +2718,14 @@ internal abstract class ArrowColumn
                 ++_length;
                 for (var c = 0; c < _builders.Length; ++c) _builders[c].AppendNullSlot();
             }
-            internal override IArrowArray Build() =>
-                new StructArray(_field.DataType, _length, _builders.Select(b => b.Build()).ToArray(),
+            internal override IArrowArray Build()
+            {
+                var builtChildren = new IArrowArray[_builders.Length];
+                for (var i = 0; i < _builders.Length; ++i)
+                    builtChildren[i] = _builders[i].Build();
+                return new StructArray(_field.DataType, _length, builtChildren,
                     _nulls == 0 ? ArrowBuffer.Empty : _validity.Build(), _nulls, 0);
+            }
             private readonly Field _field;
             private readonly ArrowColumn[] _children;
             private readonly ArrowColumnBuilder[] _builders;
@@ -2016,6 +2735,7 @@ internal abstract class ArrowColumn
         }
 
         private readonly ArrowColumn[] _children;
+        private readonly Field _cdiField;
     }
 
     private sealed class MapColumn : ArrowColumn
@@ -2026,7 +2746,16 @@ internal abstract class ArrowColumn
             _keyColumn = keyColumn;
             _valueColumn = valueColumn;
             LeafCount = keyColumn.LeafCount + valueColumn.LeafCount;
+            var mapType = (MapType)field.DataType;
+            var keyCdi = keyColumn.CdiField.IsNullable
+                ? new Field(keyColumn.CdiField.Name, keyColumn.CdiField.DataType, nullable: false, keyColumn.CdiField.Metadata)
+                : keyColumn.CdiField;
+            var kvField = new Field(_entriesName, new StructType(new[] { keyCdi, valueColumn.CdiField }), nullable: false, mapType.Fields[0].Metadata);
+            _cdiField = new Field(field.Name, new MapType(kvField, mapType.KeySorted), field.IsNullable, field.Metadata);
         }
+        internal override Field CdiField => _cdiField;
+        internal override bool SupportsWriteCdi => _keyColumn.SupportsWriteCdi && _valueColumn.SupportsWriteCdi;
+        internal override bool SupportsReadCdi => _keyColumn.SupportsReadCdi && _valueColumn.SupportsReadCdi;
         internal override int LeafCount { get; }
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
@@ -2039,16 +2768,33 @@ internal abstract class ArrowColumn
                 new[] { kvGroup }, LogicalType.Map());
         }
 
-        private static Node RenameNode(Node node, string name, Repetition repetition) => node switch
+        private static Node RenameNode(Node node, string name, Repetition repetition)
         {
-            PrimitiveNode p => new PrimitiveNode(name, repetition, p.LogicalType.Clone(), p.PhysicalType, p.TypeLength > 0 ? p.TypeLength : 0, p.FieldId),
-            GroupNode g => new GroupNode(name, repetition, g.Fields.Select(f => f.DeepClone()).ToArray(), g.LogicalType.Clone(), g.FieldId),
-            _ => throw new NotSupportedException()
-        };
+            if (node is PrimitiveNode p)
+                return new PrimitiveNode(name, repetition, p.LogicalType.Clone(), p.PhysicalType, p.TypeLength > 0 ? p.TypeLength : 0, p.FieldId);
+            if (node is GroupNode g)
+            {
+                var clonedFields = new Node[g.FieldCount];
+                for (var i = 0; i < clonedFields.Length; ++i)
+                    clonedFields[i] = g.Field(i).DeepClone();
+                return new GroupNode(name, repetition, clonedFields, g.LogicalType.Clone(), g.FieldId);
+            }
+            throw new NotSupportedException();
+        }
 
         internal override void Validate(IArrowArray array, int offset, int length)
         {
             CheckArray(array, offset, length);
+            var map = (MapArray)array;
+            if (map.NullCount == 0 && length > 0)
+            {
+                var offsets = map.ValueOffsets;
+                var start = offsets[offset];
+                var count = offsets[offset + length] - start;
+                _keyColumn.Validate(map.Keys, start, count);
+                _valueColumn.Validate(map.Values, start, count);
+                return;
+            }
             for (var i = offset; i < offset + length; ++i) ValidateRow(array, i);
         }
 
@@ -2187,5 +2933,6 @@ internal abstract class ArrowColumn
         private readonly string _entriesName;
         private readonly ArrowColumn _keyColumn;
         private readonly ArrowColumn _valueColumn;
+        private readonly Field _cdiField;
     }
 }

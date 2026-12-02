@@ -1,6 +1,6 @@
 use std::io::{self, Write};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use arrow_array::{
     Array, ArrayRef, Decimal32Array, Decimal64Array, Decimal128Array, FixedSizeListArray,
@@ -9,14 +9,21 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, FieldRef, Schema};
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use parquet::arrow::arrow_writer::{ArrowWriter, ArrowWriterOptions};
+use parquet::arrow::arrow_writer::{
+    ArrowColumnChunk, ArrowColumnWriter, ArrowRowGroupWriterFactory, ArrowWriter,
+    ArrowWriterOptions, PageKey, PageStore, PageStoreArgs, PageStoreFactory, compute_leaves,
+};
+use parquet::column::writer::ColumnCloseResult;
 use parquet::encryption::encrypt::FileEncryptionProperties;
 use parquet::file::metadata::{KeyValue, ParquetMetaData};
 use parquet::file::properties::WriterPropertiesPtr;
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::types::{SchemaDescriptor, Type};
 
-use crate::column_writer::{ColumnWriter, EncodedColumn, EncodedColumnData};
+use crate::column_writer::{
+    ColumnWriter, EncodedColumn, EncodedColumnData, IN_MEMORY_SPILL_THRESHOLD_BYTES,
+    MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES,
+};
 use crate::error::{Error, Result};
 use crate::schema::PsrType;
 use crate::writer_properties::{ColumnOptions, PsrOptions, WriterAdvancedOptions};
@@ -264,10 +271,300 @@ fn encrypted_array(array: &ArrayRef, field: &Field) -> Result<ArrayRef> {
     Ok(Arc::clone(array))
 }
 
+#[derive(Debug)]
+struct SpillingPageStore {
+    state: SpillingPageStoreState,
+    staged_bytes: Arc<AtomicU64>,
+    resident_bytes: Arc<AtomicUsize>,
+    row_group_memory_bytes: Arc<AtomicUsize>,
+}
+
+#[derive(Debug)]
+enum SpillingPageStoreState {
+    Memory {
+        pages: Vec<Option<Bytes>>,
+        allow_spill: bool,
+        spill_threshold_bytes: usize,
+        row_group_max_memory_bytes: usize,
+    },
+    Spilled {
+        file: tempfile::NamedTempFile,
+        end: u64,
+        locs: Vec<(u64, usize)>,
+    },
+}
+
+impl Drop for SpillingPageStore {
+    fn drop(&mut self) {
+        let resident = self.resident_bytes.swap(0, Ordering::Relaxed);
+        if resident > 0 {
+            self.row_group_memory_bytes
+                .fetch_sub(resident, Ordering::Relaxed);
+        }
+    }
+}
+
+impl PageStore for SpillingPageStore {
+    fn put(&mut self, value: Bytes) -> parquet::errors::Result<PageKey> {
+        self.staged_bytes
+            .fetch_add(value.len() as u64, Ordering::Relaxed);
+        match &mut self.state {
+            SpillingPageStoreState::Memory {
+                pages,
+                allow_spill,
+                spill_threshold_bytes,
+                row_group_max_memory_bytes,
+            } => {
+                let current_resident = self.resident_bytes.load(Ordering::Relaxed);
+                let exceeds_column_limit = current_resident
+                    .checked_add(value.len())
+                    .is_none_or(|total| total > *spill_threshold_bytes);
+                let exceeds_row_group_limit = self
+                    .row_group_memory_bytes
+                    .load(Ordering::Relaxed)
+                    .checked_add(value.len())
+                    .is_none_or(|total| total > *row_group_max_memory_bytes);
+                if *allow_spill && (exceeds_column_limit || exceeds_row_group_limit) {
+                    let mut file = tempfile::NamedTempFile::new()?;
+                    let mut end = 0u64;
+                    let mut locs = Vec::with_capacity(pages.len() + 1);
+                    for page in pages.drain(..) {
+                        if let Some(bytes) = page {
+                            file.write_all(&bytes)?;
+                            locs.push((end, bytes.len()));
+                            end += bytes.len() as u64;
+                        } else {
+                            locs.push((0, 0));
+                        }
+                    }
+                    let released = self.resident_bytes.swap(0, Ordering::Relaxed);
+                    if released > 0 {
+                        self.row_group_memory_bytes
+                            .fetch_sub(released, Ordering::Relaxed);
+                    }
+                    file.write_all(&value)?;
+                    let key = PageKey::new(locs.len() as u64);
+                    locs.push((end, value.len()));
+                    end += value.len() as u64;
+                    self.state = SpillingPageStoreState::Spilled { file, end, locs };
+                    Ok(key)
+                } else {
+                    let key = PageKey::new(pages.len() as u64);
+                    self.resident_bytes
+                        .fetch_add(value.len(), Ordering::Relaxed);
+                    self.row_group_memory_bytes
+                        .fetch_add(value.len(), Ordering::Relaxed);
+                    pages.push(Some(value));
+                    Ok(key)
+                }
+            }
+            SpillingPageStoreState::Spilled { file, end, locs } => {
+                use std::io::Seek;
+                file.seek(std::io::SeekFrom::Start(*end))?;
+                file.write_all(&value)?;
+                let key = PageKey::new(locs.len() as u64);
+                locs.push((*end, value.len()));
+                *end += value.len() as u64;
+                Ok(key)
+            }
+        }
+    }
+
+    fn take(&mut self, key: PageKey) -> parquet::errors::Result<Bytes> {
+        match &mut self.state {
+            SpillingPageStoreState::Memory { pages, .. } => {
+                let bytes = pages
+                    .get_mut(key.get() as usize)
+                    .and_then(Option::take)
+                    .ok_or_else(|| {
+                        parquet::errors::ParquetError::General(
+                            "missing page in memory page store".into(),
+                        )
+                    })?;
+                self.resident_bytes
+                    .fetch_sub(bytes.len(), Ordering::Relaxed);
+                self.row_group_memory_bytes
+                    .fetch_sub(bytes.len(), Ordering::Relaxed);
+                Ok(bytes)
+            }
+            SpillingPageStoreState::Spilled { file, locs, .. } => {
+                use std::io::{Read, Seek};
+                let &(offset, len) = locs.get(key.get() as usize).ok_or_else(|| {
+                    parquet::errors::ParquetError::General(
+                        "missing page in spilled page store".into(),
+                    )
+                })?;
+                let mut buffer = vec![0u8; len];
+                file.seek(std::io::SeekFrom::Start(offset))?;
+                file.read_exact(&mut buffer)?;
+                Ok(Bytes::from(buffer))
+            }
+        }
+    }
+
+    fn memory_size(&self) -> usize {
+        self.resident_bytes.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug)]
+struct SharedPageStoreFactoryState {
+    allow_spill: bool,
+    row_group_memory_bytes: Arc<AtomicUsize>,
+    created_handles: Vec<(Arc<AtomicU64>, Arc<AtomicUsize>)>,
+}
+
+#[derive(Debug)]
+struct SharedPageStoreFactory {
+    state: Mutex<SharedPageStoreFactoryState>,
+}
+
+impl SharedPageStoreFactory {
+    fn new(allow_spill: bool, row_group_memory_bytes: Arc<AtomicUsize>) -> Self {
+        Self {
+            state: Mutex::new(SharedPageStoreFactoryState {
+                allow_spill,
+                row_group_memory_bytes,
+                created_handles: Vec::new(),
+            }),
+        }
+    }
+
+    fn prepare(&self, row_group_memory_bytes: Arc<AtomicUsize>) -> Result<()> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| Error::State("page store factory lock poisoned".into()))?;
+        guard.row_group_memory_bytes = row_group_memory_bytes;
+        guard.created_handles.clear();
+        Ok(())
+    }
+
+    fn take_handles(&self) -> Result<Vec<(Arc<AtomicU64>, Arc<AtomicUsize>)>> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| Error::State("page store factory lock poisoned".into()))?;
+        Ok(std::mem::take(&mut guard.created_handles))
+    }
+}
+
+impl PageStoreFactory for SharedPageStoreFactory {
+    fn create(&self, _args: &PageStoreArgs<'_>) -> parquet::errors::Result<Box<dyn PageStore>> {
+        let mut guard = self.state.lock().map_err(|_| {
+            parquet::errors::ParquetError::General("page store factory lock poisoned".into())
+        })?;
+        let staged_bytes = Arc::new(AtomicU64::new(0));
+        let resident_bytes = Arc::new(AtomicUsize::new(0));
+        guard
+            .created_handles
+            .push((Arc::clone(&staged_bytes), Arc::clone(&resident_bytes)));
+        Ok(Box::new(SpillingPageStore {
+            state: SpillingPageStoreState::Memory {
+                pages: Vec::new(),
+                allow_spill: guard.allow_spill,
+                spill_threshold_bytes: IN_MEMORY_SPILL_THRESHOLD_BYTES,
+                row_group_max_memory_bytes: MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES,
+            },
+            staged_bytes,
+            resident_bytes,
+            row_group_memory_bytes: Arc::clone(&guard.row_group_memory_bytes),
+        }))
+    }
+}
+
+struct ActiveArrowColumn {
+    writer: ArrowColumnWriter,
+    rows: u64,
+    max_rows: u64,
+    staged_bytes: Arc<AtomicU64>,
+    resident_bytes: Arc<AtomicUsize>,
+}
+
+impl ActiveArrowColumn {
+    fn total_bytes_written(&self) -> u64 {
+        self.writer.get_estimated_total_bytes() as u64
+    }
+
+    fn total_compressed_bytes(&self) -> u64 {
+        self.staged_bytes.load(Ordering::Relaxed)
+    }
+
+    fn staged_bytes(&self) -> u64 {
+        self.staged_bytes.load(Ordering::Relaxed)
+    }
+
+    fn staged_uncompressed_bytes(&self) -> u64 {
+        self.writer.get_estimated_total_bytes() as u64
+    }
+
+    fn estimated_in_progress_bytes(&self) -> u64 {
+        self.writer.get_estimated_total_bytes() as u64
+    }
+
+    fn estimated_memory_bytes(&self) -> u64 {
+        (self.writer.memory_size() + self.resident_bytes.load(Ordering::Relaxed)) as u64
+    }
+}
+
+struct ClosedArrowColumn {
+    chunk: ArrowColumnChunk,
+    resident_bytes: Arc<AtomicUsize>,
+}
+
+impl ClosedArrowColumn {
+    fn rows_written(&self) -> u64 {
+        self.chunk.close().rows_written
+    }
+
+    fn uncompressed_bytes(&self) -> u64 {
+        self.chunk.close().metadata.uncompressed_size().max(0) as u64
+    }
+
+    fn compressed_bytes(&self) -> u64 {
+        self.chunk.close().bytes_written
+    }
+
+    fn estimated_in_progress_bytes(&self) -> u64 {
+        self.chunk.close().bytes_written
+    }
+
+    fn estimated_memory_bytes(&self) -> u64 {
+        self.resident_bytes.load(Ordering::Relaxed) as u64
+    }
+}
+
+enum FinishedChunk {
+    Encoded(EncodedColumn),
+    Arrow(ArrowColumnChunk),
+}
+
+impl FinishedChunk {
+    fn result(&self) -> &ColumnCloseResult {
+        match self {
+            Self::Encoded(encoded) => &encoded.result,
+            Self::Arrow(chunk) => chunk.close(),
+        }
+    }
+}
+
+fn count_parquet_leaves(node: &Type) -> usize {
+    if node.is_primitive() {
+        1
+    } else {
+        node.get_fields()
+            .iter()
+            .map(|child| count_parquet_leaves(child))
+            .sum()
+    }
+}
+
 enum ColumnSlot {
     Unopened,
     Active(Box<ColumnWriter>),
+    ActiveArrow(Box<ActiveArrowColumn>),
     Closed(Box<EncodedColumn>),
+    ClosedArrow(Box<ClosedArrowColumn>),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -294,6 +591,10 @@ pub(crate) struct ParquetFileWriter {
     max_statistics_size: u64,
     in_memory_staging: bool,
     encrypted_schema: Option<Arc<Schema>>,
+    top_level_leaf_ranges: Vec<(usize, usize, Arc<Type>)>,
+    arrow_field_factories: Vec<Option<(DataType, bool, ArrowRowGroupWriterFactory)>>,
+    page_store_factory: Arc<SharedPageStoreFactory>,
+    row_group_memory_bytes: Arc<AtomicUsize>,
     slots: Vec<ColumnSlot>,
     closed_row_group_bytes: std::collections::HashMap<u64, u64>,
     peak_memory_bytes: AtomicU64,
@@ -455,6 +756,22 @@ impl ParquetFileWriter {
             OutputBackend::Serialized(file)
         };
 
+        let in_memory_staging = encryption.is_some();
+        let mut top_level_leaf_ranges = Vec::with_capacity(schema.get_fields().len());
+        let mut leaf_cursor = 0usize;
+        for top_field in schema.get_fields() {
+            let count = count_parquet_leaves(top_field);
+            top_level_leaf_ranges.push((leaf_cursor, leaf_cursor + count, Arc::clone(top_field)));
+            leaf_cursor += count;
+        }
+        let mut arrow_field_factories = Vec::with_capacity(top_level_leaf_ranges.len());
+        arrow_field_factories.resize_with(top_level_leaf_ranges.len(), || None);
+        let row_group_memory_bytes = Arc::new(AtomicUsize::new(0));
+        let page_store_factory = Arc::new(SharedPageStoreFactory::new(
+            !in_memory_staging,
+            Arc::clone(&row_group_memory_bytes),
+        ));
+
         Ok(Self {
             file: Some(file),
             closed_metadata: None,
@@ -465,8 +782,12 @@ impl ParquetFileWriter {
             write_page_checksum: options.page_checksum != 0,
             size_statistics_level: options.size_statistics_level,
             max_statistics_size: options.max_statistics_size,
-            in_memory_staging: encryption.is_some(),
+            in_memory_staging,
             encrypted_schema,
+            top_level_leaf_ranges,
+            arrow_field_factories,
+            page_store_factory,
+            row_group_memory_bytes,
             slots: Vec::new(),
             closed_row_group_bytes: std::collections::HashMap::new(),
             peak_memory_bytes: AtomicU64::new(0),
@@ -532,14 +853,24 @@ impl ParquetFileWriter {
         }
     }
 
+    fn active_arrow_column_mut(&mut self, index: usize) -> Result<&mut ActiveArrowColumn> {
+        match self.slots.get_mut(index) {
+            Some(ColumnSlot::ActiveArrow(writer)) => Ok(writer),
+            _ => Err(Error::State("no active column".into())),
+        }
+    }
+
     fn open_slot(&mut self, index: usize) -> Result<()> {
         let descriptor = self.schema_descriptor.column(index);
         let properties = Arc::clone(&self.column_properties);
-        let writer = ColumnWriter::new(
+        let writer = ColumnWriter::new_with_row_group_budget(
             descriptor,
             properties,
             self.in_memory_staging,
             self.write_page_checksum && !self.in_memory_staging,
+            crate::column_writer::IN_MEMORY_SPILL_THRESHOLD_BYTES,
+            Arc::clone(&self.row_group_memory_bytes),
+            crate::column_writer::MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES,
         )?;
         self.slots[index] = ColumnSlot::Active(Box::new(writer));
         self.record_peak_memory();
@@ -549,20 +880,37 @@ impl ParquetFileWriter {
     fn close_slot(&mut self, index: usize) -> Result<u64> {
         match &self.slots[index] {
             ColumnSlot::Closed(encoded) => return Ok(encoded.result.bytes_written),
+            ColumnSlot::ClosedArrow(closed) => return Ok(closed.compressed_bytes()),
             ColumnSlot::Unopened => return Err(Error::State("column writer is stale".into())),
-            ColumnSlot::Active(_) => {}
+            ColumnSlot::Active(_) | ColumnSlot::ActiveArrow(_) => {}
         }
         self.record_peak_memory();
-        let ColumnSlot::Active(writer) =
-            std::mem::replace(&mut self.slots[index], ColumnSlot::Unopened)
-        else {
-            unreachable!();
-        };
-        let encoded = self.finish_column(index, *writer)?;
-        let bytes_written = encoded.result.bytes_written;
-        self.slots[index] = ColumnSlot::Closed(Box::new(encoded));
-        self.record_peak_memory();
-        Ok(bytes_written)
+        match std::mem::replace(&mut self.slots[index], ColumnSlot::Unopened) {
+            ColumnSlot::Active(writer) => {
+                let encoded = self.finish_column(index, *writer)?;
+                let bytes_written = encoded.result.bytes_written;
+                self.slots[index] = ColumnSlot::Closed(Box::new(encoded));
+                self.record_peak_memory();
+                Ok(bytes_written)
+            }
+            ColumnSlot::ActiveArrow(active) => {
+                let ActiveArrowColumn {
+                    writer,
+                    resident_bytes,
+                    ..
+                } = *active;
+                let mut chunk = writer.close()?;
+                self.apply_close_result_policies(index, chunk.close_mut())?;
+                let bytes_written = chunk.close().bytes_written;
+                self.slots[index] = ColumnSlot::ClosedArrow(Box::new(ClosedArrowColumn {
+                    chunk,
+                    resident_bytes,
+                }));
+                self.record_peak_memory();
+                Ok(bytes_written)
+            }
+            _ => unreachable!(),
+        }
     }
 
     pub(crate) fn append_row_group(&mut self) -> Result<u64> {
@@ -574,6 +922,7 @@ impl ParquetFileWriter {
         self.row_group_open = true;
         self.column_index = 0;
         self.current_column = None;
+        self.row_group_memory_bytes.store(0, Ordering::Relaxed);
         self.slots = (0..self.schema_descriptor.num_columns())
             .map(|_| ColumnSlot::Unopened)
             .collect();
@@ -591,7 +940,10 @@ impl ParquetFileWriter {
             ));
         }
         if let Some(current) = self.current_column
-            && matches!(self.slots.get(current), Some(ColumnSlot::Active(_)))
+            && matches!(
+                self.slots.get(current),
+                Some(ColumnSlot::Active(_) | ColumnSlot::ActiveArrow(_))
+            )
         {
             self.close_slot(current)?;
         }
@@ -619,8 +971,10 @@ impl ParquetFileWriter {
             return Err(Error::State("row group writer is stale".into()));
         }
         let index = index as usize;
-        if let Some(ColumnSlot::Closed(encoded)) = self.slots.get(index) {
-            return Ok(encoded.result.bytes_written);
+        match self.slots.get(index) {
+            Some(ColumnSlot::Closed(encoded)) => return Ok(encoded.result.bytes_written),
+            Some(ColumnSlot::ClosedArrow(closed)) => return Ok(closed.compressed_bytes()),
+            _ => {}
         }
         self.check_generation(generation)?;
         if index >= self.slots.len() {
@@ -641,8 +995,15 @@ impl ParquetFileWriter {
                             bytes_written += writer.total_bytes_written();
                             compressed_bytes += writer.total_compressed_bytes();
                         }
+                        ColumnSlot::ActiveArrow(writer) => {
+                            bytes_written += writer.total_bytes_written();
+                            compressed_bytes += writer.total_compressed_bytes();
+                        }
                         ColumnSlot::Closed(encoded) => {
                             bytes_written += encoded.result.bytes_written;
+                        }
+                        ColumnSlot::ClosedArrow(closed) => {
+                            bytes_written += closed.compressed_bytes();
                         }
                     }
                 }
@@ -654,7 +1015,12 @@ impl ParquetFileWriter {
                     writer.total_bytes_written(),
                     writer.total_compressed_bytes(),
                 )),
+                Some(ColumnSlot::ActiveArrow(writer)) => Ok((
+                    writer.total_bytes_written(),
+                    writer.total_compressed_bytes(),
+                )),
                 Some(ColumnSlot::Closed(encoded)) => Ok((encoded.result.bytes_written, 0)),
+                Some(ColumnSlot::ClosedArrow(closed)) => Ok((closed.compressed_bytes(), 0)),
             };
         }
         if let Some(&bytes_written) = self.closed_row_group_bytes.get(&generation) {
@@ -687,12 +1053,26 @@ impl ParquetFileWriter {
                     estimated_memory_bytes =
                         estimated_memory_bytes.saturating_add(writer.estimated_memory_bytes());
                 }
+                ColumnSlot::ActiveArrow(writer) => {
+                    in_progress_rows = in_progress_rows.max(writer.rows);
+                    estimated_in_progress_bytes = estimated_in_progress_bytes
+                        .saturating_add(writer.estimated_in_progress_bytes());
+                    estimated_memory_bytes =
+                        estimated_memory_bytes.saturating_add(writer.estimated_memory_bytes());
+                }
                 ColumnSlot::Closed(encoded) => {
                     in_progress_rows = in_progress_rows.max(encoded.rows_written());
                     estimated_in_progress_bytes = estimated_in_progress_bytes
                         .saturating_add(encoded.estimated_in_progress_bytes());
                     estimated_memory_bytes =
                         estimated_memory_bytes.saturating_add(encoded.estimated_memory_bytes());
+                }
+                ColumnSlot::ClosedArrow(closed) => {
+                    in_progress_rows = in_progress_rows.max(closed.rows_written());
+                    estimated_in_progress_bytes = estimated_in_progress_bytes
+                        .saturating_add(closed.estimated_in_progress_bytes());
+                    estimated_memory_bytes =
+                        estimated_memory_bytes.saturating_add(closed.estimated_memory_bytes());
                 }
             }
         }
@@ -765,11 +1145,22 @@ impl ParquetFileWriter {
                             active_uncompressed.saturating_add(writer.staged_uncompressed_bytes());
                         active_compressed = active_compressed.saturating_add(writer.staged_bytes());
                     }
+                    ColumnSlot::ActiveArrow(writer) => {
+                        active_uncompressed =
+                            active_uncompressed.saturating_add(writer.staged_uncompressed_bytes());
+                        active_compressed = active_compressed.saturating_add(writer.staged_bytes());
+                    }
                     ColumnSlot::Closed(encoded) => {
                         active_uncompressed =
                             active_uncompressed.saturating_add(encoded.uncompressed_bytes());
                         active_compressed =
                             active_compressed.saturating_add(encoded.compressed_bytes());
+                    }
+                    ColumnSlot::ClosedArrow(closed) => {
+                        active_uncompressed =
+                            active_uncompressed.saturating_add(closed.uncompressed_bytes());
+                        active_compressed =
+                            active_compressed.saturating_add(closed.compressed_bytes());
                     }
                 }
             }
@@ -946,6 +1337,126 @@ impl ParquetFileWriter {
         Ok(location.column_count as u32)
     }
 
+    pub(crate) fn write_arrow_column(
+        &mut self,
+        generation: u64,
+        first_column_index: usize,
+        field: &Field,
+        array: &ArrayRef,
+    ) -> Result<(u32, u64)> {
+        self.check_generation(generation)?;
+        if !field.is_nullable() && array.null_count() > 0 {
+            return Err(Error::Argument(
+                "required column cannot contain null values".into(),
+            ));
+        }
+        let top_idx = self
+            .top_level_leaf_ranges
+            .iter()
+            .position(|&(start, _, _)| start == first_column_index)
+            .ok_or_else(|| Error::Argument("column index is out of range".into()))?;
+        let (expected_start, expected_end, _) = self.top_level_leaf_ranges[top_idx];
+        let leaves = compute_leaves(field, array)?;
+        let leaf_count = leaves.len();
+        if expected_start + leaf_count != expected_end {
+            return Err(Error::Argument(
+                "Arrow field leaf count does not match Parquet schema".into(),
+            ));
+        }
+
+        if matches!(
+            self.slots.get(first_column_index),
+            Some(ColumnSlot::Unopened)
+        ) {
+            if self.slots[expected_start..expected_end]
+                .iter()
+                .any(|slot| !matches!(slot, ColumnSlot::Unopened))
+            {
+                return Err(Error::State("column writer is stale".into()));
+            }
+            let needs_rebuild = match &self.arrow_field_factories[top_idx] {
+                Some((cached_type, cached_nullable, _)) => {
+                    cached_type != field.data_type() || *cached_nullable != field.is_nullable()
+                }
+                None => true,
+            };
+            if needs_rebuild {
+                let top_parquet_type = Arc::clone(&self.top_level_leaf_ranges[top_idx].2);
+                let sub_root = Arc::new(
+                    Type::group_type_builder(self.schema.name())
+                        .with_fields(vec![top_parquet_type])
+                        .build()?,
+                );
+                let sub_arrow_schema = Arc::new(Schema::new(vec![field.clone()]));
+                let temp_file_writer = SerializedFileWriter::new(
+                    io::sink(),
+                    sub_root,
+                    Arc::clone(&self.column_properties),
+                )?;
+                let factory =
+                    ArrowRowGroupWriterFactory::try_new(&temp_file_writer, sub_arrow_schema)?
+                        .with_page_store_factory(
+                            Arc::clone(&self.page_store_factory) as Arc<dyn PageStoreFactory>
+                        );
+                self.arrow_field_factories[top_idx] =
+                    Some((field.data_type().clone(), field.is_nullable(), factory));
+            }
+            self.page_store_factory
+                .prepare(Arc::clone(&self.row_group_memory_bytes))?;
+            let (_, _, factory) = self.arrow_field_factories[top_idx]
+                .as_ref()
+                .ok_or_else(|| Error::State("arrow field factory missing".into()))?;
+            let writers = factory.create_column_writers(0)?;
+            let handles = self.page_store_factory.take_handles()?;
+            if writers.len() != leaf_count || handles.len() != leaf_count {
+                return Err(Error::State(
+                    "Arrow column writer count does not match leaf count".into(),
+                ));
+            }
+            let max_rows = self
+                .column_properties
+                .max_row_group_row_count()
+                .unwrap_or(usize::MAX) as u64;
+            for ((offset, writer), (staged_bytes, resident_bytes)) in
+                writers.into_iter().enumerate().zip(handles)
+            {
+                self.slots[expected_start + offset] =
+                    ColumnSlot::ActiveArrow(Box::new(ActiveArrowColumn {
+                        writer,
+                        rows: 0,
+                        max_rows,
+                        staged_bytes,
+                        resident_bytes,
+                    }));
+            }
+            if self.column_index == expected_start {
+                self.column_index = expected_end;
+            }
+        }
+
+        let batch_rows = array.len() as u64;
+        for col_index in expected_start..expected_end {
+            let active = self.active_arrow_column_mut(col_index)?;
+            if active
+                .rows
+                .checked_add(batch_rows)
+                .is_none_or(|total| total > active.max_rows)
+            {
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "maximum row group length exceeded".into(),
+                )));
+            }
+        }
+        for (offset, leaf) in leaves.into_iter().enumerate() {
+            let active = self.active_arrow_column_mut(expected_start + offset)?;
+            active.writer.write(&leaf)?;
+            active.rows += batch_rows;
+        }
+        self.current_column = Some(expected_end - 1);
+        self.record_peak_memory();
+        Ok((leaf_count as u32, batch_rows))
+    }
+
     fn check_batch(&self, generation: u64, index: u32, count: usize, levels: &[i16]) -> Result<()> {
         self.check_generation(generation)?;
         let index = index as usize;
@@ -995,7 +1506,10 @@ impl ParquetFileWriter {
             return Err(Error::State("row group is missing columns".into()));
         }
         for index in 0..self.slots.len() {
-            if matches!(self.slots[index], ColumnSlot::Active(_)) {
+            if matches!(
+                self.slots[index],
+                ColumnSlot::Active(_) | ColumnSlot::ActiveArrow(_)
+            ) {
                 self.close_slot(index)?;
             }
         }
@@ -1003,15 +1517,22 @@ impl ParquetFileWriter {
         let mut chunks = Vec::with_capacity(self.slots.len());
         for slot in std::mem::take(&mut self.slots) {
             match slot {
-                ColumnSlot::Closed(chunk) => chunks.push(*chunk),
+                ColumnSlot::Closed(chunk) => chunks.push(FinishedChunk::Encoded(*chunk)),
+                ColumnSlot::ClosedArrow(closed) => chunks.push(FinishedChunk::Arrow(closed.chunk)),
                 _ => return Err(Error::State("row group is missing columns".into())),
             }
         }
-        let rows = chunks[0].result.rows_written;
-        if chunks.iter().any(|chunk| chunk.result.rows_written != rows) {
+        let rows = chunks[0].result().rows_written;
+        if chunks
+            .iter()
+            .any(|chunk| chunk.result().rows_written != rows)
+        {
             return Err(Error::State("column row counts do not match".into()));
         }
-        let total_bytes: u64 = chunks.iter().map(|chunk| chunk.result.bytes_written).sum();
+        let total_bytes: u64 = chunks
+            .iter()
+            .map(|chunk| chunk.result().bytes_written)
+            .sum();
         match self
             .file
             .as_mut()
@@ -1020,12 +1541,17 @@ impl ParquetFileWriter {
             OutputBackend::Serialized(file) => {
                 let mut group = file.next_row_group()?;
                 for chunk in chunks {
-                    match chunk.data {
-                        EncodedColumnData::File(staged) => {
-                            group.append_column(staged.as_file(), chunk.result)?
-                        }
-                        EncodedColumnData::Memory(bytes) => {
-                            group.append_column(&bytes, chunk.result)?
+                    match chunk {
+                        FinishedChunk::Encoded(chunk) => match chunk.data {
+                            EncodedColumnData::File(staged) => {
+                                group.append_column(staged.as_file(), chunk.result)?
+                            }
+                            EncodedColumnData::Memory(bytes) => {
+                                group.append_column(&bytes, chunk.result)?
+                            }
+                        },
+                        FinishedChunk::Arrow(chunk) => {
+                            chunk.append_to_row_group(&mut group)?;
                         }
                     }
                 }
@@ -1048,12 +1574,17 @@ impl ParquetFileWriter {
                 )?;
                 let mut scratch_group = scratch_writer.next_row_group()?;
                 for chunk in chunks {
-                    match chunk.data {
-                        EncodedColumnData::File(file) => {
-                            scratch_group.append_column(file.as_file(), chunk.result)?
-                        }
-                        EncodedColumnData::Memory(bytes) => {
-                            scratch_group.append_column(&bytes, chunk.result)?
+                    match chunk {
+                        FinishedChunk::Encoded(chunk) => match chunk.data {
+                            EncodedColumnData::File(file) => {
+                                scratch_group.append_column(file.as_file(), chunk.result)?
+                            }
+                            EncodedColumnData::Memory(bytes) => {
+                                scratch_group.append_column(&bytes, chunk.result)?
+                            }
+                        },
+                        FinishedChunk::Arrow(chunk) => {
+                            chunk.append_to_row_group(&mut scratch_group)?;
                         }
                     }
                 }
@@ -1092,13 +1623,22 @@ impl ParquetFileWriter {
 
     fn finish_column(&self, index: usize, column: ColumnWriter) -> Result<EncodedColumn> {
         let mut encoded = column.close()?;
+        self.apply_close_result_policies(index, &mut encoded.result)?;
+        Ok(encoded)
+    }
+
+    fn apply_close_result_policies(
+        &self,
+        index: usize,
+        result: &mut ColumnCloseResult,
+    ) -> Result<()> {
         if !self.page_indexes[index] {
             // parquet-rs enables offset indexes globally; suppress both indexes here.
-            encoded.result.column_index = None;
-            encoded.result.offset_index = None;
+            result.column_index = None;
+            result.offset_index = None;
         }
         if self.max_statistics_size == 0
-            && let Some(stats) = encoded.result.metadata.statistics().cloned()
+            && let Some(stats) = result.metadata.statistics().cloned()
         {
             use parquet::file::statistics::{Statistics as FStats, ValueStatistics};
             let stripped = match stats {
@@ -1116,18 +1656,18 @@ impl ParquetFileWriter {
                 _ => None,
             };
             if let Some(stripped) = stripped {
-                encoded.result.metadata = encoded
-                    .result
+                result.metadata = result
                     .metadata
+                    .clone()
                     .into_builder()
                     .set_statistics(stripped)
                     .build()?;
             }
         }
         if self.size_statistics_level == 0 {
-            encoded.result.metadata = encoded
-                .result
+            result.metadata = result
                 .metadata
+                .clone()
                 .into_builder()
                 .set_unencoded_byte_array_data_bytes(None)
                 .set_repetition_level_histogram(None)
@@ -1135,14 +1675,14 @@ impl ParquetFileWriter {
                 .build()?;
         }
         if self.size_statistics_level < 2 {
-            if let Some(ref mut offset_index) = encoded.result.offset_index {
+            if let Some(ref mut offset_index) = result.offset_index {
                 offset_index.unencoded_byte_array_data_bytes = None;
             }
-            if let Some(column_index) = encoded.result.column_index.take() {
-                encoded.result.column_index = Some(strip_column_index_histograms(column_index)?);
+            if let Some(column_index) = result.column_index.take() {
+                result.column_index = Some(strip_column_index_histograms(column_index)?);
             }
         }
-        Ok(encoded)
+        Ok(())
     }
 
     pub(crate) fn metadata(&mut self, key: String, value: String) -> Result<()> {

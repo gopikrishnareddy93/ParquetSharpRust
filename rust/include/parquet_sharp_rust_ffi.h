@@ -244,6 +244,28 @@ int32_t psr_writer_create_with_encryption_options(const struct PsrColumn *column
                                                   void **handle,
                                                   char **error);
 
+int32_t psr_writer_write_arrow_column(void *handle,
+                                      uint64_t generation,
+                                      uint32_t first_column_index,
+                                      void *c_array,
+                                      void *c_schema,
+                                      uint32_t *out_leaf_count,
+                                      uint64_t *out_bytes_written,
+                                      char **error);
+
+void psr_arrow_release(void *c_array, void *c_schema);
+
+int32_t psr_reader_read_arrow_batch(void *reader,
+                                    size_t row_group_index,
+                                    size_t row_offset,
+                                    size_t max_rows,
+                                    const size_t *leaf_indices,
+                                    size_t leaf_count,
+                                    void *c_target_schema,
+                                    void *out_array,
+                                    void *out_schema,
+                                    char **error);
+
 int32_t psr_writer_append_row_group(void *handle, uint64_t *generation, char **error);
 
 int32_t psr_writer_next_column(void *handle, uint64_t generation, uint32_t *index, char **error);

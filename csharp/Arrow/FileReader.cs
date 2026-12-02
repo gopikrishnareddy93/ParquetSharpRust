@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -31,16 +30,29 @@ public sealed class FileReader : IDisposable
             using var metadata = ParquetReader.FileMetaData;
             var fields = ArrowColumn.FromParquetSchema(metadata.Schema, _options);
             Schema = RestoreSchema(fields, metadata.KeyValueMetadata, _options);
-            _columns = ArrowColumn.ForReadSchema(Schema, metadata.Schema);
+            _columns = ArrowColumn.ForReadSchema(Schema, fields, metadata.Schema);
             _leafStarts = new int[_columns.Length];
             var leafOffset = 0;
+            var canUseCdi = _columns.Length > 0;
             for (var i = 0; i < _columns.Length; ++i)
             {
                 _leafStarts[i] = leafOffset;
                 leafOffset += _columns[i].LeafCount;
+                if (!_columns[i].SupportsReadCdi)
+                    canUseCdi = false;
+            }
+            if (canUseCdi)
+            {
+                var cdiFields = new Field[_columns.Length];
+                for (var i = 0; i < _columns.Length; ++i)
+                    cdiFields[i] = _columns[i].CdiField;
+                _cdiTargetSchema = new ArrowSchema(cdiFields, null);
             }
             SchemaManifest = new SchemaManifest(Schema);
             _numRowGroups = metadata.NumRowGroups;
+            _rowGroupRowCounts = new long[_numRowGroups];
+            for (var i = 0; i < _numRowGroups; ++i)
+                _rowGroupRowCounts[i] = metadata.RowGroup(i).NumRows;
         }
         catch { ParquetReader.Dispose(); throw; }
     }
@@ -59,12 +71,31 @@ public sealed class FileReader : IDisposable
     public IArrowArrayStream GetRecordBatchReader(int[]? rowGroups = null, int[]? columns = null)
     {
         Check();
-        var groups = rowGroups == null ? Enumerable.Range(0, NumRowGroups).ToArray() : (int[])rowGroups.Clone();
-        var selected = columns == null ? Enumerable.Range(0, _columns.Length).ToArray() : (int[])columns.Clone();
-        foreach (var group in groups)
-            if ((uint)group >= (uint)NumRowGroups) throw new ArgumentOutOfRangeException(nameof(rowGroups));
-        foreach (var column in selected)
-            if ((uint)column >= (uint)_columns.Length) throw new ArgumentOutOfRangeException(nameof(columns));
+        int[] groups;
+        if (rowGroups == null)
+        {
+            groups = new int[_numRowGroups];
+            for (var i = 0; i < groups.Length; ++i) groups[i] = i;
+        }
+        else
+        {
+            groups = (int[])rowGroups.Clone();
+            foreach (var group in groups)
+                if ((uint)group >= (uint)_numRowGroups) throw new ArgumentOutOfRangeException(nameof(rowGroups));
+        }
+
+        int[] selected;
+        if (columns == null)
+        {
+            selected = new int[_columns.Length];
+            for (var i = 0; i < selected.Length; ++i) selected[i] = i;
+        }
+        else
+        {
+            selected = (int[])columns.Clone();
+            foreach (var column in selected)
+                if ((uint)column >= (uint)_columns.Length) throw new ArgumentOutOfRangeException(nameof(columns));
+        }
         return new BatchStream(this, groups, selected);
     }
 
@@ -208,7 +239,33 @@ public sealed class FileReader : IDisposable
             _owner = owner;
             _groups = groups;
             _selected = columns;
-            Schema = new ArrowSchema(columns.Select(i => owner.Schema.GetFieldByIndex(i)), owner.Schema.Metadata);
+            var schemaFields = new Field[columns.Length];
+            var strictlyAscending = columns.Length > 0;
+            for (var i = 0; i < columns.Length; ++i)
+            {
+                schemaFields[i] = owner.Schema.GetFieldByIndex(columns[i]);
+                if (i > 0 && columns[i] <= columns[i - 1])
+                    strictlyAscending = false;
+            }
+            Schema = new ArrowSchema(schemaFields, owner.Schema.Metadata);
+
+            if (owner._cdiTargetSchema != null && strictlyAscending)
+            {
+                var totalLeaves = 0;
+                for (var i = 0; i < columns.Length; ++i)
+                    totalLeaves += owner._columns[columns[i]].LeafCount;
+                var leafIndices = new nuint[totalLeaves];
+                var pos = 0;
+                for (var i = 0; i < columns.Length; ++i)
+                {
+                    var fieldIdx = columns[i];
+                    var start = owner._leafStarts[fieldIdx];
+                    var leafCount = owner._columns[fieldIdx].LeafCount;
+                    for (var k = 0; k < leafCount; ++k)
+                        leafIndices[pos++] = (nuint)(start + k);
+                }
+                _cdiLeafIndices = leafIndices;
+            }
         }
         public ArrowSchema Schema { get; }
         public ValueTask<RecordBatch> ReadNextRecordBatchAsync(CancellationToken cancellationToken = default)
@@ -217,7 +274,45 @@ public sealed class FileReader : IDisposable
             if (_faulted) throw new InvalidOperationException("The Arrow batch stream is faulted.");
             _owner.Check();
             cancellationToken.ThrowIfCancellationRequested();
-            var arrays = new List<IArrowArray>();
+
+            if (_cdiLeafIndices != null)
+            {
+                try
+                {
+                    while (_remaining == 0)
+                    {
+                        if (_groupIndex == _groups.Length) return new ValueTask<RecordBatch>((RecordBatch)null!);
+                        _currentRowGroup = _groups[_groupIndex++];
+                        _rowOffset = 0;
+                        _remaining = _owner._rowGroupRowCounts[_currentRowGroup];
+                    }
+                    var count = (int)Math.Min(_remaining, _owner._batchSize);
+                    var cdiBatch = _owner.ParquetReader.ReadArrowBatch(
+                        _currentRowGroup,
+                        _rowOffset,
+                        count,
+                        _cdiLeafIndices,
+                        _owner._cdiTargetSchema!);
+                    if (cdiBatch == null)
+                    {
+                        _remaining = 0;
+                        return new ValueTask<RecordBatch>((RecordBatch)null!);
+                    }
+                    _rowOffset += cdiBatch.Length;
+                    _remaining -= cdiBatch.Length;
+                    var batchArrays = new IArrowArray[_selected.Length];
+                    for (var i = 0; i < _selected.Length; ++i)
+                        batchArrays[i] = cdiBatch.Column(i);
+                    return new ValueTask<RecordBatch>(new RecordBatch(Schema, batchArrays, cdiBatch.Length));
+                }
+                catch
+                {
+                    _faulted = true;
+                    throw;
+                }
+            }
+
+            var arrays = new List<IArrowArray>(_selected.Length);
             try
             {
                 while (_remaining == 0)
@@ -272,9 +367,12 @@ public sealed class FileReader : IDisposable
         private readonly FileReader _owner;
         private readonly int[] _groups;
         private readonly int[] _selected;
+        private readonly nuint[]? _cdiLeafIndices;
         private readonly List<ColumnReader> _readers = new List<ColumnReader>();
         private RowGroupReader? _group;
         private int _groupIndex;
+        private int _currentRowGroup;
+        private int _rowOffset;
         private long _remaining;
         private bool _disposed;
         private bool _faulted;
@@ -282,6 +380,8 @@ public sealed class FileReader : IDisposable
 
     private readonly ArrowColumn[] _columns;
     private readonly int[] _leafStarts;
+    private readonly long[] _rowGroupRowCounts;
+    private readonly ArrowSchema? _cdiTargetSchema;
     private readonly ArrowReaderProperties _options;
     private readonly int _batchSize;
     private readonly int _numRowGroups;

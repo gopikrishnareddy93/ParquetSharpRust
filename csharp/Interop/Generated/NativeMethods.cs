@@ -286,6 +286,17 @@ namespace ParquetSharpRust.Interop.Generated
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         [return: NativeTypeName("int32_t")]
+        public static extern int psr_writer_write_arrow_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint first_column_index, void* c_array, void* c_schema, [NativeTypeName("uint32_t *")] uint* out_leaf_count, [NativeTypeName("uint64_t *")] ulong* out_bytes_written, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void psr_arrow_release(void* c_array, void* c_schema);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
+        public static extern int psr_reader_read_arrow_batch(void* reader, [NativeTypeName("size_t")] nuint row_group_index, [NativeTypeName("size_t")] nuint row_offset, [NativeTypeName("size_t")] nuint max_rows, [NativeTypeName("const size_t *")] nuint* leaf_indices, [NativeTypeName("size_t")] nuint leaf_count, void* c_target_schema, void* out_array, void* out_schema, [NativeTypeName("char **")] sbyte** error);
+
+        [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: NativeTypeName("int32_t")]
         public static extern int psr_writer_append_row_group(void* handle, [NativeTypeName("uint64_t *")] ulong* generation, [NativeTypeName("char **")] sbyte** error);
 
         [DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
