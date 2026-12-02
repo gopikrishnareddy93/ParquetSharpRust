@@ -43,7 +43,7 @@ internal sealed class NativeManagedOutputStream : IDisposable
             var pointer = (byte*)data;
             while (remaining > 0)
             {
-                var count = (int)Math.Min(remaining, 65536UL);
+                var count = (int)Math.Min(remaining, MaxWriteChunkBytes);
                 _stream.Write(new ReadOnlySpan<byte>(pointer, count));
                 remaining -= (uint)count;
                 pointer += count;
@@ -69,6 +69,10 @@ internal sealed class NativeManagedOutputStream : IDisposable
 
     public void Dispose()
     {
+        if (System.Threading.Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
         if (!_leaveOpen)
         {
             if (_stream is FileStream fileStream && fileStream.CanSeek && fileStream.Length != fileStream.Position)
@@ -79,8 +83,10 @@ internal sealed class NativeManagedOutputStream : IDisposable
         }
     }
 
+    private const ulong MaxWriteChunkBytes = 64UL * 1024 * 1024;
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
+    private int _disposed;
     private long _callbackCount;
     private long _bytesWritten;
     private ExceptionDispatchInfo? _failure;

@@ -775,14 +775,47 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     {
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
         {
-            throw new InvalidOperationException("Concurrent or reentrant writer operations are not supported.");
+            Volatile.Write(ref _disposed, true);
+            _handle.Dispose();
+            if (Interlocked.CompareExchange(ref _busy, 1, 0) == 0)
+            {
+                try
+                {
+                    DisposeOutputSafe();
+                }
+                finally
+                {
+                    Volatile.Write(ref _busy, 0);
+                }
+            }
+            return;
         }
         try
         {
-            if (_disposed) return;
+            if (Volatile.Read(ref _disposed)) return;
             try
             {
-                if (!_closed && !_faulted) CloseCore();
+                if (!_closed && !_faulted && !_handle.IsInvalid && !_handle.IsClosed)
+                {
+                    var addRef = false;
+                    try
+                    {
+                        _handle.DangerousAddRef(ref addRef);
+                        if (addRef)
+                        {
+                            _holdingHandleRef = true;
+                            CloseCore();
+                        }
+                    }
+                    finally
+                    {
+                        if (_holdingHandleRef)
+                        {
+                            _holdingHandleRef = false;
+                            _handle.DangerousRelease();
+                        }
+                    }
+                }
             }
             catch (Exception exception)
             {
@@ -790,21 +823,26 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             }
             finally
             {
-                _disposed = true;
+                Volatile.Write(ref _disposed, true);
                 _handle.Dispose();
-                try
-                {
-                    _output.Dispose();
-                }
-                catch (Exception exception)
-                {
-                    Trace.TraceError("ParquetSharpRust output cleanup failed: {0}", exception);
-                }
+                DisposeOutputSafe();
             }
         }
         finally
         {
             Exit();
+        }
+    }
+
+    private void DisposeOutputSafe()
+    {
+        try
+        {
+            _output.Dispose();
+        }
+        catch (Exception exception)
+        {
+            Trace.TraceError("ParquetSharpRust output cleanup failed: {0}", exception);
         }
     }
 
@@ -814,18 +852,82 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         {
             throw new InvalidOperationException("Concurrent or reentrant writer operations are not supported.");
         }
-        if (_disposed || _faulted || (_closed && !allowClosed))
+        if (Volatile.Read(ref _disposed) || _faulted || (_closed && !allowClosed))
         {
             Exit();
-            if (_disposed) throw new ObjectDisposedException(nameof(ParquetFileWriter));
+            if (Volatile.Read(ref _disposed)) throw new ObjectDisposedException(nameof(ParquetFileWriter));
             throw new InvalidOperationException("The writer is closed or faulted.");
+        }
+        if (!allowClosed && (_handle.IsInvalid || _handle.IsClosed))
+        {
+            Volatile.Write(ref _busy, 0);
+            throw new InvalidOperationException("The writer has been closed.");
+        }
+        if (!_handle.IsClosed && !_handle.IsInvalid)
+        {
+            var addRef = false;
+            try
+            {
+                _handle.DangerousAddRef(ref addRef);
+                if (!addRef)
+                {
+                    Volatile.Write(ref _busy, 0);
+                    throw new InvalidOperationException("The writer has been closed.");
+                }
+                _holdingHandleRef = true;
+            }
+            catch (ObjectDisposedException)
+            {
+                if (addRef)
+                {
+                    _handle.DangerousRelease();
+                }
+                Volatile.Write(ref _busy, 0);
+                if (Volatile.Read(ref _disposed)) throw new ObjectDisposedException(nameof(ParquetFileWriter));
+                throw new InvalidOperationException("The writer has been closed.");
+            }
+            catch
+            {
+                if (addRef)
+                {
+                    _handle.DangerousRelease();
+                }
+                Volatile.Write(ref _busy, 0);
+                throw;
+            }
+        }
+        else
+        {
+            Volatile.Write(ref _busy, 0);
+            if (Volatile.Read(ref _disposed)) throw new ObjectDisposedException(nameof(ParquetFileWriter));
+            throw new InvalidOperationException("The writer has been closed.");
         }
     }
 
     private void Exit()
     {
+        if (_holdingHandleRef)
+        {
+            _holdingHandleRef = false;
+            _handle.DangerousRelease();
+        }
+        if (Volatile.Read(ref _disposed))
+        {
+            DisposeOutputSafe();
+        }
         GC.KeepAlive(_handle);
         Volatile.Write(ref _busy, 0);
+        if (Volatile.Read(ref _disposed) && Interlocked.CompareExchange(ref _busy, 1, 0) == 0)
+        {
+            try
+            {
+                DisposeOutputSafe();
+            }
+            finally
+            {
+                Volatile.Write(ref _busy, 0);
+            }
+        }
     }
 
     private void CheckGeneration(ulong generation)
@@ -899,5 +1001,6 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     private bool _closed;
     private bool _faulted;
     private bool _disposed;
+    private bool _holdingHandleRef;
     private JsonElement? _fileMetadata;
 }
