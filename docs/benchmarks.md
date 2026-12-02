@@ -37,133 +37,88 @@ To provide complete visibility across both managed and native heaps without dist
 
 | Workload (100k rows, Snappy) | Library | Warm GC `Allocated` | `NativePeak` (Rust / C++ Heap) |
 | :--- | :--- | ---: | ---: |
-| **FloatTimeSeriesWrite** | **ParquetSharpRust** | **8.71 KB** | **1.98 MB** |
-| | ParquetSharp (C++) | 69.72 KB | 5.18 MB |
-| | Parquet.Net | 3,146.97 KB | 0 B |
-| **DecimalWrite** | **ParquetSharpRust** | **7.47 KB** | **2.98 MB** |
-| | ParquetSharp (C++) | 2,071.45 KB | 8.98 MB |
-| | Parquet.Net | 12.66 KB | 0 B |
-| **StringBinaryWrite** | **ParquetSharpRust** | **7.90 KB** | **2.84 MB** |
-| | ParquetSharp (C++) | 1,911.82 KB | 411.00 KB |
-| | Parquet.Net | 4,840.23 KB | 0 B |
-| **NullablePrimitivesWrite** | **ParquetSharpRust** | **11.53 KB** | **3.09 MB** |
-| | ParquetSharp (C++) | 165.11 KB | 7.77 MB |
-| | Parquet.Net | 2,711.24 KB | 0 B |
-| **TemporalAndUuidWrite** | **ParquetSharpRust** | **8.82 KB** | **3.67 MB** |
-| | ParquetSharp (C++) | 2,122.53 KB | 8.00 MB |
-| | Parquet.Net | 7,836.07 KB | 0 B |
-| **ArrowRecordBatchWrite** | **ParquetSharpRust** | **5.73 KB** | **3.12 MB** |
-| | ParquetSharp (C++) | 3.01 KB | 8.00 MB |
-| | Parquet.Net | 4,854.59 KB | 0 B |
+| **FloatTimeSeriesWrite** | **ParquetSharpRust** | **8.66 KB** | **1.98 MB** |
+| | ParquetSharp (C++) | 69.35 KB | 5.18 MB |
+| | Parquet.Net | 3,146.15 KB | 0 B |
+| **DecimalWrite** | **ParquetSharpRust** | **7.44 KB** | **2.98 MB** |
+| | ParquetSharp (C++) | 2,071.43 KB | 8.98 MB |
+| | Parquet.Net | 12.61 KB | 0 B |
+| **StringBinaryWrite** | **ParquetSharpRust** | **7.87 KB** | **2.84 MB** |
+| | ParquetSharp (C++) | 1,911.78 KB | 411.00 KB |
+| | Parquet.Net | 4,839.36 KB | 0 B |
+| **NullablePrimitivesWrite** | **ParquetSharpRust** | **11.51 KB** | **3.09 MB** |
+| | ParquetSharp (C++) | 165.14 KB | 7.77 MB |
+| | Parquet.Net | 2,714.85 KB | 0 B |
+| **TemporalAndUuidWrite** | **ParquetSharpRust** | **8.80 KB** | **3.67 MB** |
+| | ParquetSharp (C++) | 2,122.49 KB | 8.00 MB |
+| | Parquet.Net | 7,834.94 KB | 0 B |
+| **ArrowRecordBatchWrite** | **ParquetSharpRust** | **5.63 KB** | **5.40 MB** |
+| | ParquetSharp (C++) | 2.08 KB | 8.00 MB |
+| | Parquet.Net | 4,853.52 KB | 0 B |
 
-### 0.10.0 Reader & Arrow C Data Interface Benchmarks (`100,000` rows, `.NET 11.0`, Release `win-x64`)
+### BenchmarkDotNet Results (`.NET 11.0.0`, `win-x64` & `linux-x64`)
 
-Measured with `csharp.benchmark` (`--probe-read 100000` across a 5-column `2,475,018`-byte Parquet file and `--probe arrow 100000` / `--diagnose arrow 100000`) comparing pre-`0.10.0` (`0.9.0`) against `0.10.0` (`ReaderHandle` streaming `ChunkReader`, Arrow C Data Interface zero-copy bridge, and single-pin `16 KiB` UTF-8 interop arenas):
-
-| Scenario / Phase | Metric | `0.9.0` (Before) | `0.10.0` (After) | Improvement |
-| :--- | :--- | ---: | ---: | :--- |
-| **`ParquetFileReader` (`path_open_only`)** | Elapsed (`ms`) | `2.565 ms` | **`0.500–0.730 ms`** | **3.5x–5.1x faster (`-71.5%` to `-80.5%`)** |
-| **`ParquetFileReader` (`path_open_only`)** | Warm Managed `Allocated` | `2,499,216 B` | **`24,216 B`** | **103.2x lower (`-99.0%`)** |
-| **`ParquetFileReader` (`path_open_only`)** | Rust `NativePeak` | `2,490,696 B` | **`81,374 B`** | **30.6x lower (`-96.7%`)** |
-| **`ParquetFileReader` (`path_read_1_of_5_cols`)** | Warm Managed `Allocated` | `12,250,272 B` | **`6,574,840 B`** | **-46.3% (`-5.68 MB`)** |
-| **`ParquetFileReader` (`path_read_1_of_5_cols`)** | Rust `NativePeak` | `4,263,018 B` | **`2,143,483 B`** | **2.00x lower (`-49.7%`)** |
-| **`ParquetFileReader` (`stream_read_1_of_5_cols`)** | Warm Managed `Allocated` | `20,622,584 B` | **`6,578,200 B`** | **3.13x lower (`-68.1%`)** |
-| **`ArrowRecordBatchWrite` (`100k`, Snappy)** | `--probe` Warm Managed `Allocated` | `13,376 B` | **`5,872 B`** | **-56.1% (`-7,504 B`)** |
-| **`ArrowRecordBatchWrite` (`100k`, Snappy)** | `--diagnose` `write_batch` `Allocated` | `1,472 B` | **`0 B`** | **-100% (zero managed allocations)** |
-| **`ArrowRecordBatchWrite` (`100k`, Snappy)** | `--diagnose` `write_batch` Time | `14.19 ms` | **`11.08 ms`** | **1.28x faster (`-21.9%`)** |
-
-### GitHub Actions CI Benchmark Results (`.NET 11.0.0`, `win-x64` & `linux-x64`)
-
-Recorded from the automated [Benchmarks workflow](../.github/workflows/benchmarks.yml) (`Job=InProcess`, `IterationTime=250ms`, `MinWarmupCount=3`, `MaxWarmupCount=6`, `MinIterationCount=10`, `MaxIterationCount=20`, `.NET SDK 11.0.100`, `RyuJIT x86-64-v4`) across both **Windows Server 2022 (`win-x64`, AMD EPYC 9V74)** and **Ubuntu 22.04 (`linux-x64`, AMD EPYC 9V45)**.
+Recorded with the [Benchmarks workflow](../.github/workflows/benchmarks.yml) configuration (`Job=InProcess`, `IterationTime=250ms`, `MinWarmupCount=3`, `MaxWarmupCount=6`, `MinIterationCount=10`, `MaxIterationCount=20`, `.NET SDK 11.0.100`, `RyuJIT x86-64-v3`, AMD EPYC 7763) across both **Windows x64 (`win-x64`)** and **Linux x64 (`linux-x64`)**.
 
 > **Note on dictionary encoding:** Each benchmark reports a single **`ParquetSharpRust`** entry using the fastest dictionary configuration for that workload. By default, `ParquetSharpRust` disables dictionary encoding for numeric, boolean, decimal, temporal, and UUID columns and enables it for `string` and `byte[]` columns; `StringBinaryWrite` and `ArrowRecordBatchWrite` explicitly call `DisableDictionary()` for maximum write throughput. Because dictionary encoding trades CPU hashing overhead for smaller output files and lower native page buffering on low-cardinality columns, **users should evaluate their own workloads both with and without dictionary encoding** (`WriterPropertiesBuilder.EnableDictionary()` vs. `DisableDictionary()`, or per-column overloads). You can also benchmark both configurations directly via the `RustWriterTuning` benchmark class (`--filter "*RustWriterTuning*"`).
 
-#### Windows x64 (`windows-2022`, `.NET 11.0.0`)
+#### Windows x64 (`win-x64`, `.NET 11.0.0`)
 
 | Workload | Rows | Codec | ParquetSharpRust (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | Rust `Allocated` | C++ `Allocated` | Parquet.Net `Allocated` | Rust `NativePeak` | C++ `NativePeak` |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.250** | 1.226 | 0.579 | **9.45 KB** | 69.35 KB | 332.60 KB | **305.08 KB** | 1.30 MB |
-| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.231** | 1.259 | 0.566 | **9.45 KB** | 69.35 KB | 331.99 KB | **274.03 KB** | 1.30 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **1.739** | 7.801 | 3.483 | **9.46 KB** | 69.35 KB | 3,145.92 KB | **2.55 MB** | 5.14 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Snappy | **0.939** | 7.026 | 2.608 | **9.46 KB** | 69.35 KB | 3,146.14 KB | **1.98 MB** | 5.18 MB |
-| **DecimalWrite** | 10,000 | Uncompressed | **0.622** | 1.681 | 2.580 | **8.04 KB** | 234.43 KB | 11.55 KB | **808.66 KB** | 1.51 MB |
-| **DecimalWrite** | 10,000 | Snappy | **0.744** | 1.895 | 2.716 | **8.04 KB** | 234.43 KB | 11.61 KB | **782.94 KB** | 1.69 MB |
-| **DecimalWrite** | 100,000 | Uncompressed | **6.068** | 12.628 | 23.163 | **8.05 KB** | 2,071.43 KB | 12.46 KB | **3.82 MB** | 7.75 MB |
-| **DecimalWrite** | 100,000 | Snappy | **6.879** | 14.445 | 24.276 | **8.05 KB** | 2,071.43 KB | 12.54 KB | **2.98 MB** | 8.98 MB |
-| **StringBinaryWrite** | 10,000 | Uncompressed | **0.790** | 1.552 | 1.062 | **8.56 KB** | 322.28 KB | 498.45 KB | 729.07 KB | **201.98 KB** |
-| **StringBinaryWrite** | 10,000 | Snappy | **0.894** | 1.484 | 1.150 | **8.56 KB** | 322.28 KB | 498.57 KB | 677.04 KB | **214.29 KB** |
-| **StringBinaryWrite** | 100,000 | Uncompressed | **7.393** | 10.825 | 7.691 | **8.57 KB** | 1,911.78 KB | 4,839.19 KB | 4.53 MB | **389.12 KB** |
-| **StringBinaryWrite** | 100,000 | Snappy | **8.048** | 10.841 | 8.553 | **8.58 KB** | 1,911.78 KB | 4,839.36 KB | 2.84 MB | **411.00 KB** |
-| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **0.552** | 2.920 | 0.881 | **12.64 KB** | 165.06 KB | 298.37 KB | **450.51 KB** | 1.95 MB |
-| **NullablePrimitivesWrite** | 10,000 | Snappy | **0.794** | 3.176 | 1.056 | **12.64 KB** | 165.06 KB | 297.86 KB | **399.53 KB** | 1.95 MB |
-| **NullablePrimitivesWrite** | 100,000 | Uncompressed | 5.613 | 16.868 | **4.061** | **12.66 KB** | 165.10 KB | 2,710.21 KB | **3.93 MB** | 7.67 MB |
-| **NullablePrimitivesWrite** | 100,000 | Snappy | 7.828 | 19.932 | **5.922** | **12.66 KB** | 165.12 KB | 2,709.82 KB | **3.09 MB** | 7.77 MB |
-| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **0.594** | 2.397 | 0.991 | **9.56 KB** | 285.49 KB | 801.61 KB | **928.46 KB** | 1.92 MB |
-| **TemporalAndUuidWrite** | 10,000 | Snappy | **0.750** | 2.632 | 1.186 | **9.56 KB** | 285.49 KB | 801.80 KB | **856.32 KB** | 1.92 MB |
-| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **6.067** | 13.170 | 6.361 | **9.58 KB** | 2,122.49 KB | 7,834.70 KB | **4.91 MB** | 7.64 MB |
-| **TemporalAndUuidWrite** | 100,000 | Snappy | **6.776** | 15.796 | 7.826 | **9.58 KB** | 2,122.49 KB | 7,834.93 KB | **3.67 MB** | 8.00 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **0.975** | 3.306 | 1.295 | 12.70 KB | **2.08 KB** | 512.18 KB | **754.48 KB** | 1.97 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.084** | 3.424 | 1.445 | 12.70 KB | **2.08 KB** | 512.43 KB | **630.42 KB** | 1.97 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | 9.847 | 22.115 | **8.450** | 12.72 KB | **2.08 KB** | 4,853.12 KB | **5.03 MB** | 7.86 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Snappy | **9.702** | 25.388 | 9.937 | 12.72 KB | **2.08 KB** | 4,853.54 KB | **3.12 MB** | 8.00 MB |
+| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.828** | 2.631 | 1.793 | **8.66 KB** | 69.35 KB | 332.50 KB | **305.54 KB** | 1.30 MB |
+| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.790** | 2.558 | 1.565 | **8.66 KB** | 69.35 KB | 331.97 KB | **274.49 KB** | 1.30 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **2.219** | 9.668 | 4.029 | **8.66 KB** | 69.35 KB | 3,145.91 KB | **2.55 MB** | 5.14 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Snappy | **1.738** | 9.392 | 3.955 | **8.66 KB** | 69.35 KB | 3,146.15 KB | **1.98 MB** | 5.18 MB |
+| **DecimalWrite** | 10,000 | Uncompressed | **1.279** | 2.926 | 3.789 | **7.42 KB** | 234.43 KB | 11.55 KB | **808.89 KB** | 1.51 MB |
+| **DecimalWrite** | 10,000 | Snappy | **1.435** | 2.947 | 3.924 | **7.42 KB** | 234.43 KB | 11.60 KB | **783.17 KB** | 1.69 MB |
+| **DecimalWrite** | 100,000 | Uncompressed | **8.592** | 15.632 | 29.572 | **7.44 KB** | 2,071.43 KB | 12.55 KB | **3.82 MB** | 7.75 MB |
+| **DecimalWrite** | 100,000 | Snappy | **8.877** | 18.133 | 31.624 | **7.44 KB** | 2,071.43 KB | 12.61 KB | **2.98 MB** | 8.98 MB |
+| **StringBinaryWrite** | 10,000 | Uncompressed | **1.505** | 2.566 | 2.255 | **7.85 KB** | 322.28 KB | 498.18 KB | 729.41 KB | **201.98 KB** |
+| **StringBinaryWrite** | 10,000 | Snappy | **1.647** | 2.492 | 2.232 | **7.85 KB** | 322.28 KB | 498.29 KB | 677.39 KB | **214.29 KB** |
+| **StringBinaryWrite** | 100,000 | Uncompressed | 10.895 | 13.102 | **10.865** | **7.87 KB** | 1,911.78 KB | 4,839.21 KB | 4.53 MB | **389.12 KB** |
+| **StringBinaryWrite** | 100,000 | Snappy | **11.253** | 13.157 | 11.916 | **7.87 KB** | 1,911.78 KB | 4,839.36 KB | 2.84 MB | **411.00 KB** |
+| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **1.215** | 4.769 | 4.371 | **11.48 KB** | 165.06 KB | 298.32 KB | **451.20 KB** | 1.95 MB |
+| **NullablePrimitivesWrite** | 10,000 | Snappy | **1.487** | 4.961 | 3.846 | **11.48 KB** | 165.06 KB | 297.59 KB | **400.23 KB** | 1.95 MB |
+| **NullablePrimitivesWrite** | 100,000 | Uncompressed | **6.093** | 23.141 | 6.110 | **11.50 KB** | 165.13 KB | 2,710.21 KB | **3.93 MB** | 7.67 MB |
+| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.232** | 25.533 | 8.732 | **11.51 KB** | 165.14 KB | 2,714.85 KB | **3.09 MB** | 7.77 MB |
+| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **1.258** | 4.012 | 2.218 | **8.77 KB** | 285.49 KB | 801.61 KB | **928.92 KB** | 1.92 MB |
+| **TemporalAndUuidWrite** | 10,000 | Snappy | **1.435** | 4.314 | 2.209 | **8.77 KB** | 285.49 KB | 801.78 KB | **856.79 KB** | 1.92 MB |
+| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **8.673** | 17.651 | 8.819 | **8.80 KB** | 2,122.49 KB | 7,834.71 KB | **4.91 MB** | 7.64 MB |
+| **TemporalAndUuidWrite** | 100,000 | Snappy | **9.118** | 21.021 | 11.035 | **8.80 KB** | 2,122.49 KB | 7,834.94 KB | **3.67 MB** | 8.00 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **1.316** | 4.770 | 6.822 | 5.63 KB | **2.08 KB** | 512.14 KB | **633.59 KB** | 1.97 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.614** | 4.976 | 6.037 | 5.63 KB | **2.08 KB** | 512.14 KB | **649.54 KB** | 1.97 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **7.247** | 24.959 | 11.440 | 5.63 KB | **2.08 KB** | 4,853.13 KB | **5.39 MB** | 7.86 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Snappy | **9.286** | 27.898 | 13.718 | 5.63 KB | **2.08 KB** | 4,853.52 KB | **5.40 MB** | 8.00 MB |
 
-#### Linux x64 (`ubuntu-22.04`, `.NET 11.0.0`)
+#### Linux x64 (`linux-x64`, `.NET 11.0.0`)
 
 | Workload | Rows | Codec | ParquetSharpRust (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | Rust `Allocated` | C++ `Allocated` | Parquet.Net `Allocated` | Rust `NativePeak` | C++ `NativePeak` |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.058** | 0.735 | 1.152 | **9.66 KB** | 69.36 KB | 333.02 KB | **305.08 KB** | 1.28 MB |
-| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.053** | 0.755 | 0.399 | **9.66 KB** | 69.36 KB | 332.41 KB | **274.03 KB** | 1.28 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **0.416** | 5.979 | 11.339 | **9.66 KB** | 69.36 KB | 3,146.33 KB | **2.55 MB** | 5.16 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Snappy | **0.364** | 4.885 | 3.452 | **9.66 KB** | 69.36 KB | 3,146.56 KB | **1.98 MB** | 5.20 MB |
-| **DecimalWrite** | 10,000 | Uncompressed | **0.356** | 1.301 | 1.783 | **8.24 KB** | 234.44 KB | 11.97 KB | **808.66 KB** | 1.53 MB |
-| **DecimalWrite** | 10,000 | Snappy | **0.450** | 1.134 | 1.854 | **8.24 KB** | 234.44 KB | 12.02 KB | **782.94 KB** | 1.71 MB |
-| **DecimalWrite** | 100,000 | Uncompressed | **3.721** | 12.270 | 15.807 | **8.25 KB** | 2,071.44 KB | 12.88 KB | **3.82 MB** | 7.77 MB |
-| **DecimalWrite** | 100,000 | Snappy | **4.576** | 8.404 | 16.598 | **8.25 KB** | 2,071.44 KB | 12.95 KB | **2.98 MB** | 9.00 MB |
-| **StringBinaryWrite** | 10,000 | Uncompressed | 2.066 | **0.836** | 1.504 | **8.76 KB** | 322.29 KB | 498.85 KB | 729.07 KB | **218.56 KB** |
-| **StringBinaryWrite** | 10,000 | Snappy | 2.108 | **0.822** | 0.828 | **8.76 KB** | 322.29 KB | 499.00 KB | 677.04 KB | **230.88 KB** |
-| **StringBinaryWrite** | 100,000 | Uncompressed | 20.652 | **5.546** | 14.730 | **8.82 KB** | 1,911.79 KB | 4,839.65 KB | 4.53 MB | **446.00 KB** |
-| **StringBinaryWrite** | 100,000 | Snappy | 21.152 | **5.519** | 6.044 | **8.82 KB** | 1,911.79 KB | 4,839.79 KB | 2.84 MB | **467.88 KB** |
-| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **0.222** | 1.969 | 1.949 | **12.84 KB** | 165.07 KB | 298.74 KB | **450.51 KB** | 1.94 MB |
-| **NullablePrimitivesWrite** | 10,000 | Snappy | **0.409** | 1.668 | 1.058 | **12.84 KB** | 165.06 KB | 298.24 KB | **399.53 KB** | 1.94 MB |
-| **NullablePrimitivesWrite** | 100,000 | Uncompressed | **2.013** | 19.709 | 18.949 | **12.85 KB** | 165.12 KB | 2,710.68 KB | **3.93 MB** | 7.73 MB |
-| **NullablePrimitivesWrite** | 100,000 | Snappy | **3.762** | 19.766 | 9.874 | **12.85 KB** | 165.11 KB | 2,710.26 KB | **3.09 MB** | 7.83 MB |
-| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **0.287** | 2.389 | 1.990 | **9.77 KB** | 285.50 KB | 802.03 KB | **928.46 KB** | 1.91 MB |
-| **TemporalAndUuidWrite** | 10,000 | Snappy | **0.423** | 1.482 | 1.059 | **9.77 KB** | 285.50 KB | 802.20 KB | **856.32 KB** | 1.91 MB |
-| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **2.845** | 23.906 | 19.371 | **9.77 KB** | 2,122.50 KB | 7,835.17 KB | **4.91 MB** | 7.66 MB |
-| **TemporalAndUuidWrite** | 100,000 | Snappy | **4.019** | 15.062 | 10.204 | **9.78 KB** | 2,122.50 KB | 7,835.41 KB | **3.67 MB** | 8.02 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | 2.047 | **1.671** | 2.429 | 12.90 KB | **2.30 KB** | 512.54 KB | **754.48 KB** | 1.96 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Snappy | 2.216 | 1.607 | **0.981** | 12.91 KB | **2.30 KB** | 512.81 KB | **630.42 KB** | 1.96 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | 21.117 | **17.263** | 23.785 | 12.96 KB | **2.30 KB** | 4,853.57 KB | **5.03 MB** | 7.92 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Snappy | 22.336 | 10.672 | **8.707** | 12.96 KB | **2.30 KB** | 4,853.97 KB | **3.12 MB** | 8.02 MB |
-
-### Earlier local BenchmarkDotNet results (`.NET 10.0.15`, `Job=ShortRun`, Windows 11 x64 Hyper-V, AMD EPYC 7763)
-
-| Workload | Rows | Codec | ParquetSharpRust (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | ParquetSharpRust Alloc (`KB`) | ParquetSharp Alloc (`KB`) | Parquet.Net Alloc (`KB`) |
-| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.754** | 3.279 | 3.335 | **9.45** | 69.38 | 332.84 |
-| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.735** | 2.699 | 1.961 | **9.45** | 69.38 | 332.21 |
-| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **2.225** | 9.663 | 3.997 | **9.46** | 69.38 | 3,146.18 |
-| **FloatTimeSeriesWrite** | 100,000 | Snappy | **1.695** | 10.667 | 3.864 | **9.45** | 69.38 | 3,146.41 |
-| **DecimalWrite** | 10,000 | Uncompressed | **1.192** | 2.761 | 2.824 | **8.04** | 234.45 | 11.90 |
-| **DecimalWrite** | 10,000 | Snappy | **1.292** | 2.918 | 2.829 | **8.04** | 234.45 | 11.88 |
-| **DecimalWrite** | 100,000 | Uncompressed | **7.488** | 15.535 | 18.191 | **8.05** | 2,071.45 | 12.69 |
-| **DecimalWrite** | 100,000 | Snappy | **8.386** | 18.002 | 20.005 | **8.05** | 2,071.45 | 12.76 |
-| **StringBinaryWrite** | 10,000 | Uncompressed | **1.468** | 2.488 | 2.450 | **8.56** | 322.32 | 498.81 |
-| **StringBinaryWrite** | 10,000 | Snappy | **1.538** | 2.293 | 2.235 | **8.56** | 322.32 | 498.97 |
-| **StringBinaryWrite** | 100,000 | Uncompressed | **9.580** | 12.418 | 11.114 | **8.57** | 1,911.82 | 4,839.52 |
-| **StringBinaryWrite** | 100,000 | Snappy | **10.458** | 12.635 | 11.257 | **8.57** | 1,911.82 | 4,840.45 |
-| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **1.136** | 5.064 | 5.753 | **14.36** | 165.11 | 298.62 |
-| **NullablePrimitivesWrite** | 10,000 | Snappy | **1.368** | 5.366 | 5.224 | **14.36** | 165.11 | 298.08 |
-| **NullablePrimitivesWrite** | 100,000 | Uncompressed | 6.612 | 21.607 | **5.876** | **14.38** | 165.12 | 2,710.49 |
-| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.056** | 24.860 | 8.929 | **14.38** | 165.12 | 2,710.05 |
-| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **1.164** | 3.960 | 2.204 | **9.56** | 285.53 | 801.87 |
-| **TemporalAndUuidWrite** | 10,000 | Snappy | **1.299** | 4.482 | 2.412 | **9.56** | 285.53 | 802.93 |
-| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **7.802** | 17.704 | 8.821 | **9.57** | 2,122.53 | 7,834.97 |
-| **TemporalAndUuidWrite** | 100,000 | Snappy | **8.474** | 20.590 | 10.628 | **9.57** | 2,122.53 | 7,835.20 |
-| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **1.585** | 6.216 | 9.975 | 12.89 | **2.08** | 512.49 |
-| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.833** | 5.033 | 8.800 | 12.89 | **2.08** | 512.66 |
-| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **11.189** | 24.662 | 11.735 | 12.90 | **2.08** | 4,853.47 |
-| **ArrowRecordBatchWrite** | 100,000 | Snappy | **11.986** | 26.167 | 13.915 | 12.90 | **2.08** | 4,853.82 |
+| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.219** | 1.016 | 0.655 | **8.86 KB** | 69.36 KB | 332.82 KB | **305.54 KB** | 1.28 MB |
+| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.203** | 1.043 | 0.543 | **8.86 KB** | 69.36 KB | 332.13 KB | **274.49 KB** | 1.28 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **1.050** | 7.193 | 3.804 | **8.86 KB** | 69.36 KB | 3,146.25 KB | **2.55 MB** | 5.16 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Snappy | **0.823** | 7.337 | 3.284 | **8.86 KB** | 69.36 KB | 3,146.46 KB | **1.98 MB** | 5.20 MB |
+| **DecimalWrite** | 10,000 | Uncompressed | **0.631** | 1.619 | 3.345 | **7.62 KB** | 234.44 KB | 11.76 KB | **808.89 KB** | 1.53 MB |
+| **DecimalWrite** | 10,000 | Snappy | **0.787** | 1.730 | 3.445 | **7.62 KB** | 234.44 KB | 11.64 KB | **783.17 KB** | 1.71 MB |
+| **DecimalWrite** | 100,000 | Uncompressed | **5.428** | 12.637 | 31.604 | **7.64 KB** | 2,071.44 KB | 12.83 KB | **3.82 MB** | 7.77 MB |
+| **DecimalWrite** | 100,000 | Snappy | **6.824** | 13.790 | 32.718 | **7.64 KB** | 2,071.44 KB | 12.91 KB | **2.98 MB** | 9.00 MB |
+| **StringBinaryWrite** | 10,000 | Uncompressed | **0.874** | 1.322 | 1.285 | **8.05 KB** | 322.29 KB | 498.73 KB | 729.41 KB | **218.56 KB** |
+| **StringBinaryWrite** | 10,000 | Snappy | **1.018** | 1.327 | 1.357 | **8.05 KB** | 322.29 KB | 498.66 KB | 677.39 KB | **230.88 KB** |
+| **StringBinaryWrite** | 100,000 | Uncompressed | **7.647** | 10.201 | 10.639 | **8.08 KB** | 1,911.79 KB | 4,839.54 KB | 4.53 MB | **446.00 KB** |
+| **StringBinaryWrite** | 100,000 | Snappy | **8.816** | 10.311 | 11.181 | **8.08 KB** | 1,911.79 KB | 4,839.69 KB | 2.84 MB | **467.88 KB** |
+| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **0.619** | 2.375 | 0.948 | **11.68 KB** | 165.07 KB | 298.53 KB | **451.20 KB** | 1.94 MB |
+| **NullablePrimitivesWrite** | 10,000 | Snappy | **0.942** | 2.602 | 1.157 | **11.68 KB** | 165.06 KB | 297.86 KB | **400.23 KB** | 1.94 MB |
+| **NullablePrimitivesWrite** | 100,000 | Uncompressed | **4.633** | 16.186 | 5.944 | **11.70 KB** | 165.11 KB | 2,710.54 KB | **3.93 MB** | 7.73 MB |
+| **NullablePrimitivesWrite** | 100,000 | Snappy | **7.824** | 19.123 | 8.279 | **11.71 KB** | 165.12 KB | 2,710.18 KB | **3.09 MB** | 7.83 MB |
+| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **0.562** | 1.992 | 1.181 | **8.97 KB** | 285.50 KB | 801.94 KB | **928.92 KB** | 1.91 MB |
+| **TemporalAndUuidWrite** | 10,000 | Snappy | **0.797** | 2.237 | 1.291 | **8.97 KB** | 285.50 KB | 801.85 KB | **856.79 KB** | 1.91 MB |
+| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **6.383** | 13.472 | 9.026 | **8.99 KB** | 2,122.50 KB | 7,835.04 KB | **4.91 MB** | 7.66 MB |
+| **TemporalAndUuidWrite** | 100,000 | Snappy | **6.728** | 15.412 | 10.440 | **8.99 KB** | 2,122.50 KB | 7,835.28 KB | **3.67 MB** | 8.02 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **0.677** | 2.355 | 1.605 | 5.83 KB | **2.30 KB** | 512.24 KB | **633.59 KB** | 1.96 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Snappy | **0.980** | 2.621 | 1.679 | 5.83 KB | **2.30 KB** | 512.46 KB | **649.54 KB** | 1.96 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **6.821** | 16.823 | 11.870 | 5.83 KB | **2.30 KB** | 4,901.46 KB | **5.39 MB** | 7.92 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Snappy | **10.799** | 19.204 | 13.138 | 5.83 KB | **2.30 KB** | 4,853.85 KB | **5.40 MB** | 8.02 MB |
 
 ## Current dictionary policy and historical write-path notes
 
