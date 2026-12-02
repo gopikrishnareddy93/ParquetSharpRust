@@ -36,7 +36,7 @@ fixed-length bytes. With integer storage disabled, decimals use the core's minim
 precision-compatible fixed byte width. Reading supports integer, fixed-byte, and
 byte-array decimal storage within the same managed limits.
 
-This is a managed Arrow bridge over the core column readers and writers rather than a native Arrow C-data zero-copy bridge.
+Flat and compatible `RecordBatch` columns use an Apache Arrow C Data Interface (`FFI_ArrowArray` / `FFI_ArrowSchema`) zero-copy bridge (`psr_writer_write_arrow_column` and `psr_reader_read_arrow_batch` with stack-pinned `CArrowArray` / `CArrowSchema` export for 2-buffer and 3-buffer flat arrays), falling back to the managed column bridge only for specialized logical/nested conversions.
 
 ## Writing
 
