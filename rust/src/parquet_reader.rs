@@ -18,11 +18,552 @@ use parquet::file::metadata::{
 };
 use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::page_index::offset_index::OffsetIndexMetaData;
-use parquet::file::reader::{FileReader, SerializedFileReader};
+use parquet::file::reader::{ChunkReader, FileReader, Length, SerializedFileReader};
+use parquet::file::serialized_reader::SerializedPageReader;
 use parquet::schema::types::Type;
+use std::io::Read;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{Error, Result};
+
+pub(crate) type ReadAtCallbackFn = unsafe extern "C" fn(
+    context: *mut std::ffi::c_void,
+    position: u64,
+    buffer: *mut u8,
+    length: usize,
+    bytes_read: *mut usize,
+) -> i32;
+
+const TAIL_PREFETCH_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct FileSource {
+    file: Arc<std::fs::File>,
+    len: u64,
+}
+
+impl FileSource {
+    pub(crate) fn open(path: &str) -> Result<Self> {
+        if path.is_empty() {
+            return Err(Error::Argument(
+                "Parquet file path must not be empty".into(),
+            ));
+        }
+        let file = std::fs::File::open(path).map_err(|error| {
+            Error::Parquet(parquet::errors::ParquetError::General(format!(
+                "Failed to open Parquet file '{path}': {error}"
+            )))
+        })?;
+        let len = file
+            .metadata()
+            .map_err(|error| {
+                Error::Parquet(parquet::errors::ParquetError::General(format!(
+                    "Failed to query Parquet file metadata '{path}': {error}"
+                )))
+            })?
+            .len();
+        if len == 0 {
+            return Err(Error::Argument("Parquet input must not be empty".into()));
+        }
+        Ok(Self {
+            file: Arc::new(file),
+            len,
+        })
+    }
+
+    fn read_at(&self, position: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || position >= self.len {
+            return Ok(0);
+        }
+        let max_len = ((self.len - position).min(buf.len() as u64)) as usize;
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::FileExt::seek_read(&*self.file, &mut buf[..max_len], position)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::FileExt::read_at(&*self.file, &mut buf[..max_len], position)
+        }
+    }
+
+    fn get_bytes_impl(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        let end = start.checked_add(length as u64).ok_or_else(|| {
+            parquet::errors::ParquetError::General("file read offset overflow".into())
+        })?;
+        if end > self.len {
+            return Err(parquet::errors::ParquetError::EOF(format!(
+                "Expected to read {} bytes at offset {}, while file has length {}",
+                length, start, self.len
+            )));
+        }
+        if length == 0 {
+            return Ok(Bytes::new());
+        }
+        let mut buffer = vec![0u8; length];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::FileExt::read_exact_at(&*self.file, &mut buffer, start)
+                .map_err(|e| parquet::errors::ParquetError::External(Box::new(e)))?;
+        }
+        #[cfg(windows)]
+        {
+            let mut filled = 0usize;
+            while filled < length {
+                let pos = start + filled as u64;
+                let n = std::os::windows::fs::FileExt::seek_read(
+                    &*self.file,
+                    &mut buffer[filled..],
+                    pos,
+                )
+                .map_err(|e| parquet::errors::ParquetError::External(Box::new(e)))?;
+                if n == 0 {
+                    return Err(parquet::errors::ParquetError::EOF(
+                        "Unexpected EOF while reading file chunk".into(),
+                    ));
+                }
+                filled += n;
+            }
+        }
+        Ok(Bytes::from(buffer))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BytesSource(pub(crate) Bytes);
+
+impl BytesSource {
+    fn read_at(&self, position: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let total_len = self.0.len() as u64;
+        if buf.is_empty() || position >= total_len {
+            return Ok(0);
+        }
+        let start = position as usize;
+        let to_read = ((total_len - position).min(buf.len() as u64)) as usize;
+        buf[..to_read].copy_from_slice(&self.0[start..start + to_read]);
+        Ok(to_read)
+    }
+
+    fn get_bytes_impl(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        let start_usize = usize::try_from(start)
+            .map_err(|_| parquet::errors::ParquetError::EOF("byte slice offset overflow".into()))?;
+        let end_usize = start_usize.checked_add(length).ok_or_else(|| {
+            parquet::errors::ParquetError::EOF("byte slice length overflow".into())
+        })?;
+        if end_usize > self.0.len() {
+            return Err(parquet::errors::ParquetError::EOF(format!(
+                "Expected to read {} bytes at offset {}, while byte slice has length {}",
+                length,
+                start,
+                self.0.len()
+            )));
+        }
+        Ok(self.0.slice(start_usize..end_usize))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CallbackSource {
+    context: usize,
+    callback: ReadAtCallbackFn,
+    len: u64,
+}
+
+impl CallbackSource {
+    pub(crate) fn new(
+        context: *mut std::ffi::c_void,
+        callback: ReadAtCallbackFn,
+        len: u64,
+    ) -> Self {
+        Self {
+            context: context as usize,
+            callback,
+            len,
+        }
+    }
+
+    fn read_at(&self, position: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || position >= self.len {
+            return Ok(0);
+        }
+        let max_len = ((self.len - position).min(buf.len() as u64)) as usize;
+        let mut bytes_read = 0usize;
+        let status = unsafe {
+            (self.callback)(
+                self.context as *mut std::ffi::c_void,
+                position,
+                buf.as_mut_ptr(),
+                max_len,
+                &mut bytes_read,
+            )
+        };
+        if status != 0 {
+            return Err(std::io::Error::other(format!(
+                "managed read callback failed with status {status}"
+            )));
+        }
+        if bytes_read > max_len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "managed read callback returned more bytes than requested",
+            ));
+        }
+        Ok(bytes_read)
+    }
+
+    fn get_bytes_impl(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        let end = start.checked_add(length as u64).ok_or_else(|| {
+            parquet::errors::ParquetError::General("callback read offset overflow".into())
+        })?;
+        if end > self.len {
+            return Err(parquet::errors::ParquetError::EOF(format!(
+                "Expected to read {} bytes at offset {}, while callback source has length {}",
+                length, start, self.len
+            )));
+        }
+        if length == 0 {
+            return Ok(Bytes::new());
+        }
+        let mut buffer = vec![0u8; length];
+        let mut filled = 0usize;
+        while filled < length {
+            let pos = start + filled as u64;
+            let n = self
+                .read_at(pos, &mut buffer[filled..])
+                .map_err(|e| parquet::errors::ParquetError::External(Box::new(e)))?;
+            if n == 0 {
+                return Err(parquet::errors::ParquetError::EOF(
+                    "Unexpected EOF while reading from managed callback".into(),
+                ));
+            }
+            filled += n;
+        }
+        Ok(Bytes::from(buffer))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum ReaderSource {
+    File(FileSource),
+    Bytes(BytesSource),
+    Callback(CallbackSource),
+}
+
+impl ReaderSource {
+    fn read_at(&self, position: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::File(file) => file.read_at(position, buf),
+            Self::Bytes(bytes) => bytes.read_at(position, buf),
+            Self::Callback(cb) => cb.read_at(position, buf),
+        }
+    }
+}
+
+pub(crate) struct ReaderSourceCursor {
+    source: ReaderSource,
+    pos: u64,
+}
+
+impl Read for ReaderSourceCursor {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.source.read_at(self.pos, buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Length for ReaderSource {
+    fn len(&self) -> u64 {
+        match self {
+            Self::File(file) => file.len,
+            Self::Bytes(bytes) => bytes.0.len() as u64,
+            Self::Callback(cb) => cb.len,
+        }
+    }
+}
+
+impl ChunkReader for ReaderSource {
+    type T = ReaderSourceCursor;
+
+    fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
+        if start > self.len() {
+            return Err(parquet::errors::ParquetError::EOF(format!(
+                "Expected to read at offset {}, while source has length {}",
+                start,
+                self.len()
+            )));
+        }
+        Ok(ReaderSourceCursor {
+            source: self.clone(),
+            pos: start,
+        })
+    }
+
+    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        match self {
+            Self::File(file) => file.get_bytes_impl(start, length),
+            Self::Bytes(bytes) => bytes.get_bytes_impl(start, length),
+            Self::Callback(cb) => cb.get_bytes_impl(start, length),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TailCachedSource {
+    inner: ReaderSource,
+    tail_start: u64,
+    tail_bytes: Bytes,
+}
+
+struct TailCachedCursor {
+    source: TailCachedSource,
+    pos: u64,
+}
+
+impl Read for TailCachedCursor {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let total_len = self.source.len();
+        if buf.is_empty() || self.pos >= total_len {
+            return Ok(0);
+        }
+        if self.pos >= self.source.tail_start {
+            let rel = (self.pos - self.source.tail_start) as usize;
+            let avail = self.source.tail_bytes.len().saturating_sub(rel);
+            let to_copy = avail.min(buf.len());
+            buf[..to_copy].copy_from_slice(&self.source.tail_bytes[rel..rel + to_copy]);
+            self.pos += to_copy as u64;
+            return Ok(to_copy);
+        }
+        let n = self.source.inner.read_at(self.pos, buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Length for TailCachedSource {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+}
+
+impl ChunkReader for TailCachedSource {
+    type T = TailCachedCursor;
+
+    fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
+        if start > self.len() {
+            return Err(parquet::errors::ParquetError::EOF(format!(
+                "Expected to read at offset {}, while source has length {}",
+                start,
+                self.len()
+            )));
+        }
+        Ok(TailCachedCursor {
+            source: self.clone(),
+            pos: start,
+        })
+    }
+
+    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        let end = start.checked_add(length as u64).ok_or_else(|| {
+            parquet::errors::ParquetError::General("tail cache offset overflow".into())
+        })?;
+        if end > self.len() {
+            return Err(parquet::errors::ParquetError::EOF(format!(
+                "Expected to read {} bytes at offset {}, while source has length {}",
+                length,
+                start,
+                self.len()
+            )));
+        }
+        if start >= self.tail_start {
+            let rel_start = (start - self.tail_start) as usize;
+            let rel_end = rel_start + length;
+            if rel_end <= self.tail_bytes.len() {
+                return Ok(self.tail_bytes.slice(rel_start..rel_end));
+            }
+        }
+        self.inner.get_bytes(start, length)
+    }
+}
+
+pub(crate) struct ParquetFileReaderState {
+    pub(crate) source: ReaderSource,
+    pub(crate) metadata: Arc<ParquetMetaData>,
+    pub(crate) decryption: Option<Arc<FileDecryptionProperties>>,
+    #[allow(dead_code)]
+    pub(crate) resident_bytes: u64,
+    pub(crate) footer_size: u32,
+    pub(crate) verify_checksums: AtomicBool,
+}
+
+impl ParquetFileReaderState {
+    pub(crate) fn from_source(
+        source: ReaderSource,
+        decryption: Option<Arc<FileDecryptionProperties>>,
+    ) -> Result<(Self, Vec<u8>)> {
+        let file_len = source.len();
+        if file_len == 0 {
+            return Err(Error::Argument("Parquet input must not be empty".into()));
+        }
+        if file_len < 8 {
+            return Err(Error::Parquet(parquet::errors::ParquetError::EOF(
+                "Parquet input is smaller than 8 bytes".into(),
+            )));
+        }
+        let resident_bytes = match &source {
+            ReaderSource::Bytes(b) => b.0.len() as u64,
+            ReaderSource::File(_) | ReaderSource::Callback(_) => 0,
+        };
+        let tail_len = file_len.min(TAIL_PREFETCH_BYTES) as usize;
+        let tail_start = file_len - tail_len as u64;
+        let tail_bytes = source.get_bytes(tail_start, tail_len)?;
+        let footer_size = u32::from_le_bytes([
+            tail_bytes[tail_len - 8],
+            tail_bytes[tail_len - 7],
+            tail_bytes[tail_len - 6],
+            tail_bytes[tail_len - 5],
+        ]);
+        let cached_source = TailCachedSource {
+            inner: source.clone(),
+            tail_start,
+            tail_bytes,
+        };
+        let metadata_options = ParquetMetaDataOptions::new().with_encoding_stats_as_mask(false);
+        let metadata = ParquetMetaDataReader::new()
+            .with_page_index_policy(PageIndexPolicy::Optional)
+            .with_metadata_options(Some(metadata_options.clone()))
+            .with_decryption_properties(decryption.clone())
+            .parse_and_finish(&cached_source)
+            .or_else(|_| {
+                ParquetMetaDataReader::new()
+                    .with_page_index_policy(PageIndexPolicy::Skip)
+                    .with_metadata_options(Some(metadata_options))
+                    .with_decryption_properties(decryption.clone())
+                    .parse_and_finish(&cached_source)
+            })?;
+        let column_kv_metadata = parse_column_chunk_key_value_metadata_from_source(&cached_source);
+        let metadata_json_bytes =
+            metadata_snapshot_json_with_column_kv(&metadata, column_kv_metadata.as_deref())?;
+        Ok((
+            Self {
+                source,
+                metadata: Arc::new(metadata),
+                decryption,
+                resident_bytes,
+                footer_size,
+                verify_checksums: AtomicBool::new(false),
+            },
+            metadata_json_bytes,
+        ))
+    }
+
+    pub(crate) fn set_verify_checksums(&self, verify_checksums: bool) {
+        self.verify_checksums
+            .store(verify_checksums, Ordering::Relaxed);
+    }
+
+    pub(crate) fn column_json(
+        &self,
+        row_group_index: usize,
+        column_index: usize,
+    ) -> Result<Vec<u8>> {
+        let verify_checksums = self.verify_checksums.load(Ordering::Relaxed);
+        if let Some(decryption) = &self.decryption {
+            return encrypted_column_json_from_source(
+                self.source.clone(),
+                &self.metadata,
+                row_group_index,
+                column_index,
+                Arc::clone(decryption),
+                verify_checksums,
+            );
+        }
+        if row_group_index >= self.metadata.num_row_groups() {
+            return Err(Error::Parquet(
+                parquet::errors::ParquetError::IndexOutOfBound(
+                    row_group_index,
+                    self.metadata.num_row_groups(),
+                ),
+            ));
+        }
+        let row_group = self.metadata.row_group(row_group_index);
+        let row_count = usize::try_from(row_group.num_rows())
+            .map_err(|_| Error::Argument("Row group is too large for this process".into()))?;
+        let schema = row_group.schema_descr();
+        crate::schema::validate_value_column(schema, column_index)?;
+        if verify_checksums {
+            verify_column_chunk_page_crcs_from_source(
+                &self.source,
+                &self.metadata,
+                row_group_index,
+                column_index,
+            )?;
+        }
+        let column = schema.column(column_index);
+        let column_chunk = row_group.column(column_index);
+        let page_reader = SerializedPageReader::new(
+            Arc::new(self.source.clone()),
+            column_chunk,
+            row_count,
+            None,
+        )?;
+        let reader =
+            parquet::column::reader::get_column_reader(column.clone(), Box::new(page_reader));
+        encode_column(
+            reader,
+            row_count,
+            column.max_def_level(),
+            column.max_rep_level(),
+        )
+    }
+
+    pub(crate) fn read_variant(
+        &self,
+        row_group_index: usize,
+        column_path: &[u8],
+        mode: i32,
+    ) -> Result<Vec<u8>> {
+        let verify_checksums =
+            self.verify_checksums.load(Ordering::Relaxed) || (!column_path.is_empty() && mode != 0);
+        let root_schema = self
+            .metadata
+            .file_metadata()
+            .schema_descr()
+            .root_schema_ptr();
+        let first_column_index =
+            crate::variant::resolve_variant_first_column_index(&root_schema, column_path, mode)?;
+        crate::variant::read_variant_from_source(
+            self.source.clone(),
+            row_group_index,
+            first_column_index,
+            self.decryption.clone(),
+            verify_checksums,
+        )
+    }
+
+    pub(crate) fn bloom_filter_bytes(
+        &self,
+        row_group_index: usize,
+        column_index: usize,
+    ) -> Result<Vec<u8>> {
+        if row_group_index >= self.metadata.num_row_groups() {
+            return Err(Error::Argument("row group index is out of range".into()));
+        }
+        let row_group = self.metadata.row_group(row_group_index);
+        if column_index >= row_group.num_columns() {
+            return Err(Error::Argument("column index is out of range".into()));
+        }
+        let column = row_group.column(column_index);
+        match Sbbf::read_from_column_chunk(column, &self.source)? {
+            Some(sbbf) => {
+                let mut bitset = Vec::new();
+                sbbf.write_bitset(&mut bitset)?;
+                Ok(bitset)
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+}
 
 fn string(value: &str, output: &mut String) {
     output.push('"');
@@ -1373,6 +1914,34 @@ fn parse_column_chunk_key_value_metadata(data: &[u8]) -> Option<Vec<RowGroupColu
         return None;
     }
     let footer = &data[footer_end - footer_len..footer_end];
+    parse_column_chunk_key_value_metadata_from_footer(footer)
+}
+
+fn parse_column_chunk_key_value_metadata_from_source<R: ChunkReader>(
+    source: &R,
+) -> Option<Vec<RowGroupColumnKeyValues>> {
+    let file_len = source.len();
+    if file_len < 8 {
+        return None;
+    }
+    let trailer = source.get_bytes(file_len - 8, 8).ok()?;
+    if &trailer[4..8] != b"PAR1" {
+        return None;
+    }
+    let footer_len = u32::from_le_bytes(trailer[0..4].try_into().ok()?) as usize;
+    let footer_end = file_len - 8;
+    if (footer_len as u64) > footer_end {
+        return None;
+    }
+    let footer = source
+        .get_bytes(footer_end - footer_len as u64, footer_len)
+        .ok()?;
+    parse_column_chunk_key_value_metadata_from_footer(&footer)
+}
+
+fn parse_column_chunk_key_value_metadata_from_footer(
+    footer: &[u8],
+) -> Option<Vec<RowGroupColumnKeyValues>> {
     let mut pos = 0usize;
     let mut last_file_id = 0i16;
     let mut groups = Vec::new();
@@ -1457,6 +2026,21 @@ pub(crate) fn verify_column_chunk_page_crcs(
     row_group_index: usize,
     column_index: usize,
 ) -> Result<()> {
+    let source = BytesSource(Bytes::copy_from_slice(data));
+    verify_column_chunk_page_crcs_from_source(
+        &ReaderSource::Bytes(source),
+        metadata,
+        row_group_index,
+        column_index,
+    )
+}
+
+pub(crate) fn verify_column_chunk_page_crcs_from_source<R: ChunkReader>(
+    source: &R,
+    metadata: &ParquetMetaData,
+    row_group_index: usize,
+    column_index: usize,
+) -> Result<()> {
     if row_group_index >= metadata.num_row_groups() {
         return Ok(());
     }
@@ -1469,28 +2053,24 @@ pub(crate) fn verify_column_chunk_page_crcs(
         return Ok(());
     }
     let (start, len) = col.byte_range();
-    let start = usize::try_from(start).map_err(|_| {
-        Error::Parquet(parquet::errors::ParquetError::General(
-            "column chunk offset overflow".into(),
-        ))
-    })?;
     let len = usize::try_from(len).map_err(|_| {
         Error::Parquet(parquet::errors::ParquetError::General(
             "column chunk length overflow".into(),
         ))
     })?;
-    let end = start.checked_add(len).ok_or_else(|| {
+    let end = start.checked_add(len as u64).ok_or_else(|| {
         Error::Parquet(parquet::errors::ParquetError::General(
             "column chunk range overflow".into(),
         ))
     })?;
-    if end > data.len() {
+    if end > source.len() {
         return Err(Error::Parquet(parquet::errors::ParquetError::EOF(
             "column chunk extends past end of file".into(),
         )));
     }
 
-    let chunk_bytes = &data[start..end];
+    let chunk_bytes_buf = source.get_bytes(start, len)?;
+    let chunk_bytes = chunk_bytes_buf.as_ref();
     let mut pos = 0usize;
     while pos < chunk_bytes.len() {
         let mut last_field_id = 0i16;
@@ -1773,6 +2353,24 @@ fn encrypted_column_json(
     let metadata = ParquetMetaDataReader::new()
         .with_decryption_properties(Some(Arc::clone(&decryption)))
         .parse_and_finish(&bytes)?;
+    encrypted_column_json_from_source(
+        ReaderSource::Bytes(BytesSource(bytes)),
+        &metadata,
+        row_group_index,
+        column_index,
+        decryption,
+        verify_checksums,
+    )
+}
+
+fn encrypted_column_json_from_source(
+    source: ReaderSource,
+    metadata: &ParquetMetaData,
+    row_group_index: usize,
+    column_index: usize,
+    decryption: Arc<FileDecryptionProperties>,
+    verify_checksums: bool,
+) -> Result<Vec<u8>> {
     if row_group_index >= metadata.num_row_groups() {
         return Err(Error::Argument("row group index is out of range".into()));
     }
@@ -1782,7 +2380,12 @@ fn encrypted_column_json(
     }
     crate::schema::validate_value_column(schema, column_index)?;
     if verify_checksums {
-        verify_column_chunk_page_crcs(data, &metadata, row_group_index, column_index)?;
+        verify_column_chunk_page_crcs_from_source(
+            &source,
+            metadata,
+            row_group_index,
+            column_index,
+        )?;
     }
     let column = schema.column(column_index).clone();
     let max_definition_level = column.max_def_level();
@@ -1835,7 +2438,7 @@ fn encrypted_column_json(
         .with_skip_arrow_metadata(true)
         .with_parquet_schema(Arc::clone(&reader_schema))
         .with_file_decryption_properties(decryption);
-    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(bytes, options)?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(source, options)?;
     let projection = ProjectionMask::leaves(&reader_schema, [column_index]);
     let reader = builder
         .with_row_groups(vec![row_group_index])

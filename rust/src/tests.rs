@@ -82,7 +82,7 @@ fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(std::mem::offset_of!(PsrOptions, writer_version), 56);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_fpp), 64);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_ndv), 72);
-    assert_eq!(crate::psr_abi_version(), 7);
+    assert_eq!(crate::psr_abi_version(), 8);
     assert_eq!(size_of::<PsrColumn>(), 80);
     assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json), 64);
@@ -2534,4 +2534,230 @@ fn writer_live_metrics_track_in_progress_rows_bytes_and_peak_memory() {
     assert_eq!(after_close.in_progress_rows, 0);
     assert_eq!(after_close.estimated_in_progress_bytes, 0);
     assert!(after_close.peak_estimated_memory_bytes >= after_flush.peak_estimated_memory_bytes);
+}
+
+#[test]
+fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
+    use crate::ffi::*;
+    use crate::writer_properties::{PsrOptions, WriterAdvancedOptions};
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn read_at_slice(
+        context: *mut c_void,
+        position: u64,
+        buffer: *mut u8,
+        length: usize,
+        bytes_read: *mut usize,
+    ) -> i32 {
+        let slice = unsafe { &*(context as *const Vec<u8>) };
+        let start = position as usize;
+        if start >= slice.len() {
+            unsafe { *bytes_read = 0 };
+            return 0;
+        }
+        // Return at most 17 bytes at a time to exercise partial-read looping in CallbackSource!
+        let available = (slice.len() - start).min(length).min(17);
+        unsafe {
+            std::ptr::copy_nonoverlapping(slice.as_ptr().add(start), buffer, available);
+            *bytes_read = available;
+        }
+        0
+    }
+
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let schema_json = br#"{
+        "name": "schema",
+        "repetition": 0,
+        "fieldId": -1,
+        "children": [
+            { "name": "id", "repetition": 0, "fieldId": -1, "columnIndex": 0 },
+            {
+                "name": "v",
+                "repetition": 1,
+                "fieldId": -1,
+                "logicalType": "variant",
+                "specificationVersion": 1,
+                "children": [
+                    { "name": "metadata", "repetition": 0, "fieldId": -1, "columnIndex": 1 },
+                    { "name": "value", "repetition": 0, "fieldId": -1, "columnIndex": 2 }
+                ]
+            }
+        ]
+    }"#;
+    let mut writer = ParquetFileWriter::with_advanced_options(
+        CallbackSink {
+            context: &sink as *const _ as usize,
+            callback: write,
+            enabled: true,
+        },
+        vec![
+            ColumnDefinition {
+                name: "id".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 1,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "metadata".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 5,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+            ColumnDefinition {
+                name: "value".into(),
+                nullable: false,
+                field_id: -1,
+                data_type: crate::schema::PsrType {
+                    physical: 5,
+                    length: -1,
+                    ..Default::default()
+                },
+            },
+        ],
+        PsrOptions {
+            bloom_filter_enabled: 1,
+            bloom_filter_fpp: 0.01,
+            bloom_filter_ndv: 64,
+            ..Default::default()
+        },
+        "reader-handle-test".into(),
+        vec![],
+        WriterAdvancedOptions {
+            schema_json: Some(schema_json.to_vec()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
+    let col0 = writer.apply(|w| w.next_column(generation)).unwrap();
+    writer
+        .apply(|w| w.write_batch(generation, col0, &[42, 84], &[]))
+        .unwrap();
+
+    let v_encoded = crate::variant::variant_from_json(br#"{"k": 7}"#).unwrap();
+    let mut v_payload = Vec::new();
+    v_payload.extend_from_slice(&2u32.to_le_bytes());
+    v_payload.push(1u8);
+    v_payload.extend_from_slice(&v_encoded);
+    v_payload.push(0u8);
+    writer
+        .apply(|w| w.write_variant(generation, &v_payload))
+        .unwrap();
+    writer.apply(ParquetFileWriter::close).unwrap();
+
+    let path_str = output.path().to_str().unwrap().as_bytes();
+    let bytes = std::fs::read(output.path()).unwrap();
+    let expected_meta = crate::parquet_reader::metadata_json(&bytes, None).unwrap();
+    let expected_col0 = crate::parquet_reader::column_json(&bytes, 0, 0, None).unwrap();
+    let expected_bloom = crate::parquet_reader::bloom_filter_bytes(&bytes, 0, 0, None).unwrap();
+    let expected_variant = crate::variant::read_variant(&bytes, 0, 1, None).unwrap();
+
+    for mode in 0..3 {
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        let mut meta_ptr: *mut u8 = std::ptr::null_mut();
+        let mut meta_len: usize = 0;
+        let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+        let status = unsafe {
+            match mode {
+                0 => psr_reader_create_from_path(
+                    path_str.as_ptr(),
+                    path_str.len(),
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut meta_ptr,
+                    &mut meta_len,
+                    &mut err,
+                ),
+                1 => psr_reader_create_from_bytes(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut meta_ptr,
+                    &mut meta_len,
+                    &mut err,
+                ),
+                _ => psr_reader_create_from_callbacks(
+                    (&bytes as *const Vec<u8>).cast_mut().cast(),
+                    Some(read_at_slice),
+                    bytes.len() as u64,
+                    std::ptr::null(),
+                    &mut handle,
+                    &mut meta_ptr,
+                    &mut meta_len,
+                    &mut err,
+                ),
+            }
+        };
+        assert_eq!(status, 0);
+        assert!(err.is_null());
+        assert!(!handle.is_null());
+        unsafe {
+            assert!(psr_reader_footer_size(handle) > 0);
+            let meta_slice = std::slice::from_raw_parts(meta_ptr, meta_len);
+            assert_eq!(meta_slice, expected_meta.as_slice());
+            psr_reader_buffer_free(meta_ptr, meta_len);
+
+            let mut col_ptr: *mut u8 = std::ptr::null_mut();
+            let mut col_len: usize = 0;
+            assert_eq!(
+                psr_reader_handle_column_json(handle, 0, 0, &mut col_ptr, &mut col_len, &mut err),
+                0
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(col_ptr, col_len),
+                expected_col0.as_slice()
+            );
+            psr_reader_buffer_free(col_ptr, col_len);
+
+            let mut var_ptr: *mut u8 = std::ptr::null_mut();
+            let mut var_len: usize = 0;
+            assert_eq!(
+                psr_reader_handle_variant(
+                    handle,
+                    0,
+                    b"v".as_ptr(),
+                    1,
+                    0,
+                    &mut var_ptr,
+                    &mut var_len,
+                    &mut err
+                ),
+                0
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(var_ptr, var_len),
+                expected_variant.as_slice()
+            );
+            psr_reader_buffer_free(var_ptr, var_len);
+
+            let mut bf_ptr: *mut u8 = std::ptr::null_mut();
+            let mut bf_len: usize = 0;
+            assert_eq!(
+                psr_reader_handle_bloom_filter(handle, 0, 0, &mut bf_ptr, &mut bf_len, &mut err),
+                0
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(bf_ptr, bf_len),
+                expected_bloom.as_slice()
+            );
+            psr_reader_buffer_free(bf_ptr, bf_len);
+
+            psr_reader_free(handle);
+        }
+    }
 }

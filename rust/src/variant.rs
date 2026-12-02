@@ -164,6 +164,87 @@ fn find_variant_group_in_node(
     Ok(None)
 }
 
+pub(crate) fn resolve_variant_first_column_index(
+    root_schema: &TypePtr,
+    column_path: &[u8],
+    mode: i32,
+) -> Result<usize> {
+    if column_path.is_empty() {
+        if mode >= 0 {
+            return Ok(mode as usize);
+        }
+        return Err(Error::Argument(
+            "Variant column path must not be empty".into(),
+        ));
+    }
+    let path_str = std::str::from_utf8(column_path)
+        .map_err(|e| Error::Argument(format!("invalid UTF-8 Variant column path: {e}")))?;
+    if path_str.is_empty() {
+        return Err(Error::Argument(
+            "Variant column path must not be empty".into(),
+        ));
+    }
+    let mut current_leaf_index = 0usize;
+    let mut current_path = Vec::new();
+    for field in root_schema.get_fields() {
+        if let Some(found) =
+            find_variant_index_by_path(field, &mut current_path, &mut current_leaf_index, path_str)
+        {
+            return Ok(found);
+        }
+    }
+    if let Ok(index) = path_str.parse::<usize>() {
+        return Ok(index);
+    }
+    Err(Error::Argument(format!(
+        "Variant column '{path_str}' was not found in schema"
+    )))
+}
+
+fn find_variant_index_by_path(
+    node: &TypePtr,
+    current_path: &mut Vec<String>,
+    current_leaf_index: &mut usize,
+    target_path: &str,
+) -> Option<usize> {
+    current_path.push(node.name().to_owned());
+    let joined = current_path.join(".");
+    let matches_target = joined == target_path || node.name() == target_path;
+    if node
+        .get_basic_info()
+        .logical_type_ref()
+        .is_some_and(|lt| matches!(lt, LogicalType::Variant(_)))
+    {
+        let leaf_count = count_leaves(node);
+        let first_idx = *current_leaf_index;
+        *current_leaf_index += leaf_count;
+        current_path.pop();
+        if matches_target {
+            return Some(first_idx);
+        }
+        return None;
+    }
+    if node.is_primitive() {
+        let first_idx = *current_leaf_index;
+        *current_leaf_index += 1;
+        current_path.pop();
+        if joined == target_path {
+            return Some(first_idx);
+        }
+        return None;
+    }
+    for child in node.get_fields() {
+        if let Some(found) =
+            find_variant_index_by_path(child, current_path, current_leaf_index, target_path)
+        {
+            current_path.pop();
+            return Some(found);
+        }
+    }
+    current_path.pop();
+    None
+}
+
 #[cfg(test)]
 pub(crate) fn read_variant(
     data: &[u8],
@@ -182,7 +263,25 @@ pub(crate) fn read_variant_with_options(
     verify_checksums: bool,
 ) -> Result<Vec<u8>> {
     crate::parquet_reader::validate_input(data)?;
-    let bytes = Bytes::copy_from_slice(data);
+    let source = crate::parquet_reader::ReaderSource::Bytes(crate::parquet_reader::BytesSource(
+        Bytes::copy_from_slice(data),
+    ));
+    read_variant_from_source(
+        source,
+        row_group_index,
+        first_column_index,
+        decryption,
+        verify_checksums,
+    )
+}
+
+pub(crate) fn read_variant_from_source(
+    source: crate::parquet_reader::ReaderSource,
+    row_group_index: usize,
+    first_column_index: usize,
+    decryption: Option<Arc<FileDecryptionProperties>>,
+    verify_checksums: bool,
+) -> Result<Vec<u8>> {
     let options = ArrowReaderOptions::new().with_skip_arrow_metadata(true);
     let options = if let Some(decryption) = decryption {
         options.with_file_decryption_properties(decryption)
@@ -190,7 +289,7 @@ pub(crate) fn read_variant_with_options(
         options
     };
 
-    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(bytes, options)?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(source.clone(), options)?;
     if row_group_index >= builder.metadata().num_row_groups() {
         return Err(Error::Argument("row group index is out of range".into()));
     }
@@ -201,8 +300,8 @@ pub(crate) fn read_variant_with_options(
         for col_idx in
             location.first_column_index..location.first_column_index + location.column_count
         {
-            crate::parquet_reader::verify_column_chunk_page_crcs(
-                data,
+            crate::parquet_reader::verify_column_chunk_page_crcs_from_source(
+                &source,
                 builder.metadata(),
                 row_group_index,
                 col_idx,

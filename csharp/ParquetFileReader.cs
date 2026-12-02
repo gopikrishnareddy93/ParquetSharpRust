@@ -1,21 +1,21 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using ParquetSharpRust.IO;
 using ParquetSharpRust.Interop;
-using ParquetSharpRust.Interop.Generated;
 
 namespace ParquetSharpRust;
 
-public sealed unsafe class ParquetFileReader : IDisposable
+public sealed class ParquetFileReader : IDisposable
 {
+    internal const long NonSeekableSpillThresholdBytes = 64L * 1024 * 1024;
+
     public ParquetFileReader(RandomAccessFile randomAccessFile)
     {
         if (randomAccessFile == null) throw new ArgumentNullException(nameof(randomAccessFile));
-        Initialize(randomAccessFile.ReadAllBytes());
+        InitializeFromRandomAccessFile(randomAccessFile, readerProperties: null);
     }
 
     public ParquetFileReader(RandomAccessFile randomAccessFile, ReaderProperties readerProperties)
@@ -23,28 +23,25 @@ public sealed unsafe class ParquetFileReader : IDisposable
         if (randomAccessFile == null) throw new ArgumentNullException(nameof(randomAccessFile));
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
         readerProperties.ValidateForMetadataRead();
-        Initialize(
-            ReadRandomAccessFile(randomAccessFile, readerProperties),
-            readerProperties.FileDecryptionProperties,
-            readerProperties.PageChecksumVerification);
+        InitializeFromRandomAccessFile(randomAccessFile, readerProperties);
     }
 
     public ParquetFileReader(string path)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
-        Initialize(File.ReadAllBytes(path));
+        var fullPath = ValidateAndResolveFilePath(path);
+        InitializeFromPath(fullPath, decryptionProperties: null, pageChecksumVerification: false, deletePathOnClose: false);
     }
 
     public ParquetFileReader(string path, ReaderProperties readerProperties)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        var fullPath = ValidateAndResolveFilePath(path);
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
         readerProperties.ValidateForMetadataRead();
-        using var stream = File.OpenRead(path);
-        Initialize(
-            ReadStream(stream, readerProperties),
+        InitializeFromPath(
+            fullPath,
             readerProperties.FileDecryptionProperties,
-            readerProperties.PageChecksumVerification);
+            readerProperties.PageChecksumVerification,
+            deletePathOnClose: false);
     }
 
     public ParquetFileReader(Stream stream, bool leaveOpen = false)
@@ -56,16 +53,13 @@ public sealed unsafe class ParquetFileReader : IDisposable
         if (!stream.CanRead) throw new ArgumentException("The input stream must be readable.", nameof(stream));
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
         readerProperties.ValidateForMetadataRead();
-        try
+        if (stream.CanSeek)
         {
-            Initialize(
-                ReadStream(stream, readerProperties),
-                readerProperties.FileDecryptionProperties,
-                readerProperties.PageChecksumVerification);
+            InitializeFromSeekableStream(stream, readerProperties, leaveOpen);
         }
-        finally
+        else
         {
-            if (!leaveOpen) stream.Dispose();
+            InitializeFromNonSeekableStream(stream, readerProperties, leaveOpen);
         }
     }
 
@@ -108,7 +102,7 @@ public sealed unsafe class ParquetFileReader : IDisposable
             TotalUncompressedBytes: _totalUncompressedBytes,
             TotalCompressedBytes: _totalCompressedBytes,
             FfiReadCalls: _ffiReadCalls,
-            ManagedStreamBytesRead: _managedStreamBytesRead,
+            ManagedStreamBytesRead: _managedStreamBytesRead + (_handle?.SourceBytesRead ?? 0),
             TotalReadDuration: _totalReadDuration);
     }
 
@@ -136,81 +130,297 @@ public sealed unsafe class ParquetFileReader : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _metadata.Dispose();
+        _metadata?.Dispose();
+        _handle?.Dispose();
+        _handle = null;
         _decryptionProperties?.Dispose();
         _decryptionProperties = null;
-        _inputData = null;
     }
 
-    private void Initialize(
-        byte[] data,
-        FileDecryptionProperties? decryptionProperties = null,
-        bool pageChecksumVerification = false)
+    private void InitializeFromPath(
+        string fullPath,
+        FileDecryptionProperties? decryptionProperties,
+        bool pageChecksumVerification,
+        bool deletePathOnClose)
     {
-        NativeAbi.Verify();
-        _inputData = data;
-        _managedStreamBytesRead = data.LongLength;
+        var startTimestamp = Stopwatch.GetTimestamp();
         _decryptionProperties = decryptionProperties?.DeepClone();
-        _pageChecksumVerification = pageChecksumVerification;
         try
         {
-            var json = InvokeNativeReader(
-                data,
-                "Read Parquet metadata",
-                "metadata",
-                static (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
-                    byte** result, nuint* resultLength, sbyte** error) =>
-                    Methods.psr_reader_metadata_json_with_decryption(
-                        dataPointer, dataLength, optionsPointer, result, resultLength, error));
-            _metadata = JsonDocument.Parse(json);
+            ++_ffiReadCalls;
+            _handle = ReaderHandle.CreateFromPath(
+                fullPath,
+                _decryptionProperties,
+                pageChecksumVerification,
+                deletePathOnClose,
+                out _metadata,
+                out _metadataSize);
             _rowGroupRowsRead = new long[_metadata.RootElement.GetProperty("rowGroups").GetArrayLength()];
-            var metadataSize = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(data.Length - 8, 4));
-            if (metadataSize < 0 || metadataSize > data.Length - 8)
-                throw new ParquetException("Parquet footer length is invalid.");
-            _metadataSize = metadataSize;
         }
         catch
         {
             _metadata?.Dispose();
+            _handle?.Dispose();
+            _handle = null;
             _decryptionProperties?.Dispose();
             _decryptionProperties = null;
-            _inputData = null;
             throw;
         }
+        finally
+        {
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
+        }
+    }
+
+    private void InitializeFromRandomAccessFile(
+        RandomAccessFile randomAccessFile,
+        ReaderProperties? readerProperties)
+    {
+        var startTimestamp = Stopwatch.GetTimestamp();
+        _decryptionProperties = readerProperties?.FileDecryptionProperties?.DeepClone();
+        var pageChecksumVerification = readerProperties?.PageChecksumVerification ?? false;
+        var source = new NativeRandomAccessSource(randomAccessFile, readerProperties);
+        try
+        {
+            ++_ffiReadCalls;
+            _handle = ReaderHandle.CreateFromCallbacks(
+                source,
+                _decryptionProperties,
+                pageChecksumVerification,
+                out _metadata,
+                out _metadataSize);
+            _rowGroupRowsRead = new long[_metadata.RootElement.GetProperty("rowGroups").GetArrayLength()];
+        }
+        catch
+        {
+            _metadata?.Dispose();
+            _handle?.Dispose();
+            _handle = null;
+            source.Dispose();
+            _decryptionProperties?.Dispose();
+            _decryptionProperties = null;
+            throw;
+        }
+        finally
+        {
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
+        }
+    }
+
+    private void InitializeFromSeekableStream(
+        Stream stream,
+        ReaderProperties readerProperties,
+        bool leaveOpen)
+    {
+        var startTimestamp = Stopwatch.GetTimestamp();
+        _decryptionProperties = readerProperties.FileDecryptionProperties?.DeepClone();
+        var pageChecksumVerification = readerProperties.PageChecksumVerification;
+        var source = new NativeRandomAccessSource(stream, leaveOpen, readerProperties);
+        try
+        {
+            ++_ffiReadCalls;
+            _handle = ReaderHandle.CreateFromCallbacks(
+                source,
+                _decryptionProperties,
+                pageChecksumVerification,
+                out _metadata,
+                out _metadataSize);
+            _rowGroupRowsRead = new long[_metadata.RootElement.GetProperty("rowGroups").GetArrayLength()];
+        }
+        catch
+        {
+            _metadata?.Dispose();
+            _handle?.Dispose();
+            _handle = null;
+            source.Dispose();
+            _decryptionProperties?.Dispose();
+            _decryptionProperties = null;
+            throw;
+        }
+        finally
+        {
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
+        }
+    }
+
+    private void InitializeFromNonSeekableStream(
+        Stream stream,
+        ReaderProperties readerProperties,
+        bool leaveOpen)
+    {
+        var bufferSize = checked((int)Math.Clamp(readerProperties.BufferSize, 1, 64 * 1024 * 1024));
+        var pool = readerProperties.MemoryPool;
+        var temporary = pool.RentBuffer(bufferSize);
+        MemoryStream? inMemory = new MemoryStream();
+        FileStream? spillStream = null;
+        string? spillPath = null;
+        try
+        {
+            int bytesRead;
+            var maxRead = Math.Min(bufferSize, temporary.Length);
+            while ((bytesRead = stream.Read(temporary, 0, maxRead)) != 0)
+            {
+                _managedStreamBytesRead = checked(_managedStreamBytesRead + bytesRead);
+                if (spillStream == null)
+                {
+                    if (inMemory!.Length + bytesRead <= NonSeekableSpillThresholdBytes)
+                    {
+                        inMemory.Write(temporary, 0, bytesRead);
+                    }
+                    else
+                    {
+                        spillPath = Path.Combine(
+                            Path.GetTempPath(),
+                            $"parquetsharprust-stream-{Guid.NewGuid():N}.parquet");
+                        spillStream = new FileStream(
+                            spillPath,
+                            FileMode.CreateNew,
+                            FileAccess.Write,
+                            FileShare.Read,
+                            bufferSize: 64 * 1024);
+                        if (inMemory.TryGetBuffer(out var bufferedSegment) && bufferedSegment.Count > 0)
+                        {
+                            spillStream.Write(bufferedSegment.Array!, bufferedSegment.Offset, bufferedSegment.Count);
+                        }
+                        inMemory.Dispose();
+                        inMemory = null;
+                        spillStream.Write(temporary, 0, bytesRead);
+                    }
+                }
+                else
+                {
+                    spillStream.Write(temporary, 0, bytesRead);
+                }
+            }
+
+            if (spillStream != null)
+            {
+                spillStream.Dispose();
+                spillStream = null;
+                var pathToOpen = spillPath!;
+                spillPath = null; // Ownership transferred to InitializeFromPath
+                InitializeFromPath(
+                    pathToOpen,
+                    readerProperties.FileDecryptionProperties,
+                    readerProperties.PageChecksumVerification,
+                    deletePathOnClose: true);
+            }
+            else
+            {
+                ReadOnlySpan<byte> span = ReadOnlySpan<byte>.Empty;
+                if (inMemory!.TryGetBuffer(out var segment))
+                {
+                    span = segment.AsSpan();
+                }
+                InitializeFromBytes(
+                    span,
+                    readerProperties.FileDecryptionProperties,
+                    readerProperties.PageChecksumVerification);
+            }
+        }
+        finally
+        {
+            spillStream?.Dispose();
+            inMemory?.Dispose();
+            pool.ReturnBuffer(temporary);
+            if (spillPath != null)
+            {
+                try
+                {
+                    if (File.Exists(spillPath))
+                        File.Delete(spillPath);
+                }
+                catch
+                {
+                    // Best-effort cleanup if streaming failed before handle creation.
+                }
+            }
+            if (!leaveOpen)
+            {
+                stream.Dispose();
+            }
+        }
+    }
+
+    private void InitializeFromBytes(
+        ReadOnlySpan<byte> data,
+        FileDecryptionProperties? decryptionProperties,
+        bool pageChecksumVerification)
+    {
+        var startTimestamp = Stopwatch.GetTimestamp();
+        _decryptionProperties = decryptionProperties?.DeepClone();
+        try
+        {
+            ++_ffiReadCalls;
+            _handle = ReaderHandle.CreateFromBytes(
+                data,
+                _decryptionProperties,
+                pageChecksumVerification,
+                out _metadata,
+                out _metadataSize);
+            _rowGroupRowsRead = new long[_metadata.RootElement.GetProperty("rowGroups").GetArrayLength()];
+        }
+        catch
+        {
+            _metadata?.Dispose();
+            _handle?.Dispose();
+            _handle = null;
+            _decryptionProperties?.Dispose();
+            _decryptionProperties = null;
+            throw;
+        }
+        finally
+        {
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
+        }
+    }
+
+    private static string ValidateAndResolveFilePath(string path)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("The path is empty.", nameof(path));
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+            throw new DirectoryNotFoundException($"Could not find a part of the path '{fullPath}'.");
+        if (!File.Exists(fullPath))
+            throw new FileNotFoundException($"Could not find file '{fullPath}'.", fullPath);
+        return fullPath;
     }
 
     private JsonDocument ReadColumn(int rowGroupIndex, int columnIndex)
     {
         ThrowIfDisposed();
-        var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
-        var verifyChecksums = _pageChecksumVerification ? (byte)1 : (byte)0;
-        var json = InvokeNativeReader(
-            data,
-            "Read Parquet column",
-            "column",
-            (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
-                byte** result, nuint* resultLength, sbyte** error) =>
-                Methods.psr_reader_column_json_with_options(
-                    dataPointer, dataLength, (uint)rowGroupIndex, (uint)columnIndex,
-                    optionsPointer, verifyChecksums, result, resultLength, error));
-        RecordColumnChunkRead(rowGroupIndex, columnIndex);
-        return JsonDocument.Parse(json);
+        var handle = _handle ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        var startTimestamp = Stopwatch.GetTimestamp();
+        try
+        {
+            ++_ffiReadCalls;
+            var document = handle.ReadColumn(rowGroupIndex, columnIndex);
+            RecordColumnChunkRead(rowGroupIndex, columnIndex);
+            return document;
+        }
+        finally
+        {
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
+        }
     }
 
     private VariantValue?[] ReadVariant(int rowGroupIndex, int firstColumnIndex)
     {
         ThrowIfDisposed();
-        var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
-        var verifyChecksums = _pageChecksumVerification ? (byte)1 : (byte)0;
-        var bytes = InvokeNativeReader(
-            data,
-            "Read Parquet Variant",
-            "Variant",
-            (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
-                byte** result, nuint* resultLength, sbyte** error) =>
-                Methods.psr_reader_variant_with_options(
-                    dataPointer, dataLength, (uint)rowGroupIndex, (uint)firstColumnIndex,
-                    optionsPointer, verifyChecksums, result, resultLength, error));
+        var handle = _handle ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        var startTimestamp = Stopwatch.GetTimestamp();
+        byte[] bytes;
+        try
+        {
+            ++_ffiReadCalls;
+            bytes = handle.ReadVariant(rowGroupIndex, firstColumnIndex);
+        }
+        finally
+        {
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
+        }
         RecordColumnChunkRead(rowGroupIndex, firstColumnIndex);
         var values = VariantValue.UnpackBatch(bytes);
         OnColumnRowsRead(rowGroupIndex, values.LongLength);
@@ -243,104 +453,17 @@ public sealed unsafe class ParquetFileReader : IDisposable
     private byte[] ReadBloomFilter(int rowGroupIndex, int columnIndex)
     {
         ThrowIfDisposed();
-        var data = _inputData ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
-        return InvokeNativeReader(
-            data,
-            "Read Parquet Bloom filter",
-            "Bloom filter",
-            (byte* dataPointer, nuint dataLength, PsrDecryptionOptions* optionsPointer,
-                byte** result, nuint* resultLength, sbyte** error) =>
-                Methods.psr_reader_bloom_filter_with_decryption(
-                    dataPointer, dataLength, (uint)rowGroupIndex, (uint)columnIndex,
-                    optionsPointer, result, resultLength, error));
-    }
-
-    private delegate int NativeBufferReader(
-        byte* dataPointer,
-        nuint dataLength,
-        PsrDecryptionOptions* optionsPointer,
-        byte** result,
-        nuint* resultLength,
-        sbyte** error);
-
-    private byte[] InvokeNativeReader(
-        byte[] data,
-        string operationName,
-        string payloadName,
-        NativeBufferReader call)
-    {
+        var handle = _handle ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
         var startTimestamp = Stopwatch.GetTimestamp();
-        using var decryptionScope = new EncryptionInterop(_decryptionProperties);
-        fixed (byte* dataPointer = data)
+        try
         {
-            var decryptionOptions = decryptionScope.Decryption;
-            var optionsPointer = _decryptionProperties == null ? null : &decryptionOptions;
-            byte* result = null;
-            nuint resultLength = 0;
-            sbyte* error = null;
             ++_ffiReadCalls;
-            ParquetSharpRustTelemetry.RecordFfiCall();
-            var status = call(dataPointer, (nuint)data.Length, optionsPointer, &result, &resultLength, &error);
-            try
-            {
-                decryptionScope.Check(status, error, operationName);
-                if (result == null) throw new ParquetException($"Native reader returned no {payloadName} data.");
-                if (resultLength > int.MaxValue) throw new ParquetException($"Parquet {payloadName} snapshot exceeds the managed size limit.");
-                var buffer = new byte[(int)resultLength];
-                System.Runtime.InteropServices.Marshal.Copy((IntPtr)result, buffer, 0, buffer.Length);
-                return buffer;
-            }
-            finally
-            {
-                Methods.psr_reader_buffer_free(result, resultLength);
-                _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
-            }
-        }
-    }
-
-    private static byte[] ReadStream(Stream stream, ReaderProperties readerProperties)
-    {
-        var bufferSize = checked((int)readerProperties.BufferSize);
-        using var buffer = new MemoryStream();
-        var pool = readerProperties.MemoryPool;
-        var temporary = pool.RentBuffer(bufferSize);
-        try
-        {
-            int bytesRead;
-            while ((bytesRead = stream.Read(temporary, 0, Math.Min(bufferSize, temporary.Length))) != 0)
-                buffer.Write(temporary, 0, bytesRead);
+            return handle.ReadBloomFilter(rowGroupIndex, columnIndex);
         }
         finally
         {
-            pool.ReturnBuffer(temporary);
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
         }
-        return buffer.ToArray();
-    }
-
-    private static byte[] ReadRandomAccessFile(RandomAccessFile randomAccessFile, ReaderProperties readerProperties)
-    {
-        var length = randomAccessFile.Length;
-        if (length > int.MaxValue) throw new IOException("The input file exceeds the managed size limit.");
-        var data = new byte[(int)length];
-        var offset = 0;
-        var temporary = readerProperties.MemoryPool.RentBuffer(checked((int)readerProperties.BufferSize));
-        try
-        {
-            while (offset < data.Length)
-            {
-                var count = Math.Min(Math.Min(checked((int)readerProperties.BufferSize), temporary.Length), data.Length - offset);
-                var bytesRead = randomAccessFile.ReadAt(offset, temporary.AsSpan(0, count));
-                if (bytesRead == 0) break;
-                temporary.AsSpan(0, bytesRead).CopyTo(data.AsSpan(offset));
-                offset += bytesRead;
-            }
-        }
-        finally
-        {
-            readerProperties.MemoryPool.ReturnBuffer(temporary);
-        }
-        if (offset != data.Length) Array.Resize(ref data, offset);
-        return data;
     }
 
     private void ThrowIfDisposed()
@@ -349,11 +472,10 @@ public sealed unsafe class ParquetFileReader : IDisposable
     }
 
     private JsonDocument _metadata = null!;
-    private byte[]? _inputData;
+    private ReaderHandle? _handle;
     private LogicalTypeFactory _logicalTypeFactory = LogicalTypeFactory.Default;
     private LogicalReadConverterFactory _logicalReadConverterFactory = LogicalReadConverterFactory.Default;
     private FileDecryptionProperties? _decryptionProperties;
-    private bool _pageChecksumVerification;
     private long _metadataSize;
     private readonly HashSet<int> _rowGroupsRead = new();
     private long[] _rowGroupRowsRead = Array.Empty<long>();

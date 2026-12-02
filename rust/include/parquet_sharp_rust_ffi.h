@@ -149,6 +149,15 @@ typedef struct PsrDecryptionOptions {
   uint8_t check_footer_integrity;
 } PsrDecryptionOptions;
 
+/**
+ * Invoked by native reader handle when backed by a managed seekable stream or RandomAccessFile.
+ */
+typedef int32_t (*ReadAtCallback)(void *context,
+                                  uint64_t position,
+                                  uint8_t *buffer,
+                                  size_t length,
+                                  size_t *bytes_read);
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -312,6 +321,60 @@ int32_t psr_writer_close_with_metadata(void *handle,
 void psr_writer_free(void *handle);
 
 void psr_error_free(char *error);
+
+int32_t psr_reader_create_from_path(const uint8_t *path,
+                                    size_t path_length,
+                                    const struct PsrDecryptionOptions *decryption,
+                                    void **out_reader,
+                                    uint8_t **out_metadata_ptr,
+                                    size_t *out_metadata_len,
+                                    char **error);
+
+int32_t psr_reader_create_from_bytes(const uint8_t *data,
+                                     size_t data_length,
+                                     const struct PsrDecryptionOptions *decryption,
+                                     void **out_reader,
+                                     uint8_t **out_metadata_ptr,
+                                     size_t *out_metadata_len,
+                                     char **error);
+
+int32_t psr_reader_create_from_callbacks(void *context,
+                                         ReadAtCallback read_at,
+                                         uint64_t file_length,
+                                         const struct PsrDecryptionOptions *decryption,
+                                         void **out_reader,
+                                         uint8_t **out_metadata_ptr,
+                                         size_t *out_metadata_len,
+                                         char **error);
+
+void psr_reader_free(void *reader);
+
+int32_t psr_reader_set_verify_checksums(void *reader, uint8_t verify_checksums, char **error);
+
+uint32_t psr_reader_footer_size(const void *reader);
+
+int32_t psr_reader_handle_column_json(void *reader,
+                                      size_t row_group_index,
+                                      size_t column_index,
+                                      uint8_t **result,
+                                      size_t *result_length,
+                                      char **error);
+
+int32_t psr_reader_handle_variant(void *reader,
+                                  size_t row_group_index,
+                                  const uint8_t *column_path,
+                                  size_t column_path_length,
+                                  int32_t mode,
+                                  uint8_t **result,
+                                  size_t *result_length,
+                                  char **error);
+
+int32_t psr_reader_handle_bloom_filter(void *reader,
+                                       size_t row_group_index,
+                                       size_t column_index,
+                                       uint8_t **result,
+                                       size_t *result_length,
+                                       char **error);
 
 int32_t psr_reader_metadata_json(const uint8_t *data,
                                  size_t data_length,

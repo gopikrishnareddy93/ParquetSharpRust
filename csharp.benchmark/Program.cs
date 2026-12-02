@@ -12,6 +12,12 @@ internal static class Program
 {
     private static async Task Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--probe-read")
+        {
+            var rows = args.Length > 1 ? int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 100_000;
+            RunReadProbe(rows);
+            return;
+        }
         if (args.Length > 0 && (args[0] == "--probe" || args[0] == "--diagnose"))
         {
             var validWorkload = args.Length > 1 && (args[1] == "float" || args[1] == "decimal" || args[1] == "binary"
@@ -119,5 +125,90 @@ internal static class Program
         if (summaries.Length == 0 || summaries.Any(summary => summary.HasCriticalValidationErrors
             || summary.Reports.Any(report => !report.Success)))
             throw new InvalidOperationException("Benchmark selection, validation, or execution failed.");
+    }
+
+    private static void RunReadProbe(int rowCount)
+    {
+        var benchmark = new NullablePrimitivesWrite { RowCount = rowCount, Compression = Compression.Uncompressed, RustDictionaryEnabled = false };
+        benchmark.Initialize();
+        try
+        {
+            var fileBytes = benchmark.ParquetSharpRust();
+            var path = benchmark.GetType()
+                .GetField("RustPath", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(benchmark) as string ?? throw new InvalidOperationException("RustPath not found");
+
+            object MeasureScenario(string name, Action action)
+            {
+                for (var w = 0; w < 3; w++) action();
+
+                MemoryPool.ResetNativePeakMemory();
+                var rustLiveBefore = MemoryPool.NativeBytesAllocated;
+                var managedBefore = GC.GetAllocatedBytesForCurrentThread();
+                action();
+                var warmManagedAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - managedBefore;
+                var nativePeakBytes = Math.Max(0, MemoryPool.NativeMaxMemory - rustLiveBefore);
+
+                const int iterations = 10;
+                var sw = Stopwatch.StartNew();
+                for (var i = 0; i < iterations; i++) action();
+                sw.Stop();
+
+                return new
+                {
+                    scenario = name,
+                    rows = rowCount,
+                    fileBytes,
+                    elapsedMilliseconds = Math.Round(sw.Elapsed.TotalMilliseconds / iterations, 3),
+                    warmManagedAllocatedBytes,
+                    nativePeakBytes
+                };
+            }
+
+            var results = new[]
+            {
+                MeasureScenario("path_open_only", () =>
+                {
+                    using var reader = new ParquetFileReader(path);
+                    _ = reader.FileMetaData.NumRows;
+                }),
+                MeasureScenario("path_read_1_of_5_cols", () =>
+                {
+                    using var reader = new ParquetFileReader(path);
+                    using var rg = reader.RowGroup(0);
+                    using var c0 = rg.Column(0).LogicalReader<int?>();
+                    _ = c0.ReadAll(rowCount);
+                }),
+                MeasureScenario("path_read_5_of_5_cols", () =>
+                {
+                    using var reader = new ParquetFileReader(path);
+                    using var rg = reader.RowGroup(0);
+                    using var c0 = rg.Column(0).LogicalReader<int?>();
+                    using var c1 = rg.Column(1).LogicalReader<long?>();
+                    using var c2 = rg.Column(2).LogicalReader<double?>();
+                    using var c3 = rg.Column(3).LogicalReader<bool?>();
+                    using var c4 = rg.Column(4).LogicalReader<DateTime?>();
+                    _ = c0.ReadAll(rowCount);
+                    _ = c1.ReadAll(rowCount);
+                    _ = c2.ReadAll(rowCount);
+                    _ = c3.ReadAll(rowCount);
+                    _ = c4.ReadAll(rowCount);
+                }),
+                MeasureScenario("stream_read_1_of_5_cols", () =>
+                {
+                    using var fs = System.IO.File.OpenRead(path);
+                    using var reader = new ParquetFileReader(fs);
+                    using var rg = reader.RowGroup(0);
+                    using var c0 = rg.Column(0).LogicalReader<int?>();
+                    _ = c0.ReadAll(rowCount);
+                })
+            };
+
+            Console.WriteLine(JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        finally
+        {
+            benchmark.Cleanup();
+        }
     }
 }

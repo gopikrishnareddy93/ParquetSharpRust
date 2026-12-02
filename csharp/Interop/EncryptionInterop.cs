@@ -94,8 +94,10 @@ internal sealed unsafe class EncryptionInterop : IDisposable
     {
         if (_failure != null)
         {
+            var failure = _failure;
+            _failure = null;
             Methods.psr_error_free(error);
-            _failure.Throw();
+            failure.Throw();
         }
         NativeException.Check(status, error, operation);
     }
