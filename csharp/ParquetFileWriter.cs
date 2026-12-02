@@ -281,6 +281,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             _bufferedRowGroup = buffered;
             Array.Clear(_columnRows, 0, _columnRows.Length);
             _currentRowGroupMaxRows = 0;
+            _handle.ResetRowGroupBytes();
             _rowGroupOpen = true;
             return new RowGroupWriter(this, generation, buffered, _columns.Length);
         }
@@ -412,6 +413,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             var status = Methods.psr_writer_write_variant(
                 Pointer, generation, packedPtr, (nuint)packed.Length, &columnsWritten, &error);
             Check(status, error, "Write variant");
+            _handle.RecordRowGroupBytes(packed.Length);
             var count = checked((int)columnsWritten);
             for (var i = 0; i < count; ++i)
             {
@@ -483,6 +485,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         _totalFlushDuration += elapsed;
         _rowGroupOpen = false;
         _currentRowGroupMaxRows = 0;
+        _handle.ResetRowGroupBytes();
         var live = QueryLiveMetricsCore();
         var deltaUncompressed = Math.Max(0L, live.TotalUncompressedBytes - _lastFlushedUncompressedBytes);
         var deltaCompressed = Math.Max(0L, live.TotalCompressedBytes - _lastFlushedCompressedBytes);
@@ -698,6 +701,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                     Pointer, generation, (uint)index, valuePointer, (nuint)values.Length, (nuint)physicalCount,
                     levelPointer, repetitionPointer, (nuint)levels.Length, &error);
             Check(status, error, "Write batch");
+            var stagedBytes = (long)values.Length + ((long)levels.Length + repetitions.Length) * sizeof(short);
+            _handle.RecordRowGroupBytes(stagedBytes);
             var rows = levels.IsEmpty ? physicalCount : levels.Length;
             if (!repetitions.IsEmpty)
             {
@@ -759,6 +764,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             ParquetSharpRustTelemetry.RecordFfiCall();
             var status = Methods.psr_writer_close(Pointer, &error);
             Check(status, error, "Close file");
+            _handle.ReleaseMemoryPressure();
             _output.Flush();
             _output.Dispose();
             _closed = true;
@@ -776,6 +782,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
         {
             Volatile.Write(ref _disposed, true);
+            _handle.ReleaseMemoryPressure();
             _handle.Dispose();
             if (Interlocked.CompareExchange(ref _busy, 1, 0) == 0)
             {
@@ -824,6 +831,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             finally
             {
                 Volatile.Write(ref _disposed, true);
+                _handle.ReleaseMemoryPressure();
                 _handle.Dispose();
                 DisposeOutputSafe();
             }
@@ -975,6 +983,12 @@ public sealed unsafe class ParquetFileWriter : IDisposable
 
     private static bool GetLeaveOpen(OutputStream outputStream) =>
         (outputStream ?? throw new ArgumentNullException(nameof(outputStream))).LeaveOpen;
+
+    internal long RegisteredMemoryPressureBytes => _handle.RegisteredMemoryPressureBytes;
+
+    internal long CurrentRowGroupMemoryPressureBytes => _handle.CurrentRowGroupMemoryPressureBytes;
+
+    internal WriterHandle Handle => _handle;
 
     private void* Pointer => (void*)_handle.DangerousGetHandle();
     private static readonly TextEncoding Utf8 = new UTF8Encoding(false, true);

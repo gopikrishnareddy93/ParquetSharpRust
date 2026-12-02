@@ -172,11 +172,25 @@ internal sealed unsafe class WriterHandle : SafeHandle
 
     protected override bool ReleaseHandle()
     {
+        _memoryPressure.ReleaseAll();
         Methods.psr_writer_free((void*)handle);
         GC.KeepAlive(_output.Callback);
         GC.KeepAlive(_output);
         return true;
     }
 
+    internal long RegisteredMemoryPressureBytes => _memoryPressure.RegisteredMemoryPressureBytes;
+
+    internal long CurrentRowGroupMemoryPressureBytes => _memoryPressure.CurrentRowGroupBytes;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void RecordRowGroupBytes(long bytes) => _memoryPressure.RecordBytes(bytes);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void ResetRowGroupBytes() => _memoryPressure.ResetRowGroup();
+
+    internal void ReleaseMemoryPressure() => _memoryPressure.ReleaseAll();
+
     private readonly NativeManagedOutputStream _output;
+    private NativeMemoryPressure _memoryPressure;
 }

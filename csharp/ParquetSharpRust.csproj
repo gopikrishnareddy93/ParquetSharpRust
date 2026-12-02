@@ -21,6 +21,9 @@
     <EmbedAllSources>true</EmbedAllSources>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ParquetSharpRust.Test" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Apache.Arrow" Version="23.0.0" />
   </ItemGroup>
   <ItemGroup>
