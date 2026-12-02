@@ -315,11 +315,34 @@ public sealed class TestBloomFilter
             .EncryptedColumns(new[] { new ColumnEncryptionPropertiesBuilder("secret").Key(columnKey).Build() })
             .Build();
 
-        using var writerProps = new WriterPropertiesBuilder()
+        // parquet 60.2.0+ rejects enabling Bloom filters on encrypted columns (since encrypted Bloom
+        // filters are not yet implemented upstream and must not be written in plaintext).
+        using (var encryptedBloomProps = new WriterPropertiesBuilder()
             .Encryption(encryption)
             .EnableBloomFilter("secret")
-            .BloomFilterFpp("secret", 0.001)
-            .BloomFilterNdv("secret", 64UL)
+            .Build())
+        using (var rejectedStream = new MemoryStream())
+        {
+            var ex = Assert.Throws<ParquetException>(() => new ParquetFileWriter(
+                rejectedStream,
+                new Column[]
+                {
+                    new Column<string>("secret"),
+                    new Column<string>("plain")
+                },
+                logicalTypeFactory: null,
+                encryptedBloomProps,
+                leaveOpen: true));
+            Assert.Contains("Encryption is not currently supported with bloom filters", ex.Message);
+        }
+
+        // Bloom filters on unencrypted columns inside an encrypted file (with an encrypted footer)
+        // are written, inspected, and probed normally.
+        using var writerProps = new WriterPropertiesBuilder()
+            .Encryption(encryption)
+            .EnableBloomFilter("plain")
+            .BloomFilterFpp("plain", 0.001)
+            .BloomFilterNdv("plain", 64UL)
             .Build();
 
         using var stream = new MemoryStream();
@@ -328,7 +351,7 @@ public sealed class TestBloomFilter
             new Column[]
             {
                 new Column<string>("secret"),
-                new Column<int>("plain")
+                new Column<string>("plain")
             },
             logicalTypeFactory: null,
             writerProps,
@@ -336,7 +359,7 @@ public sealed class TestBloomFilter
         {
             using var rowGroup = writer.AppendRowGroup();
             rowGroup.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "classified-alpha", "classified-beta" });
-            rowGroup.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 1, 2 });
+            rowGroup.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "public-alpha", "public-beta" });
             writer.Close();
         }
 
@@ -349,14 +372,18 @@ public sealed class TestBloomFilter
         using var rg = reader.RowGroup(0);
 
         using var secretMeta = rg.MetaData.GetColumnChunkMetaData(0);
-        Assert.NotNull(secretMeta.BloomFilterOffset);
-        Assert.NotNull(secretMeta.BloomFilterLength);
+        Assert.Null(secretMeta.BloomFilterOffset);
+        Assert.Null(secretMeta.BloomFilterLength);
+        Assert.Null(rg.GetBloomFilter(0));
 
-        using var bf = rg.GetBloomFilter(0)!;
+        using var plainMeta = rg.MetaData.GetColumnChunkMetaData(1);
+        Assert.NotNull(plainMeta.BloomFilterOffset);
+        Assert.NotNull(plainMeta.BloomFilterLength);
+
+        using var bf = rg.GetBloomFilter(1)!;
         Assert.NotNull(bf);
-        Assert.True(bf.Contains("classified-alpha"));
-        Assert.True(bf.Contains("classified-beta"));
+        Assert.True(bf.Contains("public-alpha"));
+        Assert.True(bf.Contains("public-beta"));
         Assert.False(bf.Contains("unclassified"));
-        Assert.Null(rg.GetBloomFilter(1));
     }
 }

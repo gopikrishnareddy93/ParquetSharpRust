@@ -2,7 +2,7 @@
 
 **The high-performance, memory-safe, and feature-complete Apache Parquet library for .NET.**
 
-**ParquetSharpRust** pairs the official Apache Parquet Rust engine ([`parquet`](https://crates.io/crates/parquet) crate `60.1.0`) with the ergonomic C# API design pioneered by [ParquetSharp](https://github.com/G-Research/ParquetSharp)—delivering **near-100% Apache Parquet specification coverage**, **top-tier write throughput**, and **Rust's memory safety** in a self-contained NuGet package with zero C++ toolchain dependencies.
+**ParquetSharpRust** pairs the official Apache Parquet Rust engine ([`parquet`](https://crates.io/crates/parquet) crate `60.2.0`) with the ergonomic C# API design pioneered by [ParquetSharp](https://github.com/G-Research/ParquetSharp)—delivering **near-100% Apache Parquet specification coverage**, **top-tier write throughput**, and **Rust's memory safety** in a self-contained NuGet package with zero C++ toolchain dependencies.
 
 ## Why ParquetSharpRust?
 

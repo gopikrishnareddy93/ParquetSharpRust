@@ -1,6 +1,6 @@
 # ParquetSharpRust
 
-> `ParquetSharpRust` is a high-performance, memory-safe Apache Parquet library for .NET (`net8.0`, `net10.0`, `net11.0` on `win-x64` and `linux-x64`) backed by the official Rust `parquet` crate (`60.1.0`) behind a `ParquetSharp`-compatible C# API, Apache Arrow bridge, row-oriented mapper, and closed-loop AI agent diagnostics (`ParquetInspector`, `ParquetTuningAdvisor`, and live telemetry).
+> `ParquetSharpRust` is a high-performance, memory-safe Apache Parquet library for .NET (`net8.0`, `net10.0`, `net11.0` on `win-x64` and `linux-x64`) backed by the official Rust `parquet` crate (`60.2.0`) behind a `ParquetSharp`-compatible C# API, Apache Arrow bridge, row-oriented mapper, and closed-loop AI agent diagnostics (`ParquetInspector`, `ParquetTuningAdvisor`, and live telemetry).
 
 ## Quick Guidance for AI Coding Agents
 
