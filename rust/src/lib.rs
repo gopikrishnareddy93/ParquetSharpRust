@@ -1,4 +1,5 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -44,9 +45,13 @@ fn record_dealloc(size: usize) {
     let _ = THREAD_ALLOCATED_BYTES.try_with(|c| c.set(c.get().wrapping_sub(size as i64)));
 }
 
+// SAFETY: `TrackingAllocator` delegates all allocation, zeroed allocation, deallocation,
+// and reallocation invariants directly to `std::alloc::System` while updating lock-free
+// atomic and thread-local byte counters without allocating or unwinding.
 unsafe impl GlobalAlloc for TrackingAllocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: The caller of `GlobalAlloc::alloc` guarantees `layout` has non-zero size.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             record_alloc(layout.size());
@@ -56,6 +61,7 @@ unsafe impl GlobalAlloc for TrackingAllocator {
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: The caller of `GlobalAlloc::alloc_zeroed` guarantees `layout` has non-zero size.
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             record_alloc(layout.size());
@@ -65,12 +71,16 @@ unsafe impl GlobalAlloc for TrackingAllocator {
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: The caller of `GlobalAlloc::dealloc` guarantees `ptr` was allocated by this
+        // allocator (`System`) with the exact `layout` and has not yet been deallocated.
         unsafe { System.dealloc(ptr, layout) };
         record_dealloc(layout.size());
     }
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: The caller of `GlobalAlloc::realloc` guarantees `ptr` was allocated by `System`
+        // with `layout`, and `new_size` is non-zero and does not overflow `Layout::from_size_align`.
         let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
             let old_size = layout.size();

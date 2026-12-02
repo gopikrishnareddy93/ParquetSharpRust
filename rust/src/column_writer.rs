@@ -417,8 +417,10 @@ impl ColumnWriter {
                 if bytes.len() != count.checked_mul($size).ok_or_else(invalid)? {
                     return Err(invalid());
                 }
-                // All bit patterns are valid for these primitive types. Borrow only
-                // aligned little-endian input; unaligned ABI callers use the copy path.
+                // SAFETY: `$ty` is a primitive numeric type (`i32`, `i64`, `f32`, or `f64`) with no
+                // padding or invalid bit patterns, and `bytes` is a valid `[u8]` slice. We only use
+                // the aligned middle slice when `prefix` and `suffix` are both empty on little-endian
+                // targets; unaligned inputs fall back to `from_le_bytes` copying.
                 let (prefix, aligned, suffix) = unsafe { bytes.align_to::<$ty>() };
                 if cfg!(target_endian = "little") && prefix.is_empty() && suffix.is_empty() {
                     $writer.write_batch(aligned, levels, repetitions)?
@@ -436,6 +438,8 @@ impl ColumnWriter {
                 if bytes.len() != count || bytes.iter().any(|&b| b > 1) {
                     return Err(invalid());
                 }
+                // SAFETY: `bytes.len() == count`, every byte in `bytes` has been verified to be `0` or `1`
+                // (the only valid bit patterns for Rust `bool`), and `bool` has size 1 and alignment 1.
                 let values =
                     unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<bool>(), count) };
                 writer.write_batch(values, levels, repetitions)?
@@ -709,9 +713,9 @@ impl ColumnWriter {
             }
             return Ok(());
         }
-        values.reserve(count);
         let raw_len = count.checked_mul(fixed_len).ok_or_else(invalid)?;
         if fixed_len > 0 && bytes.len() == raw_len {
+            values.reserve(count);
             let shared = Bytes::copy_from_slice(bytes);
             for i in 0..count {
                 let start = i * fixed_len;
@@ -724,6 +728,7 @@ impl ColumnWriter {
         if count > bytes.len() / 4 {
             return Err(ParquetError::General("missing binary length".into()));
         }
+        values.reserve(count);
         let mut shared: Option<Bytes> = None;
         let mut offset = 0;
         for _ in 0..count {
@@ -782,6 +787,7 @@ mod tests {
     use super::ColumnWriter;
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn petabyte_staging_thresholds_and_aggregate_row_group_budget_spill_correctly() {
         use super::{
             IN_MEMORY_SPILL_THRESHOLD_BYTES, MAX_ROW_GROUP_IN_MEMORY_STAGING_BYTES, StagingStorage,
@@ -863,6 +869,64 @@ mod tests {
 
         assert!(
             ColumnWriter::fill_fixed_binary_values(&[1, 0, 0, 0, 9], 1, 2, &mut values).is_err()
+        );
+    }
+
+    #[test]
+    fn fuzz_malformed_binary_fixed_binary_and_page_header_crc_inputs() {
+        let mut binary_out = Vec::new();
+        let mut fixed_out = Vec::new();
+
+        // Deterministic xorshift64* PRNG to fuzz malformed byte slices, counts, and fixed lengths.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next_u64 = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+
+        for iter in 0..256 {
+            let len = (next_u64() as usize) % 64;
+            let mut buf = vec![0u8; len];
+            for b in &mut buf {
+                *b = next_u64() as u8;
+            }
+            for count in [0, 1, 2, 3, 7, 16, usize::MAX / 2, usize::MAX] {
+                let _ = ColumnWriter::fill_binary_values(&buf, count, &mut binary_out);
+                for fixed_len in [-5, -1, 0, 1, 2, 4, 8, 16, i32::MIN, i32::MAX] {
+                    let _ = ColumnWriter::fill_fixed_binary_values(
+                        &buf,
+                        count,
+                        fixed_len,
+                        &mut fixed_out,
+                    );
+                }
+            }
+            let crc = next_u64() as i32;
+            let _ = super::inject_page_header_crc(&buf, crc);
+
+            // Also test structured near-valid Thrift PageHeader prefixes with truncated/corrupted fields.
+            let valid_header = [0x15, 0x00, 0x15, 0x10, 0x15, 0x10, 0x2C, 0x00, 0x00];
+            if iter <= 6 {
+                assert!(super::inject_page_header_crc(&valid_header[..iter], crc).is_err());
+            } else if iter == valid_header.len() {
+                let injected = super::inject_page_header_crc(&valid_header, crc).unwrap();
+                assert!(injected.len() > valid_header.len());
+            }
+        }
+
+        // Targeted malformed Thrift PageHeader markers and unterminated varints.
+        assert!(super::inject_page_header_crc(&[], 0).is_err());
+        assert!(
+            super::inject_page_header_crc(&[0x00, 0x00, 0x15, 0x00, 0x15, 0x00, 0x2C], 0).is_err()
+        );
+        assert!(super::inject_page_header_crc(&[0x15, 0x80, 0x80, 0x80], 0).is_err());
+        assert!(
+            super::inject_page_header_crc(&[0x15, 0x00, 0x15, 0x00, 0x15, 0x00, 0x1C], 0).is_err()
+        );
+        assert!(
+            super::inject_page_header_crc(&[0x15, 0x00, 0x15, 0x00, 0x15, 0x00, 0x25], 0).is_err()
         );
     }
 }

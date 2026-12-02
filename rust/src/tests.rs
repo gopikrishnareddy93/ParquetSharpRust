@@ -14,16 +14,17 @@ struct Sink {
 }
 
 unsafe extern "C" fn write(context: *mut c_void, bytes: *const u8, length: usize) -> i32 {
+    // SAFETY: Test callers pass `&sink as *const Mutex<Sink> as *mut c_void` and keep `sink`
+    // alive for the entire lifetime of the writer using this callback.
     let sink = unsafe { &*context.cast::<Mutex<Sink>>() };
     let mut sink = sink.lock().unwrap();
     sink.calls += 1;
     if sink.fail {
         return -1;
     }
-    match sink
-        .file
-        .write_all(unsafe { std::slice::from_raw_parts(bytes, length) })
-    {
+    // SAFETY: `CallbackSink::write` only invokes `write` for non-empty valid `[u8]` slices.
+    let data = unsafe { std::slice::from_raw_parts(bytes, length) };
+    match sink.file.write_all(data) {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -123,6 +124,9 @@ fn finalized_metadata_export_owns_snapshot_and_resets_outputs_on_failure() {
     let mut result = std::ptr::null_mut();
     let mut length = 0;
     let mut error = std::ptr::null_mut();
+    // SAFETY: `handle` is a valid heap-allocated `Mutex<ParquetFileWriter>` pointer, output pointers
+    // reference stack variables, and returned error/buffer allocations are freed with their matching
+    // FFI release functions.
     unsafe {
         assert_ne!(
             psr_writer_close_with_metadata(handle, std::ptr::null_mut(), &mut length, &mut error),
@@ -269,6 +273,8 @@ fn ffi_required_groups_roundtrip_values_paths_and_schema_tree() {
     };
     let mut handle = std::ptr::null_mut();
     let mut error = std::ptr::null_mut();
+    // SAFETY: All pointers passed to the FFI writer entrypoints reference valid local stack values
+    // and slices that outlive the synchronous FFI calls, and `handle` is freed exactly once.
     unsafe {
         let status = psr_writer_create_with_column_options(
             columns.as_ptr(),
@@ -764,7 +770,8 @@ fn unaligned_numeric_batches_use_the_copy_path() {
     let generation = writer.apply(ParquetFileWriter::append_row_group).unwrap();
     writer.apply(|w| w.next_column(generation)).unwrap();
     let mut aligned = [0_u32; 3];
-    // u32 has no padding; use a one-byte offset to exercise an unaligned ABI input.
+    // SAFETY: `aligned` is a valid initialized `[u32; 3]` array on the stack, and `u8` has alignment 1
+    // with no invalid bit patterns.
     let bytes = unsafe {
         std::slice::from_raw_parts_mut(aligned.as_mut_ptr().cast::<u8>(), size_of_val(&aligned))
     };
@@ -1624,6 +1631,8 @@ fn close_followed_by_close_with_metadata_returns_cached_snapshot() {
     let mut result = std::ptr::null_mut();
     let mut length = 0;
     let mut error = std::ptr::null_mut();
+    // SAFETY: `handle` owns a valid `Box<Mutex<ParquetFileWriter>>` freed once by `psr_writer_free`,
+    // and `result`/`length` receive a valid buffer freed once by `psr_reader_buffer_free`.
     unsafe {
         assert_eq!(psr_writer_close(handle, &mut error), 0);
         assert!(error.is_null());
@@ -2549,14 +2558,18 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
         length: usize,
         bytes_read: *mut usize,
     ) -> i32 {
+        // SAFETY: `context` points to the local `bytes: Vec<u8>` kept alive for the reader test.
         let slice = unsafe { &*(context as *const Vec<u8>) };
         let start = position as usize;
         if start >= slice.len() {
+            // SAFETY: `bytes_read` is a valid mutable `usize` pointer supplied by `CallbackSource`.
             unsafe { *bytes_read = 0 };
             return 0;
         }
         // Return at most 17 bytes at a time to exercise partial-read looping in CallbackSource!
         let available = (slice.len() - start).min(length).min(17);
+        // SAFETY: `start + available <= slice.len()`, `buffer` is valid for `length >= available`
+        // bytes and does not overlap `slice`, and `bytes_read` is a valid output pointer.
         unsafe {
             std::ptr::copy_nonoverlapping(slice.as_ptr().add(start), buffer, available);
             *bytes_read = available;
@@ -2671,6 +2684,8 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
         let mut meta_ptr: *mut u8 = std::ptr::null_mut();
         let mut meta_len: usize = 0;
         let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+        // SAFETY: Input slices (`path_str`, `bytes`) and output stack pointers are valid for the
+        // duration of the FFI calls, and `read_at_slice` reads from `bytes` while it remains live.
         let status = unsafe {
             match mode {
                 0 => psr_reader_create_from_path(
@@ -2706,6 +2721,8 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
         assert_eq!(status, 0);
         assert!(err.is_null());
         assert!(!handle.is_null());
+        // SAFETY: `handle` is a non-null reader handle returned by `psr_reader_create_*`, and all
+        // output buffers (`meta_ptr`, `col_ptr`, `var_ptr`, `bf_ptr`) are freed via `psr_reader_buffer_free`.
         unsafe {
             assert!(psr_reader_footer_size(handle) > 0);
             let meta_slice = std::slice::from_raw_parts(meta_ptr, meta_len);
