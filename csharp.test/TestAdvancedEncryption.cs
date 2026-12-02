@@ -304,6 +304,87 @@ public sealed class TestAdvancedEncryption
             stream, new Column[] { new Column<int>("id") }, null, properties, leaveOpen: true));
     }
 
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(300, true)]
+    public void WideSchemaWithColumnOptionsAndSelectiveEncryptionRoundTrips(int columnCount, bool exceedStackAllocThreshold)
+    {
+        var columns = new Column[columnCount];
+        var encColumns = new List<ColumnEncryptionProperties>();
+        var decColumns = new List<ColumnDecryptionProperties>();
+        using var propsBuilder = new WriterPropertiesBuilder()
+            .CreatedBy("ParquetSharpRust-WideArenaTest-\u03bb")
+            .SortingColumns(new[]
+            {
+                new WriterProperties.SortingColumn(0, isDescending: false, nullsFirst: true),
+                new WriterProperties.SortingColumn(columnCount - 1, isDescending: true, nullsFirst: false)
+            });
+
+        try
+        {
+            var prefix = exceedStackAllocThreshold ? new string('x', 80) : "col_\u03bb";
+            for (var i = 0; i < columnCount; ++i)
+            {
+                var name = $"{prefix}_{i:D4}";
+                columns[i] = new Column<int>(name, fieldId: i + 1);
+                if (i % 2 == 0)
+                {
+                    propsBuilder
+                        .Compression(name, Compression.Snappy)
+                        .EnableDictionary(name)
+                        .EnableStatistics(name)
+                        .Encoding(name, Encoding.DeltaBinaryPacked);
+                }
+                if (i % 5 == 0)
+                {
+                    var key = (i % 10 == 0) ? IdKey : SecretKey;
+                    encColumns.Add(new ColumnEncryptionPropertiesBuilder(name).Key(key).KeyMetadata($"meta-{i}-\u03bb").Build());
+                    decColumns.Add(new ColumnDecryptionPropertiesBuilder(name).Key(key).Build());
+                }
+            }
+
+            using var encryption = new FileEncryptionPropertiesBuilder(FooterKey)
+                .FooterKeyMetadata("wide-footer-\u03bb")
+                .AadPrefix("wide-aad-\u03bb")
+                .EncryptedColumns(encColumns.ToArray())
+                .Build();
+            propsBuilder.Encryption(encryption);
+            using var writerProperties = propsBuilder.Build();
+
+            using var stream = new MemoryStream();
+            using (var writer = new ParquetFileWriter(stream, columns, null, writerProperties, leaveOpen: true))
+            {
+                using var group = writer.AppendRowGroup();
+                for (var i = 0; i < columnCount; ++i)
+                {
+                    group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { i, i * 10 + 1 });
+                }
+                writer.Close();
+            }
+
+            using var decryption = new FileDecryptionPropertiesBuilder()
+                .FooterKey(FooterKey)
+                .AadPrefix("wide-aad-\u03bb")
+                .ColumnKeys(decColumns.ToArray())
+                .Build();
+            using var readerProperties = new ReaderProperties { FileDecryptionProperties = decryption };
+            using var reader = new ParquetFileReader(new MemoryStream(stream.ToArray()), readerProperties);
+            Assert.Equal(2, reader.FileMetaData.NumRows);
+            Assert.Equal(columnCount, reader.FileMetaData.NumColumns);
+            using var rowGroup = reader.RowGroup(0);
+            for (var i = 0; i < columnCount; i += 19)
+            {
+                using var colReader = rowGroup.Column(i).LogicalReader<int>();
+                Assert.Equal(new[] { i, i * 10 + 1 }, colReader.ReadAll(2));
+            }
+        }
+        finally
+        {
+            foreach (var c in encColumns) c.Dispose();
+            foreach (var c in decColumns) c.Dispose();
+        }
+    }
+
     private static byte[] WriteSelective(bool plaintextFooter)
     {
         using var id = new ColumnEncryptionPropertiesBuilder("id").Key(IdKey).KeyId("id-key").Build();
