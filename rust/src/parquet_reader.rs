@@ -1,10 +1,14 @@
 use arrow_array::{
     Array, BinaryArray, Decimal32Array, Decimal64Array, Decimal128Array, FixedSizeBinaryArray,
-    LargeBinaryArray, LargeStringArray, ListArray, StringArray, StructArray,
+    LargeBinaryArray, LargeStringArray, ListArray, RecordBatch, StringArray, StructArray,
+    ffi::FFI_ArrowArray,
 };
+use arrow_schema::{Schema, ffi::FFI_ArrowSchema};
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
-use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
+use parquet::arrow::arrow_reader::{
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
+};
 use parquet::basic::{BoundaryOrder, ConvertedType, LogicalType, Repetition};
 use parquet::bloom_filter::Sbbf;
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
@@ -562,6 +566,75 @@ impl ParquetFileReaderState {
             }
             None => Ok(Vec::new()),
         }
+    }
+
+    pub(crate) fn read_arrow_batch(
+        &self,
+        row_group_index: usize,
+        row_offset: usize,
+        max_rows: usize,
+        leaf_indices: &[usize],
+        target_schema: Option<Schema>,
+    ) -> Result<(FFI_ArrowArray, FFI_ArrowSchema)> {
+        if row_group_index >= self.metadata.num_row_groups() {
+            return Err(Error::Parquet(
+                parquet::errors::ParquetError::IndexOutOfBound(
+                    row_group_index,
+                    self.metadata.num_row_groups(),
+                ),
+            ));
+        }
+        let verify_checksums = self.verify_checksums.load(Ordering::Relaxed);
+        if verify_checksums && self.decryption.is_none() {
+            for &col_idx in leaf_indices {
+                verify_column_chunk_page_crcs_from_source(
+                    &self.source,
+                    &self.metadata,
+                    row_group_index,
+                    col_idx,
+                )?;
+            }
+        }
+        let stripped = crate::schema::strip_non_arrow_leaf_annotations(
+            &self
+                .metadata
+                .file_metadata()
+                .schema_descr()
+                .root_schema_ptr(),
+        )?;
+        let reader_schema = Arc::new(parquet::schema::types::SchemaDescriptor::new(stripped));
+        let mut options = ArrowReaderOptions::new()
+            .with_skip_arrow_metadata(true)
+            .with_parquet_schema(reader_schema);
+        if let Some(decryption) = &self.decryption {
+            options = options.with_file_decryption_properties(Arc::clone(decryption));
+        }
+        if let Some(schema) = target_schema {
+            options = options.with_schema(Arc::new(schema));
+        }
+        let arrow_metadata = ArrowReaderMetadata::try_new(Arc::clone(&self.metadata), options)?;
+        let builder =
+            ParquetRecordBatchReaderBuilder::new_with_metadata(self.source.clone(), arrow_metadata);
+        let parquet_schema = builder.parquet_schema().clone();
+        let projection = ProjectionMask::leaves(&parquet_schema, leaf_indices.iter().copied());
+        let builder = builder
+            .with_row_groups(vec![row_group_index])
+            .with_projection(projection)
+            .with_offset(row_offset)
+            .with_limit(max_rows)
+            .with_batch_size(max_rows.max(1));
+        let projected_schema = Arc::clone(builder.schema());
+        let mut reader = builder.build()?;
+        let batch = match reader.next() {
+            Some(result) => result.map_err(|error| Error::Parquet(error.into()))?,
+            None => RecordBatch::new_empty(projected_schema),
+        };
+        let out_schema = FFI_ArrowSchema::try_from(batch.schema().as_ref()).map_err(|error| {
+            Error::Parquet(parquet::errors::ParquetError::ArrowError(error.to_string()))
+        })?;
+        let struct_array = StructArray::from(batch);
+        let out_array = FFI_ArrowArray::new(&struct_array.into_data());
+        Ok((out_array, out_schema))
     }
 }
 

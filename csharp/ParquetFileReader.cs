@@ -466,6 +466,38 @@ public sealed class ParquetFileReader : IDisposable
         }
     }
 
+    internal Apache.Arrow.RecordBatch ReadArrowBatch(
+        int rowGroupIndex,
+        int rowOffset,
+        int maxRows,
+        ReadOnlySpan<nuint> leafIndices,
+        Apache.Arrow.Schema? targetSchema)
+    {
+        ThrowIfDisposed();
+        var handle = _handle ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
+        var startTimestamp = Stopwatch.GetTimestamp();
+        Apache.Arrow.RecordBatch batch;
+        try
+        {
+            ++_ffiReadCalls;
+            batch = handle.ReadArrowBatch(rowGroupIndex, rowOffset, maxRows, leafIndices, targetSchema);
+        }
+        finally
+        {
+            _totalReadDuration += Stopwatch.GetElapsedTime(startTimestamp);
+        }
+
+        if (rowOffset == 0)
+        {
+            foreach (var leafIndex in leafIndices)
+            {
+                RecordColumnChunkRead(rowGroupIndex, checked((int)leafIndex));
+            }
+        }
+        OnColumnRowsRead(rowGroupIndex, checked((long)rowOffset + batch.Length));
+        return batch;
+    }
+
     private void ThrowIfDisposed()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(ParquetFileReader));

@@ -89,7 +89,7 @@ static ALLOCATOR: TrackingAllocator = TrackingAllocator;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn psr_abi_version() -> u32 {
-    8
+    9
 }
 
 #[unsafe(no_mangle)]

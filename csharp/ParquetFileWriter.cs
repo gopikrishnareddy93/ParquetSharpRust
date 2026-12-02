@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -15,6 +17,47 @@ namespace ParquetSharpRust;
 
 public sealed unsafe class ParquetFileWriter : IDisposable
 {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StackArrowArray
+    {
+        public long length;
+        public long null_count;
+        public long offset;
+        public long n_buffers;
+        public long n_children;
+        public void* buffers;
+        public void* children;
+        public void* dictionary;
+        public delegate* unmanaged[Cdecl]<StackArrowArray*, void> release;
+        public void* private_data;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StackArrowSchema
+    {
+        public byte* format;
+        public byte* name;
+        public byte* metadata;
+        public long flags;
+        public long n_children;
+        public void* children;
+        public void* dictionary;
+        public delegate* unmanaged[Cdecl]<StackArrowSchema*, void> release;
+        public void* private_data;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NoOpReleaseArrowArray(StackArrowArray* cArray)
+    {
+        if (cArray != null) cArray->release = default;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void NoOpReleaseArrowSchema(StackArrowSchema* cSchema)
+    {
+        if (cSchema != null) cSchema->release = default;
+    }
+
     public ParquetFileWriter(
         OutputStream outputStream, Column[] columns, Compression compression = Compression.Snappy,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
@@ -150,6 +193,53 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     {
         _ = schema;
         _ = properties;
+    }
+
+    internal ParquetFileWriter(
+        SchemaDescriptor cachedSchema, string path, Column[] prevalidatedColumns, byte[][] prevalidatedNames,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
+        _columns = prevalidatedColumns;
+        _hasExplicitColumns = true;
+        LogicalTypeFactory = ParquetSharpRust.LogicalTypeFactory.Default;
+        _schema = cachedSchema;
+        _writerProperties = writerProperties;
+        _columnRows = new long[_columns.Length];
+        NativeAbi.Verify();
+        var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        _output = new NativeManagedOutputStream(stream, false);
+        _metadata = keyValueMetadata;
+        try
+        {
+            _handle = WriterHandle.Create(_columns, prevalidatedNames, writerProperties, _output, _schema);
+        }
+        catch
+        {
+            try { if (stream.CanSeek) stream.SetLength(0); } catch { }
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    internal ParquetFileWriter(
+        SchemaDescriptor cachedSchema, Stream stream, Column[] prevalidatedColumns, byte[][] prevalidatedNames,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata, bool leaveOpen)
+    {
+        if (stream == null) throw new ArgumentNullException(nameof(stream));
+        if (!stream.CanWrite) throw new ArgumentException("The output stream must be writable.", nameof(stream));
+        if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
+        _columns = prevalidatedColumns;
+        _hasExplicitColumns = true;
+        LogicalTypeFactory = ParquetSharpRust.LogicalTypeFactory.Default;
+        _schema = cachedSchema;
+        _writerProperties = writerProperties;
+        _columnRows = new long[_columns.Length];
+        NativeAbi.Verify();
+        _output = new NativeManagedOutputStream(stream, leaveOpen);
+        _metadata = keyValueMetadata;
+        _handle = WriterHandle.Create(_columns, prevalidatedNames, writerProperties, _output, _schema);
     }
 
     public ColumnDescriptor ColumnDescriptor(int i) => Schema.Column(i);
@@ -425,6 +515,207 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                 }
             }
             _columnIndex = firstColumnIndex + count - 1;
+        }
+    }
+
+    internal ulong AppendBufferedRowGroupGeneration()
+    {
+        Enter();
+        try
+        {
+            if (_rowGroupOpen)
+            {
+                FlushActiveRowGroup();
+            }
+            ulong generation = 0;
+            sbyte* error = null;
+            ++_ffiWriteCalls;
+            ParquetSharpRustTelemetry.RecordFfiCall();
+            var status = Methods.psr_writer_append_row_group(Pointer, &generation, &error);
+            Check(status, error, "Append row group");
+            _generation = generation;
+            _columnIndex = -1;
+            _bufferedRowGroup = true;
+            Array.Clear(_columnRows, 0, _columnRows.Length);
+            _currentRowGroupMaxRows = 0;
+            _rowGroupOpen = true;
+            return generation;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    internal void WriteArrowColumn(
+        ulong generation,
+        int firstColumnIndex,
+        Apache.Arrow.IArrowArray array,
+        int offset,
+        int length,
+        Apache.Arrow.Field field,
+        byte[]? cdiFormatBytes = null,
+        byte[]? cdiNameBytes = null)
+    {
+        Enter();
+        try
+        {
+            CheckGeneration(generation);
+            if (!_rowGroupOpen) throw new InvalidOperationException("The row group writer is closed.");
+            if ((uint)firstColumnIndex >= (uint)_columns.Length)
+                throw new ArgumentOutOfRangeException(nameof(firstColumnIndex));
+            if (!_bufferedRowGroup && firstColumnIndex != _columnIndex + 1 && firstColumnIndex != _columnIndex)
+                throw new InvalidOperationException("Columns must be requested in schema order.");
+
+            var data = array.Data;
+            var buffers = data.Buffers;
+            if (cdiFormatBytes != null
+                && cdiNameBytes != null
+                && (data.Children == null || data.Children.Length == 0)
+                && data.Dictionary == null
+                && (buffers.Length == 2 || buffers.Length == 3))
+            {
+                int sliceNullCount;
+                if (offset == 0 && length == array.Length)
+                {
+                    sliceNullCount = array.NullCount;
+                }
+                else if (array.NullCount == 0 || buffers[0].IsEmpty)
+                {
+                    sliceNullCount = 0;
+                }
+                else
+                {
+                    sliceNullCount = length - Apache.Arrow.BitUtility.CountBits(buffers[0].Span, data.Offset + offset, length);
+                }
+
+                var hasNulls = sliceNullCount > 0 && !buffers[0].IsEmpty;
+                Span<byte> dummy = stackalloc byte[8];
+                var bufPtrs = stackalloc byte*[3];
+                fixed (byte* formatPtr = cdiFormatBytes)
+                fixed (byte* namePtr = cdiNameBytes)
+                fixed (byte* b0 = hasNulls ? buffers[0].Span : default)
+                fixed (byte* b1 = buffers[1].Span)
+                fixed (byte* b2 = buffers.Length == 3 ? buffers[2].Span : default)
+                {
+                    var dummyPtr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(dummy));
+                    bufPtrs[0] = hasNulls ? b0 : null;
+                    bufPtrs[1] = b1 != null ? b1 : dummyPtr;
+                    bufPtrs[2] = b2 != null ? b2 : dummyPtr;
+
+                    StackArrowArray stackArray = new()
+                    {
+                        length = length,
+                        null_count = sliceNullCount,
+                        offset = data.Offset + offset,
+                        n_buffers = buffers.Length,
+                        n_children = 0,
+                        buffers = bufPtrs,
+                        children = null,
+                        dictionary = null,
+                        release = &NoOpReleaseArrowArray,
+                        private_data = null
+                    };
+                    StackArrowSchema stackSchema = new()
+                    {
+                        format = formatPtr,
+                        name = namePtr,
+                        metadata = null,
+                        flags = field.IsNullable ? Apache.Arrow.C.CArrowSchema.ArrowFlagNullable : 0,
+                        n_children = 0,
+                        children = null,
+                        dictionary = null,
+                        release = &NoOpReleaseArrowSchema,
+                        private_data = null
+                    };
+
+                    uint leafCount = 0;
+                    ulong bytesWritten = 0;
+                    sbyte* error = null;
+                    ++_ffiWriteCalls;
+                    ParquetSharpRustTelemetry.RecordFfiCall();
+                    var status = Methods.psr_writer_write_arrow_column(
+                        Pointer,
+                        generation,
+                        (uint)firstColumnIndex,
+                        &stackArray,
+                        &stackSchema,
+                        &leafCount,
+                        &bytesWritten,
+                        &error);
+                    Check(status, error, "Write Arrow column");
+                    var count = checked((int)leafCount);
+                    for (var i = 0; i < count; ++i)
+                    {
+                        var colIdx = firstColumnIndex + i;
+                        _columnRows[colIdx] = checked(_columnRows[colIdx] + length);
+                        if (_columnRows[colIdx] > _currentRowGroupMaxRows)
+                        {
+                            var deltaRows = _columnRows[colIdx] - _currentRowGroupMaxRows;
+                            _currentRowGroupMaxRows = _columnRows[colIdx];
+                            ParquetSharpRustTelemetry.RecordWriterRows(deltaRows);
+                        }
+                    }
+                    if (!_bufferedRowGroup)
+                    {
+                        _columnIndex = firstColumnIndex + count - 1;
+                    }
+                    return;
+                }
+            }
+
+            if (offset != 0 || length != array.Length)
+            {
+                array = Apache.Arrow.ArrowArrayFactory.Slice(array, offset, length);
+            }
+
+            Apache.Arrow.C.CArrowArray cArray = default;
+            Apache.Arrow.C.CArrowSchema cSchema = default;
+            try
+            {
+                Apache.Arrow.C.CArrowSchemaExporter.ExportField(field, &cSchema);
+                Apache.Arrow.C.CArrowArrayExporter.ExportArray(array, &cArray);
+                uint leafCount = 0;
+                ulong bytesWritten = 0;
+                sbyte* error = null;
+                ++_ffiWriteCalls;
+                ParquetSharpRustTelemetry.RecordFfiCall();
+                var status = Methods.psr_writer_write_arrow_column(
+                    Pointer,
+                    generation,
+                    (uint)firstColumnIndex,
+                    &cArray,
+                    &cSchema,
+                    &leafCount,
+                    &bytesWritten,
+                    &error);
+                Check(status, error, "Write Arrow column");
+                var count = checked((int)leafCount);
+                var rowCount = array.Length;
+                for (var i = 0; i < count; ++i)
+                {
+                    var colIdx = firstColumnIndex + i;
+                    _columnRows[colIdx] = checked(_columnRows[colIdx] + rowCount);
+                    if (_columnRows[colIdx] > _currentRowGroupMaxRows)
+                    {
+                        var deltaRows = _columnRows[colIdx] - _currentRowGroupMaxRows;
+                        _currentRowGroupMaxRows = _columnRows[colIdx];
+                        ParquetSharpRustTelemetry.RecordWriterRows(deltaRows);
+                    }
+                }
+                if (!_bufferedRowGroup)
+                {
+                    _columnIndex = firstColumnIndex + count - 1;
+                }
+            }
+            finally
+            {
+                Methods.psr_arrow_release(&cArray, &cSchema);
+            }
+        }
+        finally
+        {
+            Exit();
         }
     }
 
