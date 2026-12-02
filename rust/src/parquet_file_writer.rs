@@ -46,6 +46,10 @@ impl Write for CallbackSink {
         if bytes.is_empty() {
             return Ok(0);
         }
+        // SAFETY: `self.callback` is a validated non-null `extern "C"` function pointer provided at
+        // writer creation, `self.context` is the opaque caller-owned context valid while `self.enabled`
+        // is true during synchronous FFI writer calls, and `bytes` is a valid non-empty slice for the
+        // duration of the synchronous callback invocation.
         let status =
             unsafe { (self.callback)(self.context as *mut _, bytes.as_ptr(), bytes.len()) };
         if status != 0 {

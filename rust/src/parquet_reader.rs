@@ -192,6 +192,10 @@ impl CallbackSource {
         }
         let max_len = ((self.len - position).min(buf.len() as u64)) as usize;
         let mut bytes_read = 0usize;
+        // SAFETY: `self.callback` is a validated non-null `extern "C"` function pointer,
+        // `self.context` is the caller-rooted context valid for the lifetime of the reader handle,
+        // `buf.as_mut_ptr()` is valid and writable for `max_len` bytes (`max_len <= buf.len()`),
+        // and `&mut bytes_read` is a valid writable `usize` output pointer.
         let status = unsafe {
             (self.callback)(
                 self.context as *mut std::ffi::c_void,

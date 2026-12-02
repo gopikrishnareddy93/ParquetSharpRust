@@ -229,8 +229,47 @@ jobs:
     steps:
       - run: echo "Windows native build runs on workflow_dispatch only."
 
+  miri:
+    name: miri (ubuntu-latest, ffi::tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Check for code changes on pull request
+        id: changes
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $changed = @(& git diff --name-only HEAD^1 HEAD 2>$null)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -eq 0) {
+            "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
+            return
+          }
+          $docOnlyPattern = '^(docs/|README\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.github/(?!workflows/))'
+          $nonDoc = @($changed | Where-Object { $_ -notmatch $docOnlyPattern })
+          if ($nonDoc.Count -eq 0) {
+            Write-Host "Docs-only PR detected ($($changed -join ', ')); skipping Miri FFI safety check."
+            "skip_build=true" | Add-Content $env:GITHUB_OUTPUT
+          }
+          else {
+            "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
+          }
+      - name: Install nightly Rust with Miri
+        if: steps.changes.outputs.skip_build != 'true'
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: Run Miri on FFI boundary and batch decoder tests
+        if: steps.changes.outputs.skip_build != 'true'
+        env:
+          MIRIFLAGS: -Zmiri-permissive-provenance
+        run: |
+          cargo +nightly miri test --manifest-path rust/Cargo.toml --lib ffi::tests::
+          cargo +nightly miri test --manifest-path rust/Cargo.toml --lib column_writer::tests::
+
   package:
-    needs: native
+    needs: [native, miri]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     steps:
