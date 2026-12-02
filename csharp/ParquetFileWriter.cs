@@ -110,7 +110,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
         if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
-        _columns = Validate(columns, writerProperties.Codec, out var names, schema != null);
+        _columns = Validate(columns, writerProperties.Codec, schema != null);
         _hasExplicitColumns = schema == null;
         LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
         _schema = schema ?? (LogicalTypeFactory != ParquetSharpRust.LogicalTypeFactory.Default && !writerProperties.StoreDecimalAsInteger
@@ -125,7 +125,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         _metadata = keyValueMetadata;
         try
         {
-            _handle = WriterHandle.Create(_columns, names, writerProperties, _output, _schema);
+            _handle = WriterHandle.Create(_columns, writerProperties, _output, _schema);
         }
         catch
         {
@@ -163,7 +163,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         if (!stream.CanWrite) throw new ArgumentException("The output stream must be writable.", nameof(stream));
         if (writerProperties == null) throw new ArgumentNullException(nameof(writerProperties));
-        _columns = Validate(columns, writerProperties.Codec, out var names, schema != null);
+        _columns = Validate(columns, writerProperties.Codec, schema != null);
         _hasExplicitColumns = schema == null;
         LogicalTypeFactory = logicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default;
         _schema = schema ?? (LogicalTypeFactory != ParquetSharpRust.LogicalTypeFactory.Default && !writerProperties.StoreDecimalAsInteger
@@ -176,7 +176,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         _output = new NativeManagedOutputStream(stream, leaveOpen);
         _metadata = keyValueMetadata;
         // A failed constructor leaves caller-owned streams open.
-        _handle = WriterHandle.Create(_columns, names, writerProperties, _output, _schema);
+        _handle = WriterHandle.Create(_columns, writerProperties, _output, _schema);
     }
 
     public SchemaDescriptor Schema
@@ -1235,7 +1235,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         NativeException.Check(status, error, _output, operation);
     }
 
-    private static Column[] Validate(Column[] columns, Compression compression, out byte[][] names, bool nested = false)
+    private static Column[] Validate(Column[] columns, Compression compression, bool nested = false)
     {
         if (columns == null) throw new ArgumentNullException(nameof(columns));
         if (columns.Length == 0) throw new ArgumentException("At least one column is required.", nameof(columns));
@@ -1247,16 +1247,31 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             throw new NotSupportedException($"Compression {compression} is not supported.");
         }
         var copy = (Column[])columns.Clone();
-        var uniqueNames = new HashSet<string>(StringComparer.Ordinal);
-        names = new byte[copy.Length][];
+        HashSet<string>? uniqueNames = !nested && copy.Length > 8 ? new HashSet<string>(copy.Length, StringComparer.Ordinal) : null;
         for (var index = 0; index < copy.Length; ++index)
         {
             var column = copy[index] ?? throw new ArgumentException("Columns must not contain null.", nameof(columns));
-            if (!nested && !uniqueNames.Add(column.Name))
+            if (!nested)
             {
-                throw new ArgumentException($"Duplicate column name '{column.Name}'.", nameof(columns));
+                if (uniqueNames != null)
+                {
+                    if (!uniqueNames.Add(column.Name))
+                    {
+                        throw new ArgumentException($"Duplicate column name '{column.Name}'.", nameof(columns));
+                    }
+                }
+                else
+                {
+                    for (var prior = 0; prior < index; ++prior)
+                    {
+                        if (string.Equals(copy[prior].Name, column.Name, StringComparison.Ordinal))
+                        {
+                            throw new ArgumentException($"Duplicate column name '{column.Name}'.", nameof(columns));
+                        }
+                    }
+                }
             }
-            names[index] = Utf8.GetBytes(column.Name);
+            _ = Utf8.GetByteCount(column.Name.AsSpan());
         }
         return copy;
     }
