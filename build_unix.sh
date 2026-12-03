@@ -92,6 +92,11 @@ fi
     dotnet tool run ClangSharpPInvokeGenerator -- "@$temporary_response" "${include_arguments[@]}"
 )
 
+sed -i \
+    -e 's/\[DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention\.Cdecl, ExactSpelling = true)\]/[LibraryImport("parquet_sharp_rust_ffi")]\n        [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]/g' \
+    -e 's/public static extern /public static partial /g' \
+    "$generated_bindings"
+
 if [[ "$action" == "generate" ]]; then
     cp "$generated_header" "$root_dir/$header_relative"
     cp "$generated_bindings" "$root_dir/$bindings_relative"
