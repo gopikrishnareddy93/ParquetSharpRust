@@ -27,7 +27,7 @@ Managed assets target **.NET 8, .NET 10, and .NET 11**. Support for additional p
 
 ## Why ParquetSharpRust?
 
-.NET developers have historically chosen between [ParquetSharp](https://github.com/G-Research/ParquetSharp) (backed by Apache Parquet C++) and [Parquet.Net](https://github.com/aloneguid/parquet-dotnet) (pure managed C#). ParquetSharpRust combines the best of both worlds—retaining ParquetSharp's clean physical/logical column reader and writer design while replacing the C++ native layer with the official Rust [`parquet` crate](https://crates.io/crates/parquet) that powers [Apache DataFusion](https://datafusion.apache.org/) and [Polars](https://docs.pola.rs/):
+ParquetSharpRust pairs an ergonomic physical/logical column reader and writer API with the official Rust [`parquet` crate](https://crates.io/crates/parquet) that powers [Apache DataFusion](https://datafusion.apache.org/) and [Polars](https://docs.pola.rs/):
 
 - **Near-100% Parquet specification coverage & first-mover format features:** New Parquet format capabilities land in the Rust `parquet` crate first and are exposed directly in ParquetSharpRust, including **unshredded and shredded `VARIANT` (v1)**, **`GEOMETRY` & `GEOGRAPHY` with `GeospatialStatistics`**, **Parquet 2.14 `FILE` group annotations**, **`ALP` & `ALP_RD` floating-point encodings**, **`FLOAT16` (`Half`)**, **`BROTLI` & `LZ4_RAW` codecs**, **xxHash Split-Block Bloom filters**, **Page Index writing & reader inspection (`ColumnIndex` / `OffsetIndex`)**, **`SizeStatistics` & exact/NaN statistics**, **Page CRC32 checksums**, and **AES-GCM V1 modular encryption**.
 - **Top-tier write throughput & minimal memory footprint:** Zero-boxing generic conversion loops, pinned contiguous primitive spans, Arrow C Data Interface zero-copy `RecordBatch` I/O, single-pin `16 KiB` UTF-8 interop arenas, in-memory column page staging (`256 MiB` per-column / `1 GiB` per-row-group disk spill threshold), and type-based dictionary defaults deliver **up to 2–9x faster writes** than ParquetSharp (C++) across numeric, decimal, temporal, string/binary, and Arrow workloads while keeping warm managed GC allocations at **~5.6–11.7 KB/op** and native peak memory **1.5–3x lower** than C++.
@@ -324,9 +324,9 @@ The package bundles the native library and compression codecs; no separate nativ
 
 Run **Build and package** from the repository's **Actions** tab using **Run workflow**. Select `main` and enable `publish_release`. This option defaults to disabled. The `release` job runs only for a manual invocation on `main`, after the native, managed, packaging, and Windows/Linux package-consumption checks pass.
 
-The workflow follows the Parquet.Net release pattern: publish the validated package and managed symbols to nuget.org first, then use `softprops/action-gh-release@v2` to create a GitHub Release for stable versions. Prerelease versions publish to NuGet only. Duplicate NuGet versions are skipped so a failed GitHub Release step can be retried.
+The workflow publishes the validated package and managed symbols to nuget.org first, then uses `softprops/action-gh-release@v2` to create a GitHub Release for stable versions. Prerelease versions publish to NuGet only. Duplicate NuGet versions are skipped so a failed GitHub Release step can be retried.
 
-The package version is read from its `.nuspec` and carried in `version.txt` alongside the validated package artifacts. The first heading in [release notes](docs/release-notes.md) must match that version. Its section is exported as `release-notes.md` and used as the GitHub Release body, following Parquet.Net's curated-note flow.
+The package version is read from its `.nuspec` and carried in `version.txt` alongside the validated package artifacts. The first heading in [release notes](docs/release-notes.md) must match that version. Its section is exported as `release-notes.md` and used as the GitHub Release body.
 
 GitHub tags and release titles use the package version directly, starting with `0.1.0`; new tags target the exact commit tested by the workflow run. The release includes the `.nupkg` and companion `.snupkg`. Previously uploaded release assets are kept intact.
 
