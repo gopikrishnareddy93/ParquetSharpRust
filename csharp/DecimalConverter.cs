@@ -1,13 +1,21 @@
 using System;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 
 namespace ParquetSharpRust;
 
 internal static class DecimalConverter
 {
+    [InlineArray(4)]
+    private struct DecimalBitsBuffer
+    {
+        private int _element0;
+    }
+
     internal static void Write(Span<byte> destination, decimal value, ColumnDescriptor descriptor)
     {
-        Span<int> bits = stackalloc int[4];
+        DecimalBitsBuffer bitsBuffer = default;
+        Span<int> bits = bitsBuffer;
         decimal.GetBits(value, bits);
         var scale = (bits[3] >> 16) & 255;
         var magnitude = (UInt128)(uint)bits[0] | ((UInt128)(uint)bits[1] << 32) | ((UInt128)(uint)bits[2] << 64);

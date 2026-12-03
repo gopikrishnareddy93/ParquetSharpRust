@@ -177,6 +177,63 @@ public sealed class TestSchemaDescriptor
         Assert.Equal(new Half?[] { (Half)(-1.5f), null, (Half)2.25f }, refRowGroup.Column(0).LogicalReader<Half?>().ReadAll(3));
     }
 
+    [Fact]
+    public void SpanOverloadsForColumnGroupNodeColumnPathAndSortingColumnsWorkZeroAllocStyle()
+    {
+        using var path = new Schema.ColumnPath("root", "child", "leaf");
+        Assert.Equal("root.child.leaf", path.ToDotString());
+        Assert.Equal(new[] { "root", "child", "leaf" }, path.ToDotVector());
+
+        using var schemaFromParams = Column.CreateSchemaNode(
+            new Column<int>("id"),
+            new Column<decimal>("amount", LogicalType.Decimal(18, 2)),
+            new Column<Guid>("uuid"));
+        Assert.Equal(3, schemaFromParams.FieldCount);
+        Assert.Equal("schema", schemaFromParams.Name);
+
+        ReadOnlySpan<Schema.Node> customNodes =
+        [
+            new Schema.PrimitiveNode("a", Repetition.Required, LogicalType.None(), PhysicalType.Int32),
+            new Schema.PrimitiveNode("b", Repetition.Optional, LogicalType.String(), PhysicalType.ByteArray)
+        ];
+        using var groupFromSpan = new Schema.GroupNode("custom_group", Repetition.Required, customNodes);
+        Assert.Equal(2, groupFromSpan.FieldCount);
+        Assert.Equal("a", groupFromSpan.Field(0).Name);
+        Assert.Equal("b", groupFromSpan.Field(1).Name);
+
+        using var propsBuilder = new WriterPropertiesBuilder();
+        propsBuilder.SortingColumns(
+            new WriterProperties.SortingColumn(0, isDescending: false, nullsFirst: false),
+            new WriterProperties.SortingColumn(1, isDescending: true, nullsFirst: true));
+        using var props = propsBuilder.Build();
+        Assert.Equal(2, props.SortingColumns().Length);
+
+        ReadOnlySpan<Column> writerColumns =
+        [
+            new Column<int>("id"),
+            new Column<decimal>("amount", LogicalType.Decimal(18, 2)),
+            new Column<Guid>("uuid")
+        ];
+        using var stream = new MemoryStream();
+        using (var writer = new ParquetFileWriter(stream, writerColumns, null, props, leaveOpen: true))
+        {
+            using var rowGroup = writer.AppendRowGroup();
+            rowGroup.NextColumn().LogicalWriter<int>().WriteBatch([1, 2]);
+            rowGroup.NextColumn().LogicalWriter<decimal>().WriteBatch([12.34m, -56.78m]);
+            rowGroup.NextColumn().LogicalWriter<Guid>().WriteBatch([Guid.Empty, Guid.Parse("00112233-4455-6677-8899-aabbccddeeff")]);
+            writer.Close();
+        }
+
+        stream.Position = 0;
+        using var arrowReader = new Arrow.FileReader(stream, leaveOpen: true);
+        ReadOnlySpan<int> selectedGroups = [0];
+        ReadOnlySpan<int> selectedColumns = [0, 2];
+        using var batchStream = arrowReader.GetRecordBatchReader(selectedGroups, selectedColumns);
+        Assert.Equal(2, batchStream.Schema.FieldsList.Count);
+        Assert.Equal("id", batchStream.Schema.GetFieldByIndex(0).Name);
+        Assert.Equal("uuid", batchStream.Schema.GetFieldByIndex(1).Name);
+    }
+
     private static void AssertDescriptorSame(ColumnDescriptor expected, ColumnDescriptor actual)
     {
         Assert.Equal(expected.Name, actual.Name);

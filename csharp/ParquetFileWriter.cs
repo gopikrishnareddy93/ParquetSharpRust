@@ -17,6 +17,18 @@ namespace ParquetSharpRust;
 
 public sealed unsafe class ParquetFileWriter : IDisposable
 {
+    [InlineArray(8)]
+    private struct DummyArrowBuffer8
+    {
+        private byte _element0;
+    }
+
+    [InlineArray(3)]
+    private struct ArrowBufferPtrArray3
+    {
+        private IntPtr _element0;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct StackArrowArray
     {
@@ -64,9 +76,19 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         : this(GetOutputStream(outputStream), columns, null, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
 
     public ParquetFileWriter(
+        OutputStream outputStream, ReadOnlySpan<Column> columns, Compression compression = Compression.Snappy,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns.ToArray(), null, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
         OutputStream outputStream, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
         Compression compression = Compression.Snappy, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(GetOutputStream(outputStream), columns, logicalTypeFactory, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
+        OutputStream outputStream, ReadOnlySpan<Column> columns, LogicalTypeFactory? logicalTypeFactory,
+        Compression compression = Compression.Snappy, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns.ToArray(), logicalTypeFactory, compression, keyValueMetadata, GetLeaveOpen(outputStream)) { }
 
     public ParquetFileWriter(
         OutputStream outputStream, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
@@ -74,27 +96,55 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         : this(GetOutputStream(outputStream), columns, logicalTypeFactory, writerProperties, keyValueMetadata, GetLeaveOpen(outputStream)) { }
 
     public ParquetFileWriter(
+        OutputStream outputStream, ReadOnlySpan<Column> columns, LogicalTypeFactory? logicalTypeFactory,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns.ToArray(), logicalTypeFactory, writerProperties, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
         OutputStream outputStream, Column[] columns, WriterProperties writerProperties,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(GetOutputStream(outputStream), columns, null, writerProperties, keyValueMetadata, GetLeaveOpen(outputStream)) { }
+
+    public ParquetFileWriter(
+        OutputStream outputStream, ReadOnlySpan<Column> columns, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(GetOutputStream(outputStream), columns.ToArray(), null, writerProperties, keyValueMetadata, GetLeaveOpen(outputStream)) { }
 
     public ParquetFileWriter(
         string path, Column[] columns, Compression compression = Compression.Snappy,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(path, columns, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata) { }
 
+    public ParquetFileWriter(
+        string path, ReadOnlySpan<Column> columns, Compression compression = Compression.Snappy,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns.ToArray(), new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata) { }
+
     public ParquetFileWriter(string path, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
         Compression compression = Compression.Snappy, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(path, columns, logicalTypeFactory, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata) { }
+
+    public ParquetFileWriter(string path, ReadOnlySpan<Column> columns, LogicalTypeFactory? logicalTypeFactory,
+        Compression compression = Compression.Snappy, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns.ToArray(), logicalTypeFactory, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata) { }
 
     public ParquetFileWriter(string path, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
         WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(path, columns, (SchemaDescriptor?)null, writerProperties, keyValueMetadata, logicalTypeFactory) { }
 
+    public ParquetFileWriter(string path, ReadOnlySpan<Column> columns, LogicalTypeFactory? logicalTypeFactory,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns.ToArray(), (SchemaDescriptor?)null, writerProperties, keyValueMetadata, logicalTypeFactory) { }
+
     public ParquetFileWriter(
         string path, Column[] columns, WriterProperties writerProperties,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
         : this(path, columns, (SchemaDescriptor?)null, writerProperties, keyValueMetadata, null) { }
+
+    public ParquetFileWriter(
+        string path, ReadOnlySpan<Column> columns, WriterProperties writerProperties,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null)
+        : this(path, columns.ToArray(), (SchemaDescriptor?)null, writerProperties, keyValueMetadata, null) { }
 
     public ParquetFileWriter(string path, GroupNode schema, WriterProperties writerProperties,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null)
@@ -140,9 +190,18 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
         : this(stream, columns, logicalTypeFactory, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata, leaveOpen) { }
 
+    public ParquetFileWriter(
+        Stream stream, ReadOnlySpan<Column> columns, LogicalTypeFactory? logicalTypeFactory = null, Compression compression = Compression.Snappy,
+        IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
+        : this(stream, columns.ToArray(), logicalTypeFactory, new WriterPropertiesBuilder().Compression(compression).Build(), keyValueMetadata, leaveOpen) { }
+
     public ParquetFileWriter(Stream stream, Column[] columns, LogicalTypeFactory? logicalTypeFactory,
         WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
         : this(stream, columns, null, logicalTypeFactory, writerProperties, keyValueMetadata, leaveOpen) { }
+
+    public ParquetFileWriter(Stream stream, ReadOnlySpan<Column> columns, LogicalTypeFactory? logicalTypeFactory,
+        WriterProperties writerProperties, IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
+        : this(stream, columns.ToArray(), null, logicalTypeFactory, writerProperties, keyValueMetadata, leaveOpen) { }
 
     public ParquetFileWriter(Stream stream, GroupNode schema, WriterProperties writerProperties,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null, bool leaveOpen = false)
@@ -592,8 +651,10 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                 }
 
                 var hasNulls = sliceNullCount > 0 && !buffers[0].IsEmpty;
-                Span<byte> dummy = stackalloc byte[8];
-                var bufPtrs = stackalloc byte*[3];
+                DummyArrowBuffer8 dummyBuffer = default;
+                ArrowBufferPtrArray3 bufPtrsBuffer = default;
+                Span<byte> dummy = dummyBuffer;
+                Span<IntPtr> bufPtrsSpan = bufPtrsBuffer;
                 fixed (byte* formatPtr = cdiFormatBytes)
                 fixed (byte* namePtr = cdiNameBytes)
                 fixed (byte* b0 = hasNulls ? buffers[0].Span : default)
@@ -601,6 +662,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                 fixed (byte* b2 = buffers.Length == 3 ? buffers[2].Span : default)
                 {
                     var dummyPtr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(dummy));
+                    var bufPtrs = (byte**)Unsafe.AsPointer(ref MemoryMarshal.GetReference(bufPtrsSpan));
                     bufPtrs[0] = hasNulls ? b0 : null;
                     bufPtrs[1] = b1 != null ? b1 : dummyPtr;
                     bufPtrs[2] = b2 != null ? b2 : dummyPtr;

@@ -54,6 +54,11 @@ public sealed class WriterPropertiesBuilder : IDisposable
             : (WriterProperties.SortingColumn[])sortingColumns.Clone();
         return this;
     }
+    public WriterPropertiesBuilder SortingColumns(params ReadOnlySpan<WriterProperties.SortingColumn> sortingColumns)
+    {
+        Sorting = sortingColumns.ToArray();
+        return this;
+    }
     public WriterPropertiesBuilder EnableWritePageIndex() { PageIndexEnabled = true; return this; }
     public WriterPropertiesBuilder DisableWritePageIndex() { PageIndexEnabled = false; return this; }
     public WriterPropertiesBuilder EnableWritePageIndex(string path) { Options(path).PageIndex = true; return this; }

@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using TextEncoding = System.Text.Encoding;
 
@@ -8,6 +9,12 @@ namespace ParquetSharpRust;
 
 public static class LogicalRead
 {
+    [InlineArray(16)]
+    private struct FixedBytes16Buffer
+    {
+        private byte _element0;
+    }
+
     public const long DateTimeOffset = 621355968000000000;
 
     public static void ConvertByteArray(ReadOnlySpan<ByteArray> source, ReadOnlySpan<short> defLevels, Span<byte[]> destination, short definedLevel) =>
@@ -121,16 +128,24 @@ public static class LogicalRead
     public static DateTime ToDateTimeMillis(long source) => ToDateTimeMillis(source, DateTimeKind.Unspecified);
     public static DateTime ToDateTimeMillis(long source, DateTimeKind kind) => new DateTime(ToDateTimeMillisTicks(source), kind);
     public static decimal ToDecimal(FixedLenByteArray source, decimal multiplier) => ToDecimal(source, multiplier, 16);
-    public static decimal ToDecimal(FixedLenByteArray source, decimal multiplier, int typeLength)
+    public static unsafe decimal ToDecimal(FixedLenByteArray source, decimal multiplier, int typeLength)
     {
         if (typeLength <= 0) throw new ArgumentOutOfRangeException(nameof(typeLength));
+        if (source.Pointer == IntPtr.Zero) throw new ArgumentNullException("pointer");
+        if (typeLength <= 16)
+        {
+            FixedBytes16Buffer stackBuffer = default;
+            Span<byte> span = stackBuffer;
+            new ReadOnlySpan<byte>((void*)source.Pointer, typeLength).CopyTo(span.Slice(0, typeLength));
+            return (decimal)new BigInteger(span.Slice(0, typeLength), isUnsigned: false, isBigEndian: true) * multiplier;
+        }
         var bytes = ReadBytes(source.Pointer, typeLength);
         return (decimal)new BigInteger(bytes, isUnsigned: false, isBigEndian: true) * multiplier;
     }
-    public static Half ToHalf(FixedLenByteArray source)
+    public static unsafe Half ToHalf(FixedLenByteArray source)
     {
-        var bytes = ReadBytes(source.Pointer, sizeof(ushort));
-        return BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(bytes));
+        if (source.Pointer == IntPtr.Zero) throw new ArgumentNullException("pointer");
+        return BitConverter.UInt16BitsToHalf(BinaryPrimitives.ReadUInt16LittleEndian(new ReadOnlySpan<byte>((void*)source.Pointer, sizeof(ushort))));
     }
     public static string ToString(ByteArray byteArray) => TextEncoding.UTF8.GetString(byteArray.ToByteArray());
     public static string ToString(ByteArray byteArray, ByteArrayReaderCache<ByteArray, string> byteArrayCache) =>
@@ -139,10 +154,13 @@ public static class LogicalRead
     public static TimeOnly ToTimeOnlyMillis(int source) => new TimeOnly(checked((long)source * TimeSpan.TicksPerMillisecond));
     public static TimeSpan ToTimeSpanMicros(long source) => TimeSpan.FromTicks(checked(source * 10));
     public static TimeSpan ToTimeSpanMillis(int source) => TimeSpan.FromTicks(checked((long)source * TimeSpan.TicksPerMillisecond));
-    public static Guid ToUuid(FixedLenByteArray source)
+    public static unsafe Guid ToUuid(FixedLenByteArray source)
     {
-        var bytes = ReadBytes(source.Pointer, 16);
-        return new Guid(bytes, bigEndian: true);
+        if (source.Pointer == IntPtr.Zero) throw new ArgumentNullException("pointer");
+        FixedBytes16Buffer stackBuffer = default;
+        Span<byte> span = stackBuffer;
+        new ReadOnlySpan<byte>((void*)source.Pointer, 16).CopyTo(span);
+        return new Guid(span, bigEndian: true);
     }
 
     private static string CachedString(ByteArray source, ByteArrayReaderCache<ByteArray, string> cache)

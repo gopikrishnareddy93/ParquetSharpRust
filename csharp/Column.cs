@@ -111,12 +111,26 @@ public class Column
     public static GroupNode CreateSchemaNode(Column[] columns, string nodeName = "schema") =>
         CreateSchemaNode(columns, LogicalTypeFactory.Default, nodeName);
 
+    public static GroupNode CreateSchemaNode(params ReadOnlySpan<Column> columns) =>
+        CreateSchemaNode(columns, LogicalTypeFactory.Default, "schema");
+
+    public static GroupNode CreateSchemaNode(ReadOnlySpan<Column> columns, string nodeName) =>
+        CreateSchemaNode(columns, LogicalTypeFactory.Default, nodeName);
+
     public static GroupNode CreateSchemaNode(
         Column[] columns,
         LogicalTypeFactory logicalTypeFactory,
         string nodeName = "schema")
     {
         if (columns == null) throw new ArgumentNullException(nameof(columns));
+        return CreateSchemaNode((ReadOnlySpan<Column>)columns, logicalTypeFactory, nodeName);
+    }
+
+    public static GroupNode CreateSchemaNode(
+        ReadOnlySpan<Column> columns,
+        LogicalTypeFactory logicalTypeFactory,
+        string nodeName = "schema")
+    {
         if (logicalTypeFactory == null) throw new ArgumentNullException(nameof(logicalTypeFactory));
         if (nodeName == null) throw new ArgumentNullException(nameof(nodeName));
         var fields = new List<Node>(columns.Length);
