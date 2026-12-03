@@ -1,111 +1,184 @@
-# 0.11.0
+# Changelog
 
-## Highlights
+## [0.11.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.11.0) - (2026-12-03)
 
-- Optimized column, logical, and Apache Arrow reader/writer hot paths with a binary column FFI transport, unboxed `ColumnReader<TValue>` buffers, batched `Span<TElement>` logical reader conversions, native Arrow C Data Interface reads for `Decimal` and `FixedSizeBinary` columns, contiguous `Decimal` writer encoding, and pooled `LogicalWriteConverterFactory` batch staging.
-- Enabled Native AOT and ILLink trimming support (`IsAotCompatible` and `IsTrimmable`) across `net8.0`, `net10.0`, and `net11.0`, replacing reflection-based scalar and `Nullable<T>` dispatch with static type switches and annotating dynamic expression-tree APIs in `ParquetSharpRust.RowOriented` and `Nested<T>` with `[RequiresDynamicCode]` / `[DynamicallyAccessedMembers]`.
-- Migrated P/Invoke bindings to source-generated `[LibraryImport]` marshalling and applied `[SuppressGCTransition]` to lightweight non-blocking native telemetry and metadata probes.
-- Added `ParquetJsonSerializerContext` (`ParquetJsonSerializerContext.Indented` and `ParquetJsonSerializerContext.Compact`) for compile-time `System.Text.Json` source generation across `ParquetFileInspectionReport.ToJson`, `ParquetTuningReport.ToJson`, and `CryptoFactory` KMS metadata serialization.
-- Added allocation-free `ReadOnlySpan<T>` overloads to `ParquetFileWriter`, `Column.CreateSchemaNode`, `Schema.GroupNode`, `Schema.ColumnPath`, `WriterPropertiesBuilder.SortingColumns`, `Arrow.FileReader.GetRecordBatchReader`, and `RowOriented.ParquetRowWriter<TTuple>.WriteRows`.
-- Hardened native binaries with Intel CET Shadow Stack (`CETCOMPAT`), Control Flow Guard (`ControlFlowGuard`), `HIGHENTROPYVA`, `DYNAMICBASE`, and `NXCOMPAT` on Windows x64 and full RELRO (`GNU_RELRO` + `BIND_NOW`) on Linux x64.
-- Updated the NuGet package ID to `ParquetSharpRust` and refreshed documentation, API references, and `.NET 11.0` Windows x64 and Linux x64 benchmark reports.
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.10.0...0.11.0)
 
-# 0.10.0
+### Breaking changes
 
-## Highlights
+* Annotate reflection-based dynamic expression-tree APIs in `ParquetSharpRust.RowOriented` (`ParquetRowReader`, `ParquetRowWriter`) and `Nested<T>` with `[RequiresDynamicCode]` and `[DynamicallyAccessedMembers]` (prefer explicit delegate overloads under Native AOT) ([#73](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/73)) in [#104](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/104)
 
-- Upgraded the underlying Rust `parquet` and `arrow` crates to `60.2.0`.
-- Replaced whole-file managed `byte[]` buffering in `ParquetFileReader` with a streaming 64-bit native reader supporting files larger than `2 GiB`, single-read footer/metadata parsing, and custom `ReaderProperties.FooterReadSize` and Thrift size limits.
-- Added an Apache Arrow C Data Interface zero-copy bridge for `Arrow.FileWriter` and `Arrow.FileReader`, eliminating intermediate managed array allocations when reading and writing `Apache.Arrow.RecordBatch` data.
-- Enforced `SafeHandle` reference counting across all writer FFI calls so concurrent `Dispose()` safely waits for in-flight operations, and raised the managed stream callback write chunk ceiling to `64 MiB`.
-- Replaced per-column string allocations during writer and encryption initialization with contiguous UTF-8 byte arenas (`CryptographicOperations.ZeroMemory` on encryption arena disposal).
-- Added quantized `GC.AddMemoryPressure` / `GC.RemoveMemoryPressure` tracking for native writer staging and raised in-memory column staging thresholds to `256 MiB` per column and `1 GiB` per row group before spilling to temporary files.
-- Hardened FFI boundary safety checks, documented all native `unsafe` invariants, and added Miri verification in CI.
+### Enhancements
 
-# 0.9.0
+* feat(aot): enable Native AOT and ILLink trimming (`IsAotCompatible` and `IsTrimmable`) across `net8.0`, `net10.0`, and `net11.0`, replacing reflection-based scalar and `Nullable<T>` dispatch with static type switches and verifying Native AOT publish in `csharp.smoketest` ([#73](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/73)) in [#104](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/104)
+* feat(csharp): upgrade `LangVersion` to `latest` (C# 14), add allocation-free `ReadOnlySpan<T>` overloads (`ParquetFileWriter`, `Column.CreateSchemaNode`, `Schema.GroupNode`, `Schema.ColumnPath`, `WriterPropertiesBuilder.SortingColumns`, `Arrow.FileReader.GetRecordBatchReader`, `RowOriented.ParquetRowWriter<TTuple>.WriteRows`), and adopt `[InlineArray]` buffers ([#78](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/78)) in [#103](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/103)
+* security(native): harden native binaries with Intel CET Shadow Stack (`CETCOMPAT`), Control Flow Guard (`ControlFlowGuard`), `HIGHENTROPYVA`, `DYNAMICBASE`, and `NXCOMPAT` on Windows x64 and full RELRO (`GNU_RELRO` + `BIND_NOW`) on Linux x64 ([#79](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/79)) in [#100](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/100)
 
-## Highlights
+### Performance improvements
 
-- Added `ParquetInspector` (`Inspect` overloads for file paths, `Stream`, `ParquetFileReader`, and `FileMetaData`, plus `FileMetaData.Inspect(ParquetInspectionOptions?)`) and structured report models (`ParquetFileInspectionReport`, `ParquetInspectionOptions`, `RowGroupDistributionSummary`, `RowGroupSummary`, `ColumnInspectionSummary`, `ColumnStatisticsSummary`, and `PageIndexInspectionSummary`) with deterministic JSON serialization (`ToJson(bool indented = true)`) and privacy-safe `IncludeSampleStatisticsValues = false` redaction.
-- Added `ParquetTuningAdvisor` (`Analyze` overloads and `AnalyzeSample(Apache.Arrow.RecordBatch, TuningGoal)`), `ParquetTuningReport` (`ApplyTo(WriterPropertiesBuilder)`, `ApplyTo(ReaderProperties)`, `ToCSharpBuilderCode`, `ToJson`), `TuningRecommendation`, `TuningGoal` (`Balanced`, `MaxWriteThroughput`, `MinFileSize`, `FastSelectiveReads`, `LowMemory`), `TuningSeverity`, and `TuningImpact`, implementing deterministic tuning rules `PSR_TUNE_001` through `PSR_TUNE_007`.
-- Added live active row-group sizing (`InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`) on `ParquetFileWriter`, `RowGroupWriter`, `Arrow.FileWriter`, and `RowOriented.ParquetRowWriter<TTuple>` backed by Rust `SerializedFileWriter` / `SerializedRowGroupWriter` metrics, plus `GetMetricsSnapshot()` (`WriterMetricsSnapshot` and `ReaderMetricsSnapshot`) across writers and readers and `System.Diagnostics.Metrics` instrumentation under `ParquetSharpRustTelemetry.MeterName` (`Meter("ParquetSharpRust")`).
-- Added the [Diagnostics, Automated Tuning & Live Telemetry Guide](diagnostics-and-tuning.md), embedded AI agent skill (`skills/parquetsharprust/SKILL.md`), `llms.txt` documentation index, and repository coding agent instructions (`AGENTS.md`, `.github/copilot-instructions.md`, and `.github/instructions/*.instructions.md`), with `skills/parquetsharprust/SKILL.md` and `llms.txt` bundled directly inside the NuGet package.
+* perf(writer): add direct contiguous buffer fast-path for `Decimal` column writes and `ArrayPool<T>` pooled batch staging for custom `LogicalWriteConverterFactory` converters ([#108](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/108)) in [#111](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/111)
+* perf(arrow): support `Decimal` (`Decimal128` / `Decimal256`) and `FixedSizeBinary` columns in the native Arrow C Data Interface `FileReader` ([#107](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/107)) in [#110](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/110)
+* perf(reader): replace JSON column FFI transport and `object[]` boxing with binary buffers, unboxed `ColumnReader<TValue>` buffers, and batched `Span<TElement>` logical reader conversions ([#106](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/106)) in [#109](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/109)
+* perf(json): add `ParquetJsonSerializerContext` (`Indented` and `Compact`) for compile-time `System.Text.Json` source generation across schema, metadata, `ParquetFileInspectionReport.ToJson`, `ParquetTuningReport.ToJson`, and `CryptoFactory` KMS metadata serialization ([#75](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/75)) in [#102](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/102)
+* perf(interop): migrate `NativeMethods` from `[DllImport]` to source-generated `[LibraryImport]` marshalling and apply `[SuppressGCTransition]` to lightweight non-blocking native telemetry and metadata probes ([#74](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/74)) in [#101](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/101)
 
-# 0.8.0
+### Documentation updates
 
-## Highlights
+* docs: update NuGet package ID to `ParquetSharpRust`, add open-source community health files, and refresh `0.11.0` documentation, API references, and `.NET 11.0` Windows x64 and Linux x64 benchmark reports ([#77](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/77)) in [#105](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/105)
 
-- Added Parquet 2.11.0 `GEOMETRY` and `GEOGRAPHY` logical type support (`GeometryLogicalType`, `GeographyLogicalType`, `EdgeInterpolationAlgorithm`, `LogicalType.Geometry(string? crs = null)`, and `LogicalType.Geography(string? crs = null, EdgeInterpolationAlgorithm algorithm = EdgeInterpolationAlgorithm.Spherical)`) across `PrimitiveNode`, `Column<ByteArray>`, `SchemaDescriptor`, `ColumnDescriptor`, physical (`ByteArray` / `byte[]`), logical (`byte[]` / `byte[]?`), and Apache Arrow (`BinaryArray` / `BinaryType`) readers and writers.
-- Added `GeospatialStatistics` and `BoundingBox` (`XMin`, `XMax`, `YMin`, `YMax`, `ZMin`, `ZMax`, `MMin`, `MMax`, `GeospatialTypes`) on `ColumnChunkMetaData.GeospatialStatistics`, backed by a zero-dependency ISO WKB `GeoStatsAccumulatorFactory` in Rust that computes 2D/Z/M/ZM spatial bounding boxes and distinct WKB geometry type codes for `GEOMETRY` columns.
-- Added Parquet 2.14.0 `FILE` logical type support on group nodes (`LogicalTypeEnum.File = 20`, `FileLogicalType`, `LogicalType.File()`) with full schema round-trip and validation for external file reference groups (`uri` required `STRING` leaf plus optional `offset`, `size`, and `data` fields).
+## [0.10.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.10.0) - (2026-12-02)
 
-# 0.7.0
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.9.0...0.10.0)
 
-## Highlights
+### Enhancements
 
-- Added `SizeStatistics` (`UnencodedByteArrayDataBytes`, `RepetitionLevelHistogram`, `DefinitionLevelHistogram`, `IsValid`) on `ColumnChunkMetaData`, plus `WriterPropertiesBuilder.SetSizeStatisticsLevel(SizeStatisticsLevel)` (`None`, `ColumnChunk`, `PageAndColumnChunk`), `SetMaxStatisticsSize(ulong)`, `WriterProperties.SizeStatisticsLevel`, and `WriterProperties.MaxStatisticsSize(ColumnPath)`.
-- Exposed `Statistics.IsMinValueExact`, `Statistics.IsMaxValueExact`, `Statistics.HasNanCount`, and `Statistics.NanCount`, and added `ColumnOrder.Ieee754TotalOrder` / `ColumnOrder.IEEE_754_TOTAL_ORDER` wired to `FileMetaData.column_orders` on `ColumnDescriptor` and `PrimitiveNode`.
-- Added xxHash Split-Block Bloom Filter (`Sbbf`) writing (`WriterPropertiesBuilder.EnableBloomFilter`, `DisableBloomFilter`, `BloomFilterFpp`, `BloomFilterNdv` globally and per column), `ColumnChunkMetaData.BloomFilterOffset` and `BloomFilterLength`, and reader-side probing via `RowGroupReader.GetBloomFilter(int columnIndex)` returning `BloomFilter?` (`Contains`, `FindHash`, `ComputeHash`, `HashBytes`, `ByteSize`, `BlockCount`, `GetBitsetBytes`) including encrypted Parquet files.
-- Added Page Index (`ColumnIndex`, `ColumnIndex<TValue>`, `OffsetIndex`, `PageLocation`, `BoundaryOrder`) reader inspection APIs on `ColumnChunkMetaData`, `RowGroupMetaData`, `RowGroupReader`, `FileMetaData.RowGroup(int)`, and `ParquetFileReader` (`GetColumnIndex` / `GetOffsetIndex`), including per-page min/max bounds, null pages, null/NaN counts, repetition/definition level histograms, and unencoded byte-array data bytes.
-- Exposed extended `RowGroupMetaData` properties (`TotalCompressedSize`, `FileOffset`, `Ordinal`) and `ColumnChunkMetaData` properties (`DataPageOffset`, `DictionaryPageOffset`, `IndexPageOffset`, `ColumnIndexOffset`, `ColumnIndexLength`, `OffsetIndexOffset`, `OffsetIndexLength`, `EncodingStats` (`PageEncodingStats[]` / `PageType`), and `KeyValueMetadata`).
-- Added encrypted canonical 3-level repeated column (`LIST` and `MAP`, including nested lists, lists of structs, and single-column `MAP` key/value projection) writing and reading on `ParquetFileWriter` and low-level `ColumnReader`.
+* feat(arrow): add Apache Arrow C Data Interface zero-copy bridge for `Arrow.FileWriter` and `Arrow.FileReader` and raise in-memory column staging thresholds to `256 MiB` per column and `1 GiB` per row group before spilling ([#69](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/69)) in [#95](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/95)
+* feat(interop): enforce `SafeHandle` reference counting across all writer FFI calls and raise the managed stream callback write chunk ceiling to `64 MiB` ([#72](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/72)) in [#94](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/94)
+* feat(reader): replace whole-file managed `byte[]` buffering in `ParquetFileReader` with a streaming 64-bit native `ReaderHandle` (`ChunkReader`), single-read footer/metadata parsing, and custom `ReaderProperties.FooterReadSize` and Thrift size limits in [#93](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/93)
+* chore(ffi): enforce `#![forbid(unsafe_op_in_unsafe_fn)]` and `#![deny(clippy::undocumented_unsafe_blocks)]`, document native `unsafe` invariants, and add FFI fuzz and Miri CI checks ([#68](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/68)) in [#92](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/92)
 
-# 0.6.1
+### Performance improvements
 
-## Highlights
+* perf(memory): integrate petabyte-scale quantized `GC.AddMemoryPressure` / `GC.RemoveMemoryPressure` tracking for native writer staging ([#76](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/76)) in [#97](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/97)
+* perf(interop): replace per-column `GCHandle.Alloc` string allocations during writer and encryption initialization with contiguous single-pin UTF-8 byte arenas (`CryptographicOperations.ZeroMemory` on encryption arena disposal) ([#80](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/80)) in [#96](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/96)
+* perf(deps): upgrade Rust `parquet`, `parquet-variant`, and `arrow` crates to `60.2.0` in [#91](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/91)
 
-- Overhauled `README.NuGet.md` and `README.md` with updated Apache Parquet specification coverage, 4-surface API overview, and latest GitHub Actions CI benchmark and memory telemetry results (`win-x64` and `linux-x64`).
-- Updated `docs/benchmarks.md` with full `.NET 11.0` CI benchmark tables (`Allocated` and `NativePeak`) across all six write workloads.
+### Documentation updates
 
-# 0.6.0
+* docs(benchmarks): update `win-x64` and `linux-x64` BenchmarkDotNet results in [#99](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/99)
+* docs: update documentation and bump version to `0.10.0` in [#98](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/98)
 
-## Highlights
+### Miscellaneous
 
-- Enabled `BROTLI` (`Compression.Brotli`, compression levels `0..11`) and `LZ4_RAW` (`Compression.Lz4` and `Compression.Lz4Frame`) compression codecs across `WriterPropertiesBuilder`, `ParquetFileWriter`, and `ColumnChunkMetaData`.
-- Added Adaptive Lossless Floating-Point (`Encoding.Alp` and `Encoding.AlpRd`) and `Encoding.RleDictionary` support across `WriterPropertiesBuilder.Encoding(...)`, native column/Arrow/Variant writers, and `ColumnChunkMetaData.Encodings`.
-- Added Page CRC32 checksum writing (`WriterPropertiesBuilder.EnableWritePageChecksum` / `DisableWritePageChecksum` and `WriterProperties.WritePageChecksum`) and reader-side verification (`ReaderProperties.PageChecksumVerification`) across column, row/tuple, Variant, and Arrow readers.
-- Added global native Rust allocation tracking wired to `MemoryPool.BytesAllocated`, `MaxMemory`, and `TotalBytesAllocated`, plus `NativePeak` memory metrics in `csharp.benchmark`.
-- Added the Apache Parquet specification compatibility matrix (`docs/parquet-spec-compatibility.md`).
+* ci: optimize GitHub Actions workflows in [#88](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/88)
+* chore(deps): bump `actions/checkout` from 4 to 7 in [#87](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/87)
 
-# 0.5.0
+## [0.9.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.9.0) - (2026-11-23)
 
-## Highlights
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.8.0...0.9.0)
 
-- Upgraded Rust `parquet`, `parquet-variant`, `parquet-variant-compute`, `parquet-variant-json`, `arrow-array`, `arrow-cast`, and `arrow-schema` crates to `60.1.0`, `Apache.Arrow` to `23.0.0`, and `ParquetSharp` test/benchmark references to `25.0.1.2`.
-- Optimized native and managed writer hot paths: in-memory column page staging (`StagingStorage::Memory`) with a 64 MiB disk spill threshold, lazy `FileMetaData` serialization and parsing on `Close()`, flat-schema `schema.ToJson()` bypass, in-place file overwrite (`FileMode.OpenOrCreate` with truncation on `Flush()`/`Dispose()`), single-call contiguous primitive span writes, constant-divisor temporal loops, zero-boxing `Nullable<T>` loops, reusable native `ByteArray`/`FixedLenByteArray` scratch vectors, zero-copy `bool` slice borrowing, and direct `Apache.Arrow` primitive and binary buffer write paths.
-- Expanded `csharp.benchmark` with `NullablePrimitivesWrite`, `TemporalAndUuidWrite`, and `ArrowRecordBatchWrite` workloads and fixed Linux PowerShell globbing in `.github/workflows/benchmarks.yml`.
+### Enhancements
 
-# 0.4.0
+* feat(package): ship embedded AI agent skill (`skills/parquetsharprust/SKILL.md`) and `llms.txt` documentation index in NuGet package in [#66](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/66)
+* feat(telemetry): expose live writer/reader metrics (`InProgressRows`, `EstimatedInProgressBytes`, `EstimatedMemoryBytes`, `WriterMetricsSnapshot`, `ReaderMetricsSnapshot`), Rust memory estimates, and `System.Diagnostics.Metrics` instrumentation (`ParquetSharpRustTelemetry.MeterName`) in [#65](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/65)
+* feat(advisor): add `ParquetTuningAdvisor` (`Analyze`, `AnalyzeSample`), `ParquetTuningReport` (`ApplyTo`, `ToCSharpBuilderCode`, `ToJson`), `TuningRecommendation`, and deterministic tuning rules `PSR_TUNE_001`–`PSR_TUNE_007` in [#64](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/64)
+* feat(diagnostics): add `ParquetInspector` (`Inspect` overloads and `FileMetaData.Inspect`) and structured JSON-serializable report models (`ParquetFileInspectionReport`, `RowGroupSummary`, `ColumnInspectionSummary`) in [#63](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/63)
 
-## Highlights
+### Bug fixes
 
-- Unsealed `LogicalTypeFactory` and `LogicalWriteConverterFactory` with `virtual` mapping and converter methods, and wired custom `LogicalTypeFactory` and `LogicalWriteConverterFactory` pipelines end-to-end through `ParquetFileWriter`, `RowGroupWriter`, `ColumnWriter`, and `LogicalColumnWriter<TElement>.WriteBatch`.
-- Added `ByteArray` and `FixedLenByteArray` physical write support across `ColumnDescriptor`, `LogicalTypeFactory`, `ColumnWriter<TValue>`, `LogicalColumnWriter<TElement>`, `LogicalWrite`, and `LogicalWriteConverters`, including custom converter delegates for required and optional columns.
-- Updated `Column.CreateSchemaNode(LogicalTypeFactory)` and `ParquetFileWriter` column-array constructors to honor custom `LogicalTypeFactory.TryGetParquetTypes` and `GetTypesOverride` mappings.
-- Aligned `DateLogicalType` default mapping with ParquetSharp (`Date` by default unless `LogicalTypeFactory.DateAsDateOnly = true`) across `ColumnDescriptor`, `LogicalTypeFactory`, `ColumnWriter.LogicalWriter()`, and `ColumnReader.LogicalReader()`, while preserving `Date`, `DateOnly`, and `DateTime` support in explicit generic and row/tuple APIs.
+* test: isolate managed memory pool collection from parallel xUnit runs in [#50](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/50)
 
-# 0.3.0
+### Documentation updates
 
-## Highlights
+* docs: update documentation and bump version to `0.9.0` in [#67](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/67)
+* docs(agents): add `AGENTS.md`, `.github/copilot-instructions.md`, and scoped FFI/C# agent instructions in [#62](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/62)
 
-- Added buffered row group writing (`ParquetFileWriter.AppendBufferedRowGroup()` and `RowGroupWriter.Column(int i)`) with arbitrary-order column writes and live `RowGroupWriter` metrics (`NumRows`, `TotalBytesWritten`, `TotalCompressedBytes`).
-- Added physical `Int96` (`PhysicalType.Int96`) column read and write support, plus `Arrow.FileReader` `INT96` timestamp coercion and `ArrowWriterProperties.WriteTimestampsAsInt96`.
-- Expanded `ParquetSharpRust.Arrow` parity with `ArrowReaderProperties`, `ArrowWriterProperties` (`Builder`), `SchemaManifest` / `SchemaField` hierarchy, `LargeString`, `LargeBinary`, `StringView`, `BinaryView`, `Dictionary`, `FixedSizeBinary`, nanosecond `Timestamp`/`Time64`, and nested `List`, `LargeList`, `FixedSizeList`, `Struct`, and `Map` arrays.
+### Miscellaneous
 
-# 0.2.0
+* Bump `clangsharppinvokegenerator` from 21.1.8.4 to 23.1.5 in [#60](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/60)
+* Bump minor-and-patch dependencies and GitHub Actions (`actions/upload-artifact`, `softprops/action-gh-release`, `actions/cache`, `actions/setup-dotnet`, `actions/download-artifact`) in [#53](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/53), [#54](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/54), [#55](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/55), [#56](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/56), [#57](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/57), [#58](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/58), [#59](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/59)
+* chore(deps): add Dependabot version updates configuration in [#52](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/52)
+* Designate repository code owner in [#48](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/48)
 
-## Highlights
+## [0.8.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.8.0) - (2026-11-23)
 
-- Added Apache Parquet `VARIANT` logical type support (`LogicalType.Variant`, `VariantLogicalType`, `VariantValue`, `RowGroupWriter.WriteVariant`, and `RowGroupReader.ReadVariant`), covering both non-shredded (`metadata` + `value`) and shredded (`metadata` + optional `value` + `typed_value` scalar, object, or list) Variant columns.
-- Added `Float16` (`Half`), `Interval` (12-byte `byte[]`), and `Null` (`LogicalType.Null()`) logical type support across column, row/tuple, and Arrow APIs.
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.7.0...0.8.0)
 
-# 0.1.0
+### Enhancements
 
-## Highlights
+* Support Parquet 2.11.0 `GEOMETRY` and `GEOGRAPHY` logical types (`GeometryLogicalType`, `GeographyLogicalType`, `EdgeInterpolationAlgorithm`) and ISO WKB `GeospatialStatistics` (`BoundingBox`) on `ColumnChunkMetaData.GeospatialStatistics` in [#47](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/47)
+* Support Parquet 2.14.0 `FILE` logical type annotation (`LogicalType.File()`, `FileLogicalType`) on group nodes in [#45](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/45)
 
-- First stable version of ParquetSharpRust (`ParquetSharpRust` assembly and namespace).
-- .NET 8, .NET 10, and .NET 11 managed assets with bundled native libraries for Windows x64 and glibc-based Linux x64.
-- Typed column reads and writes, schema and metadata inspection, and explicit nested LIST/MAP schemas.
-- Flat row-object and tuple APIs, plus a flat Apache Arrow record-batch/table bridge.
-- AES-GCM V1 encryption with explicit keys or caller-supplied KMS clients.
-- Uncompressed, Snappy, Gzip, and Zstd output.
+### Documentation updates
+
+* docs: update documentation and bump version to `0.8.0` in [#46](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/46)
+
+## [0.7.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.7.0) - (2026-11-22)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.6.1...0.7.0)
+
+### Enhancements
+
+* Implement `SizeStatistics`, `SetSizeStatisticsLevel`, `SetMaxStatisticsSize`, exact min/max and NaN statistics flags (`IsMinValueExact`, `IsMaxValueExact`, `HasNanCount`, `NanCount`), and `ColumnOrder.Ieee754TotalOrder` (`IEEE_754_TOTAL_ORDER`) in [#37](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/37)
+* Support xxHash Split-Block Bloom Filter (`Sbbf`) writing (`EnableBloomFilter`, `DisableBloomFilter`, `BloomFilterFpp`, `BloomFilterNdv`) and reader inspection/probing (`RowGroupReader.GetBloomFilter`) in [#36](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/36)
+* Expose Page Index (`ColumnIndex`, `ColumnIndex<TValue>`, `OffsetIndex`, `PageLocation`, `BoundaryOrder`) reader inspection APIs in [#35](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/35)
+* Expose extended `RowGroupMetaData` and `ColumnChunkMetaData` fields and support encrypted canonical 3-level repeated column (`LIST` and `MAP`) reads and writes in [#34](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/34)
+
+### Documentation updates
+
+* docs: update documentation and bump version to `0.7.0` in [#38](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/38)
+
+## [0.6.1](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.6.1) - (2026-11-19)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.6.0...0.6.1)
+
+### Documentation updates
+
+* docs: overhaul `README.md`, `README.NuGet.md`, and `docs/benchmarks.md` with `.NET 11.0` CI benchmark and memory telemetry results (`v0.6.1`) in [#33](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/33)
+
+## [0.6.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.6.0) - (2026-11-16)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.5.0...0.6.0)
+
+### Enhancements
+
+* Support Page CRC32 checksum writing (`EnableWritePageChecksum` / `DisableWritePageChecksum`) and reader verification (`PageChecksumVerification`) ([#19](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/19)) in [#28](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/28)
+* Enable `BROTLI` (`Compression.Brotli`) and `LZ4_RAW` (`Compression.Lz4` and `Compression.Lz4Frame`) compression codecs in [#27](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/27)
+* Support Adaptive Lossless Floating-Point (`Encoding.Alp` and `Encoding.AlpRd`) and `Encoding.RleDictionary` encodings on write and metadata inspection in [#26](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/26)
+* Add global native Rust `MemoryPool` tracking (`BytesAllocated`, `MaxMemory`, `TotalBytesAllocated`), `NativePeak` benchmark metric, and streaming managed I/O in [#14](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/14)
+
+### Documentation updates
+
+* docs: add Apache Parquet specification compatibility matrix (`docs/parquet-spec-compatibility.md`) in [#25](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/25)
+* chore: bump NuGet and crate version to `0.6.0` in [#29](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/29)
+
+## [0.5.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.5.0) - (2026-11-13)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.4.0...0.5.0)
+
+### Performance improvements
+
+* perf: upgrade Rust `parquet`, `parquet-variant`, and `arrow` crates to `60.1.0`, optimize native and managed write paths (in-memory page staging with 64 MiB spill threshold, lazy `FileMetaData` parsing, contiguous primitive span writes, direct `Apache.Arrow` buffer writes), and expand CI benchmarks (`v0.5.0`) in [#13](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/13)
+
+## [0.4.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.4.0) - (2026-11-12)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.3.0...0.4.0)
+
+### Enhancements
+
+* Support custom `LogicalTypeFactory` and `LogicalWriteConverterFactory` pipelines and `ByteArray` / `FixedLenByteArray` physical write converters across `ParquetFileWriter`, `RowGroupWriter`, `ColumnWriter`, and `LogicalColumnWriter` in [#12](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/12)
+
+### Miscellaneous
+
+* Speed up Windows CI builds and split benchmarks into a standalone workflow in [#11](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/11)
+* Avoid duplicate CI builds in [#10](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/10)
+
+## [0.3.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.3.0) - (2026-11-11)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.2.0...0.3.0)
+
+### Enhancements
+
+* Complete Apache Arrow parity (`ArrowReaderProperties`, `ArrowWriterProperties`, `SchemaManifest`, `LargeString`, `LargeBinary`, `StringView`, `BinaryView`, `Dictionary`, `FixedSizeBinary`, and nested `List`, `LargeList`, `FixedSizeList`, `Struct`, and `Map` arrays), buffered `RowGroupWriter` (`AppendBufferedRowGroup`), and physical `Int96` read/write support + overhaul API documentation in [#9](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/9)
+
+### Miscellaneous
+
+* Fixed formatting issues in [#8](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/8)
+
+## [0.2.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.2.0) - (2026-11-11)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.1.0...0.2.0)
+
+### Enhancements
+
+* Add Apache Parquet `VARIANT` logical type encoding support (`LogicalType.Variant`, `VariantLogicalType`, `VariantValue`, `RowGroupWriter.WriteVariant`, and `RowGroupReader.ReadVariant`), covering non-shredded and shredded Variant columns in [#7](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/7)
+* Add `Float16` (`Half`), `Interval` (12-byte `byte[]`), and `Null` (`LogicalType.Null()`) logical type support across column, row/tuple, and Arrow APIs in [#6](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/6)
+
+## [0.1.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.1.0) - (2026-11-10)
+
+### Enhancements
+
+* Add versioned release notes to the publishing workflow in [#5](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/5)
+* Adopt .NET 11 GA and improve NuGet documentation (`net8.0`, `net10.0`, `net11.0`) in [#4](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/4)
+* Added .NET 11 support in [#3](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/3)
+* Initial stable release of `ParquetSharpRust` (`ParquetFileReader`, `ParquetFileWriter`, `RowGroupReader`, `RowGroupWriter`, `ColumnReader`, `ColumnWriter`, `LogicalColumnReader`, `LogicalColumnWriter`, `ParquetRowReader`, `ParquetRowWriter`, `Arrow.FileReader`, `Arrow.FileWriter`, AES-GCM V1 Modular Encryption, and bundled `win-x64` / `linux-x64` native libraries) in [#1](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/1), [#2](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/2)
