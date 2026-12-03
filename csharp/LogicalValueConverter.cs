@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
@@ -12,6 +13,8 @@ internal static class LogicalValueConverter
     internal static TElement Convert<TElement>(object? value, ColumnDescriptor descriptor) =>
         (TElement)Convert(value, descriptor, typeof(TElement))!;
 
+    [UnconditionalSuppressMessage("Trimming", "IL2067:Target parameter argument does not satisfy 'DynamicallyAccessedMembersAttribute' in call to target method.",
+        Justification = "Nested<T> is a public value type whose single-argument constructor is preserved when T is instantiated.")]
     internal static object? Convert(object? value, ColumnDescriptor descriptor, Type elementType)
     {
         if (elementType.IsGenericType && elementType.GetGenericTypeDefinition() == typeof(Nested<>))

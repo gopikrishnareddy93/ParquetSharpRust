@@ -80,7 +80,7 @@ public sealed class SchemaDescriptor
         {
             var descriptor = _columns[index];
             var type = descriptor.Nullable && descriptor.Type.IsValueType
-                ? typeof(Nullable<>).MakeGenericType(descriptor.Type)
+                ? ColumnDescriptor.GetNullableValueType(descriptor.Type)
                 : descriptor.Type;
             columns[index] = new Column(type, descriptor.Name, descriptor.LogicalType,
                 descriptor.TypeLength, descriptor.FieldId);

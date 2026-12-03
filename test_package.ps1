@@ -129,15 +129,23 @@ try {
     $packageDirectory = Split-Path $package
     Push-Location $projectDirectory
     try {
+        $runtimeIdentifier = if ($windows) { "win-x64" } else { "linux-x64" }
+        $nativeExecutableName = if ($windows) { "ParquetSharpRust.SmokeTest.exe" } else { "ParquetSharpRust.SmokeTest" }
         foreach ($framework in $frameworks) {
-            & $Dotnet restore $project "-p:TargetFrameworks=$framework" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version" `
+            & $Dotnet restore $project -nodeReuse:false "-p:TargetFrameworks=$framework" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version" `
                 "-p:RestoreAdditionalProjectSources=$packageDirectory" --packages (Join-Path $temporary "packages")
             if ($LASTEXITCODE -ne 0) { throw "Outside-checkout package restore failed." }
-            & $Dotnet build $project --no-restore -c Release "-p:TargetFrameworks=$framework" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version"
+            & $Dotnet build $project -nodeReuse:false --no-restore -c Release "-p:TargetFrameworks=$framework" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version"
             if ($LASTEXITCODE -ne 0) { throw "Outside-checkout package build failed." }
             & $Dotnet (Join-Path $projectDirectory "bin\Release\$framework\ParquetSharpRust.SmokeTest.dll")
             if ($LASTEXITCODE -ne 0) { throw "Outside-checkout package execution failed for $framework." }
         }
+        & $Dotnet publish $project -nodeReuse:false -c Release -f net8.0 -r $runtimeIdentifier -p:PublishAot=true `
+            "-p:TargetFrameworks=net8.0" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version" `
+            "-p:RestoreAdditionalProjectSources=$packageDirectory" --packages (Join-Path $temporary "packages")
+        if ($LASTEXITCODE -ne 0) { throw "Outside-checkout Native AOT publish failed." }
+        & (Join-Path $projectDirectory "bin\Release\net8.0\$runtimeIdentifier\publish\$nativeExecutableName")
+        if ($LASTEXITCODE -ne 0) { throw "Outside-checkout Native AOT execution failed." }
     }
     finally { Pop-Location }
 }

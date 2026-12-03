@@ -133,6 +133,10 @@ case "$action" in
         for framework in net8.0 net10.0 net11.0; do
             dotnet run --project csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework "$framework"
         done
+        if [[ "$(uname -s)" == "Linux" ]]; then
+            dotnet publish csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework net8.0 -r linux-x64 -p:PublishAot=true -p:RestorePackagesWithLockFile=false
+            "$root_dir/csharp.smoketest/bin/Release/net8.0/linux-x64/publish/ParquetSharpRust.SmokeTest"
+        fi
         ;;
     stage|pack)
         cargo build --locked --release "${target_arguments[@]}" --manifest-path rust/Cargo.toml

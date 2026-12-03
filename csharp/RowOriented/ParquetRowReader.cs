@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Linq.Expressions;
@@ -9,7 +10,8 @@ namespace ParquetSharpRust.RowOriented;
 /// <summary>
 /// Reads flat scalar columns into tuple, class, or struct rows.
 /// </summary>
-public sealed class ParquetRowReader<TTuple> : IDisposable
+[RequiresDynamicCode("ParquetRowReader<TTuple> compiles row materialization expressions at runtime.")]
+public sealed class ParquetRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple> : IDisposable
 {
     internal ParquetRowReader(ParquetFileReader reader)
         : this(reader, leaveOpen: false) { }

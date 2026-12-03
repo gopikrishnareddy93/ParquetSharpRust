@@ -1,19 +1,21 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using ParquetSharpRust.IO;
 
 namespace ParquetSharpRust.RowOriented;
 
+[RequiresDynamicCode("ParquetFile row-oriented APIs compile expression trees at runtime.")]
 public static class ParquetFile
 {
     public static Action<Expression>? OnReadExpressionCreated;
     public static Action<Expression>? OnWriteExpressionCreated;
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(RandomAccessFile randomAccessFile) =>
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(RandomAccessFile randomAccessFile) =>
         CreateRowReader<TTuple>(randomAccessFile, ReaderProperties.GetDefaultReaderProperties());
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         RandomAccessFile randomAccessFile,
         LogicalTypeFactory logicalTypeFactory,
         LogicalReadConverterFactory logicalReadConverterFactory) =>
@@ -21,14 +23,14 @@ public static class ParquetFile
             randomAccessFile, ReaderProperties.GetDefaultReaderProperties(),
             logicalTypeFactory, logicalReadConverterFactory);
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         RandomAccessFile randomAccessFile,
         ReaderProperties readerProperties) =>
         CreateRowReader<TTuple>(
             randomAccessFile, readerProperties,
             LogicalTypeFactory.Default, LogicalReadConverterFactory.Default);
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         RandomAccessFile randomAccessFile,
         ReaderProperties readerProperties,
         LogicalTypeFactory logicalTypeFactory,
@@ -47,10 +49,10 @@ public static class ParquetFile
         return WrapRowReader<TTuple>(reader);
     }
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(string path) =>
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(string path) =>
         CreateRowReader<TTuple>(path, ReaderProperties.GetDefaultReaderProperties());
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         LogicalTypeFactory logicalTypeFactory,
         LogicalReadConverterFactory logicalReadConverterFactory) =>
@@ -58,14 +60,14 @@ public static class ParquetFile
             path, ReaderProperties.GetDefaultReaderProperties(),
             logicalTypeFactory, logicalReadConverterFactory);
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         ReaderProperties readerProperties) =>
         CreateRowReader<TTuple>(
             path, readerProperties,
             LogicalTypeFactory.Default, LogicalReadConverterFactory.Default);
 
-    public static ParquetRowReader<TTuple> CreateRowReader<TTuple>(
+    public static ParquetRowReader<TTuple> CreateRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         ReaderProperties readerProperties,
         LogicalTypeFactory logicalTypeFactory,
@@ -84,7 +86,7 @@ public static class ParquetFile
         return WrapRowReader<TTuple>(reader);
     }
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         Column[] columns,
         Compression compression = Compression.Snappy,
@@ -92,7 +94,7 @@ public static class ParquetFile
         CreateRowWriterWithCompression<TTuple>(
             outputStream, columns, null, null, compression, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         Column[] columns,
         LogicalTypeFactory logicalTypeFactory,
@@ -107,7 +109,7 @@ public static class ParquetFile
             compression, keyValueMetadata);
     }
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         LogicalTypeFactory logicalTypeFactory,
         LogicalWriteConverterFactory logicalWriteConverterFactory,
@@ -118,7 +120,7 @@ public static class ParquetFile
             outputStream, TupleRowSchema.CreateColumns(typeof(TTuple), columnNames),
             logicalTypeFactory, logicalWriteConverterFactory, compression, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         WriterProperties writerProperties,
         Column[] columns,
@@ -129,7 +131,7 @@ public static class ParquetFile
             outputStream, columns, writerProperties, logicalTypeFactory,
             logicalWriteConverterFactory, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         WriterProperties writerProperties,
         Column[] columns,
@@ -138,7 +140,7 @@ public static class ParquetFile
             outputStream, columns, writerProperties,
             LogicalTypeFactory.Default, LogicalWriteConverterFactory.Default, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         WriterProperties writerProperties,
         LogicalTypeFactory logicalTypeFactory,
@@ -149,7 +151,7 @@ public static class ParquetFile
             outputStream, TupleRowSchema.CreateColumns(typeof(TTuple), columnNames),
             writerProperties, logicalTypeFactory, logicalWriteConverterFactory, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         WriterProperties writerProperties,
         string[]? columnNames = null,
@@ -159,7 +161,7 @@ public static class ParquetFile
             LogicalTypeFactory.Default,
             LogicalWriteConverterFactory.Default, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         string[]? columnNames = null,
         Compression compression = Compression.Snappy,
@@ -168,14 +170,14 @@ public static class ParquetFile
             outputStream, TupleRowSchema.CreateColumns(typeof(TTuple), columnNames),
             compression, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         Column[] columns,
         Compression compression = Compression.Snappy,
         IReadOnlyDictionary<string, string>? keyValueMetadata = null) =>
         CreateRowWriterWithCompression<TTuple>(path, columns, null, null, compression, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         Column[] columns,
         LogicalTypeFactory logicalTypeFactory,
@@ -190,7 +192,7 @@ public static class ParquetFile
             compression, keyValueMetadata);
     }
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         LogicalTypeFactory logicalTypeFactory,
         LogicalWriteConverterFactory logicalWriteConverterFactory,
@@ -201,7 +203,7 @@ public static class ParquetFile
             path, TupleRowSchema.CreateColumns(typeof(TTuple), columnNames),
             logicalTypeFactory, logicalWriteConverterFactory, compression, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         WriterProperties writerProperties,
         Column[] columns,
@@ -212,7 +214,7 @@ public static class ParquetFile
             path, columns, writerProperties, logicalTypeFactory,
             logicalWriteConverterFactory, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         WriterProperties writerProperties,
         Column[] columns,
@@ -221,7 +223,7 @@ public static class ParquetFile
             path, columns, writerProperties,
             LogicalTypeFactory.Default, LogicalWriteConverterFactory.Default, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         WriterProperties writerProperties,
         LogicalTypeFactory logicalTypeFactory,
@@ -232,7 +234,7 @@ public static class ParquetFile
             path, TupleRowSchema.CreateColumns(typeof(TTuple), columnNames),
             writerProperties, logicalTypeFactory, logicalWriteConverterFactory, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         WriterProperties writerProperties,
         string[]? columnNames = null,
@@ -242,7 +244,7 @@ public static class ParquetFile
             LogicalTypeFactory.Default,
             LogicalWriteConverterFactory.Default, keyValueMetadata);
 
-    public static ParquetRowWriter<TTuple> CreateRowWriter<TTuple>(
+    public static ParquetRowWriter<TTuple> CreateRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         string[]? columnNames = null,
         Compression compression = Compression.Snappy,
@@ -251,7 +253,7 @@ public static class ParquetFile
             path, TupleRowSchema.CreateColumns(typeof(TTuple), columnNames),
             compression, keyValueMetadata);
 
-    private static ParquetRowWriter<TTuple> CreateRowWriterWithCompression<TTuple>(
+    private static ParquetRowWriter<TTuple> CreateRowWriterWithCompression<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         Column[] columns,
         LogicalTypeFactory? logicalTypeFactory,
@@ -269,7 +271,7 @@ public static class ParquetFile
         return new ParquetRowWriter<TTuple>(writer, getValues);
     }
 
-    private static ParquetRowWriter<TTuple> CreateRowWriterWithProperties<TTuple>(
+    private static ParquetRowWriter<TTuple> CreateRowWriterWithProperties<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         OutputStream outputStream,
         Column[] columns,
         WriterProperties writerProperties,
@@ -291,7 +293,7 @@ public static class ParquetFile
         return new ParquetRowWriter<TTuple>(writer, getValues);
     }
 
-    private static ParquetRowWriter<TTuple> CreateRowWriterWithCompression<TTuple>(
+    private static ParquetRowWriter<TTuple> CreateRowWriterWithCompression<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         Column[] columns,
         LogicalTypeFactory? logicalTypeFactory,
@@ -308,7 +310,7 @@ public static class ParquetFile
         return new ParquetRowWriter<TTuple>(writer, getValues);
     }
 
-    private static ParquetRowWriter<TTuple> CreateRowWriterWithProperties<TTuple>(
+    private static ParquetRowWriter<TTuple> CreateRowWriterWithProperties<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(
         string path,
         Column[] columns,
         WriterProperties writerProperties,
@@ -329,7 +331,7 @@ public static class ParquetFile
         return new ParquetRowWriter<TTuple>(writer, getValues);
     }
 
-    private static Func<TTuple, object?[]> ValidateTupleColumns<TTuple>(Column[] columns)
+    private static Func<TTuple, object?[]> ValidateTupleColumns<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(Column[] columns)
     {
         if (columns == null) throw new ArgumentNullException(nameof(columns));
         var members = TupleRowSchema.GetMembers(typeof(TTuple));
@@ -337,7 +339,7 @@ public static class ParquetFile
         return ParquetRowWriter<TTuple>.CreateGetValues();
     }
 
-    private static ParquetRowReader<TTuple> WrapRowReader<TTuple>(ParquetFileReader reader)
+    private static ParquetRowReader<TTuple> WrapRowReader<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple>(ParquetFileReader reader)
     {
         try
         {

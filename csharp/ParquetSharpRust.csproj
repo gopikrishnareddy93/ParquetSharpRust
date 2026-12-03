@@ -5,6 +5,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <NoWarn>1591</NoWarn>
@@ -46,6 +51,6 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(NativeLibraryName)' != '' And '$(UseDevelopmentNative)' != 'false' And Exists('$(DevelopmentNativeDirectory)\$(NativeLibraryName)')">
     <None Include="$(DevelopmentNativeDirectory)\$(NativeLibraryName)" Link="$(NativeLibraryName)"
-          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" Pack="false" />
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
 </Project>

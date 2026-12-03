@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 
@@ -14,10 +15,63 @@ public abstract class LogicalColumnWriter : LogicalColumnStream<ColumnWriter>
     {
     }
 
+    [UnconditionalSuppressMessage("AOT", "IL3050:Calling members annotated with 'RequiresDynamicCodeAttribute' may break functionality when AOT compiling.",
+        Justification = "All standard scalar and nullable Parquet types are instantiated directly via static branches; MakeGenericType is only a fallback for nested or custom element types.")]
     internal static LogicalColumnWriter From(ColumnWriter columnWriter, int bufferLength)
     {
         if (columnWriter == null) throw new ArgumentNullException(nameof(columnWriter));
         var elementType = columnWriter.ResolveLogicalElementType();
+        if (elementType == typeof(bool)) return new LogicalColumnWriter<bool>(columnWriter, bufferLength);
+        if (elementType == typeof(bool?)) return new LogicalColumnWriter<bool?>(columnWriter, bufferLength);
+        if (elementType == typeof(sbyte)) return new LogicalColumnWriter<sbyte>(columnWriter, bufferLength);
+        if (elementType == typeof(sbyte?)) return new LogicalColumnWriter<sbyte?>(columnWriter, bufferLength);
+        if (elementType == typeof(byte)) return new LogicalColumnWriter<byte>(columnWriter, bufferLength);
+        if (elementType == typeof(byte?)) return new LogicalColumnWriter<byte?>(columnWriter, bufferLength);
+        if (elementType == typeof(short)) return new LogicalColumnWriter<short>(columnWriter, bufferLength);
+        if (elementType == typeof(short?)) return new LogicalColumnWriter<short?>(columnWriter, bufferLength);
+        if (elementType == typeof(ushort)) return new LogicalColumnWriter<ushort>(columnWriter, bufferLength);
+        if (elementType == typeof(ushort?)) return new LogicalColumnWriter<ushort?>(columnWriter, bufferLength);
+        if (elementType == typeof(int)) return new LogicalColumnWriter<int>(columnWriter, bufferLength);
+        if (elementType == typeof(int?)) return new LogicalColumnWriter<int?>(columnWriter, bufferLength);
+        if (elementType == typeof(uint)) return new LogicalColumnWriter<uint>(columnWriter, bufferLength);
+        if (elementType == typeof(uint?)) return new LogicalColumnWriter<uint?>(columnWriter, bufferLength);
+        if (elementType == typeof(long)) return new LogicalColumnWriter<long>(columnWriter, bufferLength);
+        if (elementType == typeof(long?)) return new LogicalColumnWriter<long?>(columnWriter, bufferLength);
+        if (elementType == typeof(ulong)) return new LogicalColumnWriter<ulong>(columnWriter, bufferLength);
+        if (elementType == typeof(ulong?)) return new LogicalColumnWriter<ulong?>(columnWriter, bufferLength);
+        if (elementType == typeof(Int96)) return new LogicalColumnWriter<Int96>(columnWriter, bufferLength);
+        if (elementType == typeof(Int96?)) return new LogicalColumnWriter<Int96?>(columnWriter, bufferLength);
+        if (elementType == typeof(float)) return new LogicalColumnWriter<float>(columnWriter, bufferLength);
+        if (elementType == typeof(float?)) return new LogicalColumnWriter<float?>(columnWriter, bufferLength);
+        if (elementType == typeof(double)) return new LogicalColumnWriter<double>(columnWriter, bufferLength);
+        if (elementType == typeof(double?)) return new LogicalColumnWriter<double?>(columnWriter, bufferLength);
+        if (elementType == typeof(Half)) return new LogicalColumnWriter<Half>(columnWriter, bufferLength);
+        if (elementType == typeof(Half?)) return new LogicalColumnWriter<Half?>(columnWriter, bufferLength);
+        if (elementType == typeof(string)) return new LogicalColumnWriter<string>(columnWriter, bufferLength);
+        if (elementType == typeof(byte[])) return new LogicalColumnWriter<byte[]>(columnWriter, bufferLength);
+        if (elementType == typeof(ByteArray)) return new LogicalColumnWriter<ByteArray>(columnWriter, bufferLength);
+        if (elementType == typeof(ByteArray?)) return new LogicalColumnWriter<ByteArray?>(columnWriter, bufferLength);
+        if (elementType == typeof(FixedLenByteArray)) return new LogicalColumnWriter<FixedLenByteArray>(columnWriter, bufferLength);
+        if (elementType == typeof(FixedLenByteArray?)) return new LogicalColumnWriter<FixedLenByteArray?>(columnWriter, bufferLength);
+        if (elementType == typeof(Guid)) return new LogicalColumnWriter<Guid>(columnWriter, bufferLength);
+        if (elementType == typeof(Guid?)) return new LogicalColumnWriter<Guid?>(columnWriter, bufferLength);
+        if (elementType == typeof(decimal)) return new LogicalColumnWriter<decimal>(columnWriter, bufferLength);
+        if (elementType == typeof(decimal?)) return new LogicalColumnWriter<decimal?>(columnWriter, bufferLength);
+        if (elementType == typeof(Date)) return new LogicalColumnWriter<Date>(columnWriter, bufferLength);
+        if (elementType == typeof(Date?)) return new LogicalColumnWriter<Date?>(columnWriter, bufferLength);
+        if (elementType == typeof(DateTime)) return new LogicalColumnWriter<DateTime>(columnWriter, bufferLength);
+        if (elementType == typeof(DateTime?)) return new LogicalColumnWriter<DateTime?>(columnWriter, bufferLength);
+        if (elementType == typeof(DateTimeNanos)) return new LogicalColumnWriter<DateTimeNanos>(columnWriter, bufferLength);
+        if (elementType == typeof(DateTimeNanos?)) return new LogicalColumnWriter<DateTimeNanos?>(columnWriter, bufferLength);
+        if (elementType == typeof(TimeSpan)) return new LogicalColumnWriter<TimeSpan>(columnWriter, bufferLength);
+        if (elementType == typeof(TimeSpan?)) return new LogicalColumnWriter<TimeSpan?>(columnWriter, bufferLength);
+        if (elementType == typeof(TimeSpanNanos)) return new LogicalColumnWriter<TimeSpanNanos>(columnWriter, bufferLength);
+        if (elementType == typeof(TimeSpanNanos?)) return new LogicalColumnWriter<TimeSpanNanos?>(columnWriter, bufferLength);
+        if (elementType == typeof(DateOnly)) return new LogicalColumnWriter<DateOnly>(columnWriter, bufferLength);
+        if (elementType == typeof(DateOnly?)) return new LogicalColumnWriter<DateOnly?>(columnWriter, bufferLength);
+        if (elementType == typeof(TimeOnly)) return new LogicalColumnWriter<TimeOnly>(columnWriter, bufferLength);
+        if (elementType == typeof(TimeOnly?)) return new LogicalColumnWriter<TimeOnly?>(columnWriter, bufferLength);
+
         return (LogicalColumnWriter)Activator.CreateInstance(
             typeof(LogicalColumnWriter<>).MakeGenericType(elementType),
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
@@ -27,6 +81,7 @@ public abstract class LogicalColumnWriter : LogicalColumnStream<ColumnWriter>
     }
 
     public abstract TReturn Apply<TReturn>(ILogicalColumnWriterVisitor<TReturn> visitor);
+    internal abstract void WriteBatchFromArray(Array values);
 }
 
 public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
@@ -46,6 +101,9 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
         if (visitor == null) throw new ArgumentNullException(nameof(visitor));
         return visitor.OnLogicalColumnWriter(this);
     }
+
+    internal override void WriteBatchFromArray(Array values) =>
+        WriteBatch((TElement[])values);
 
     public void WriteBatch(TElement[] values)
     {
