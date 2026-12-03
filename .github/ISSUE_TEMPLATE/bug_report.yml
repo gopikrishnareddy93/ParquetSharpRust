@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a bug, crash, or Parquet compatibility issue in ParquetSharpRust
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report! Please provide enough detail to reproduce the issue.
+  - type: input
+    id: version
+    attributes:
+      label: ParquetSharpRust Version
+      description: Which version of ParquetSharpRust are you using?
+      placeholder: "0.11.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Operating System & Architecture
+      options:
+        - Windows x64 (win-x64)
+        - Linux x64 (linux-x64)
+        - WSL2 (linux-x64)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: tfm
+    attributes:
+      label: .NET Target Framework
+      options:
+        - net11.0
+        - net10.0
+        - net8.0
+        - Native AOT
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the Bug
+      description: A clear and concise description of what happened vs. what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproducer
+      description: Minimal C# code snippet or steps to reproduce the issue.
+      render: csharp
+    validations:
+      required: false
+  - type: textarea
+    id: stacktrace
+    attributes:
+      label: Exception / Stack Trace
+      description: Paste any relevant exception message or stack trace.
+      render: text
+    validations:
+      required: false

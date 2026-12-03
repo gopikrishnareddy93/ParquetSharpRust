@@ -17,7 +17,14 @@
     <RootNamespace>ParquetSharpRust</RootNamespace>
     <PackageId>ParquetSharpRust</PackageId>
     <VersionPrefix>0.11.0</VersionPrefix>
-    <Description>Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
+    <Authors>gopikrishnareddy93</Authors>
+    <Description>Rust-backed Apache Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
+    <PackageTags>parquet;apache-parquet;arrow;apache-arrow;rust;columnar;analytics;data;dotnet;aot;nativeaot</PackageTags>
+    <PackageProjectUrl>https://github.com/gopikrishnareddy93/ParquetSharpRust</PackageProjectUrl>
+    <PackageReleaseNotes>https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/release-notes.md</PackageReleaseNotes>
+    <RepositoryUrl>https://github.com/gopikrishnareddy93/ParquetSharpRust.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <PackageReadmeFile>README.NuGet.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IncludeSymbols>true</IncludeSymbols>

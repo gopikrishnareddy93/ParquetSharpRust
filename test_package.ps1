@@ -45,6 +45,13 @@ try {
         if ($null -eq $license -or $license.type -ne "expression" -or $license.InnerText -ne "Apache-2.0") {
             throw "Package must declare the Apache-2.0 license expression."
         }
+        $repository = $manifest.package.metadata.repository
+        if ($null -eq $repository -or $repository.type -ne "git" -or [string]::IsNullOrWhiteSpace($repository.url)) {
+            throw "Package must declare a git repository URL."
+        }
+        if ([string]::IsNullOrWhiteSpace([string]$manifest.package.metadata.tags)) {
+            throw "Package must declare NuGet search tags."
+        }
         if (-not $archive.GetEntry("LICENSE.txt")) {
             throw "Package is missing LICENSE.txt."
         }

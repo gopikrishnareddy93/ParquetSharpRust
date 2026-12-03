@@ -57,7 +57,7 @@ jobs:
             "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
             return
           }
-          $docOnlyPattern = '^(docs/|README\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.github/(?!workflows/))'
+          $docOnlyPattern = '^(docs/|README(\.NuGet)?\.md$|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$|CODE_OF_CONDUCT\.md$|SECURITY\.md$|LICENSE(\.txt)?$|THIRD-PARTY-NOTICES\.txt$|\.github/(?!workflows/))'
           $nonDoc = @($changed | Where-Object { $_ -notmatch $docOnlyPattern })
           if ($nonDoc.Count -eq 0) {
             Write-Host "Docs-only PR detected ($($changed -join ', ')); skipping native and managed build."
@@ -246,7 +246,7 @@ jobs:
             "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
             return
           }
-          $docOnlyPattern = '^(docs/|README\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.github/(?!workflows/))'
+          $docOnlyPattern = '^(docs/|README(\.NuGet)?\.md$|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$|CODE_OF_CONDUCT\.md$|SECURITY\.md$|LICENSE(\.txt)?$|THIRD-PARTY-NOTICES\.txt$|\.github/(?!workflows/))'
           $nonDoc = @($changed | Where-Object { $_ -notmatch $docOnlyPattern })
           if ($nonDoc.Count -eq 0) {
             Write-Host "Docs-only PR detected ($($changed -join ', ')); skipping Miri FFI safety check."

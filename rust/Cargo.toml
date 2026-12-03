@@ -2,6 +2,9 @@
 name = "parquet_sharp_rust_ffi"
 version = "0.11.0"
 edition = "2024"
+authors = ["gopikrishnareddy93"]
+description = "Native Rust FFI engine for ParquetSharpRust"
+repository = "https://github.com/gopikrishnareddy93/ParquetSharpRust"
 license = "Apache-2.0"
 publish = false
 
