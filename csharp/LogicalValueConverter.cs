@@ -48,11 +48,11 @@ internal static class LogicalValueConverter
             converted = new Guid(uuid, bigEndian: true);
         }
         else if (targetType == typeof(decimal) && value is byte[] decimalBytes)
-            converted = ReadDecimal(decimalBytes, descriptor.TypeScale);
+            converted = DecimalConverter.ReadDecimal(decimalBytes, descriptor.TypeScale);
         else if (targetType == typeof(decimal) && value is int intDecimal)
-            converted = ScaleDecimal(intDecimal, descriptor.TypeScale);
+            converted = DecimalConverter.ScaleDecimal(intDecimal, descriptor.TypeScale);
         else if (targetType == typeof(decimal) && value is long longDecimal)
-            converted = ScaleDecimal(longDecimal, descriptor.TypeScale);
+            converted = DecimalConverter.ScaleDecimal(longDecimal, descriptor.TypeScale);
         else if (targetType == typeof(Date) && value is int rawDate)
             converted = new Date(rawDate);
         else if (targetType == typeof(DateOnly) && value is int days)

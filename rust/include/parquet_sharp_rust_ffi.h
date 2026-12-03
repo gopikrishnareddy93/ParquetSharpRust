@@ -382,6 +382,13 @@ int32_t psr_reader_handle_column_json(void *reader,
                                       size_t *result_length,
                                       char **error);
 
+int32_t psr_reader_handle_column_binary(void *reader,
+                                        size_t row_group_index,
+                                        size_t column_index,
+                                        uint8_t **result,
+                                        size_t *result_length,
+                                        char **error);
+
 int32_t psr_reader_handle_variant(void *reader,
                                   size_t row_group_index,
                                   const uint8_t *column_path,

@@ -388,7 +388,13 @@ public sealed class ParquetFileReader : IDisposable
         return fullPath;
     }
 
-    private JsonDocument ReadColumn(int rowGroupIndex, int columnIndex)
+    private ColumnReader ReadColumn(
+        int rowGroupIndex,
+        int columnIndex,
+        ColumnDescriptor descriptor,
+        LogicalTypeFactory logicalTypeFactory,
+        LogicalReadConverterFactory logicalReadConverterFactory,
+        Func<ColumnChunkMetaData> columnChunkMetaDataFactory)
     {
         ThrowIfDisposed();
         var handle = _handle ?? throw new ObjectDisposedException(nameof(ParquetFileReader));
@@ -396,9 +402,16 @@ public sealed class ParquetFileReader : IDisposable
         try
         {
             ++_ffiReadCalls;
-            var document = handle.ReadColumn(rowGroupIndex, columnIndex);
+            var reader = handle.ReadColumn(
+                rowGroupIndex,
+                columnIndex,
+                descriptor,
+                logicalTypeFactory,
+                logicalReadConverterFactory,
+                this,
+                columnChunkMetaDataFactory);
             RecordColumnChunkRead(rowGroupIndex, columnIndex);
-            return document;
+            return reader;
         }
         finally
         {

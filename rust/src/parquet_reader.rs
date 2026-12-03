@@ -525,6 +525,62 @@ impl ParquetFileReaderState {
         )
     }
 
+    pub(crate) fn column_binary(
+        &self,
+        row_group_index: usize,
+        column_index: usize,
+    ) -> Result<Vec<u8>> {
+        let verify_checksums = self.verify_checksums.load(Ordering::Relaxed);
+        if let Some(decryption) = &self.decryption {
+            return encrypted_column_binary_from_source(
+                self.source.clone(),
+                &self.metadata,
+                row_group_index,
+                column_index,
+                Arc::clone(decryption),
+                verify_checksums,
+            );
+        }
+        if row_group_index >= self.metadata.num_row_groups() {
+            return Err(Error::Parquet(
+                parquet::errors::ParquetError::IndexOutOfBound(
+                    row_group_index,
+                    self.metadata.num_row_groups(),
+                ),
+            ));
+        }
+        let row_group = self.metadata.row_group(row_group_index);
+        let row_count = usize::try_from(row_group.num_rows())
+            .map_err(|_| Error::Argument("Row group is too large for this process".into()))?;
+        let schema = row_group.schema_descr();
+        crate::schema::validate_value_column(schema, column_index)?;
+        if verify_checksums {
+            verify_column_chunk_page_crcs_from_source(
+                &self.source,
+                &self.metadata,
+                row_group_index,
+                column_index,
+            )?;
+        }
+        let column = schema.column(column_index);
+        let column_chunk = row_group.column(column_index);
+        let page_reader = SerializedPageReader::new(
+            Arc::new(self.source.clone()),
+            column_chunk,
+            row_count,
+            None,
+        )?;
+        let reader =
+            parquet::column::reader::get_column_reader(column.clone(), Box::new(page_reader));
+        encode_column_binary(
+            reader,
+            row_count,
+            column.max_def_level(),
+            column.max_rep_level(),
+            column.type_length(),
+        )
+    }
+
     pub(crate) fn read_variant(
         &self,
         row_group_index: usize,
@@ -1691,6 +1747,322 @@ fn encode_column(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn write_binary_column_header_and_levels(
+    physical_type_code: u8,
+    fixed_len: u32,
+    levels_read: usize,
+    values_read: usize,
+    byte_payload_len: usize,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+    definition_levels: &[i16],
+    repetition_levels: &[i16],
+    values_byte_capacity: usize,
+) -> Result<Vec<u8>> {
+    let mut flags = 0u8;
+    if max_definition_level > 0 {
+        flags |= 1;
+    }
+    if max_repetition_level > 0 {
+        flags |= 2;
+    }
+    let def_bytes_len = if max_definition_level > 0 {
+        levels_read
+            .checked_mul(std::mem::size_of::<i16>())
+            .ok_or_else(|| Error::Argument("Definition levels size overflow".into()))?
+    } else {
+        0
+    };
+    let rep_bytes_len = if max_repetition_level > 0 {
+        levels_read
+            .checked_mul(std::mem::size_of::<i16>())
+            .ok_or_else(|| Error::Argument("Repetition levels size overflow".into()))?
+    } else {
+        0
+    };
+    let total_capacity = 32usize
+        .checked_add(def_bytes_len)
+        .and_then(|n| n.checked_add(rep_bytes_len))
+        .and_then(|n| n.checked_add(values_byte_capacity))
+        .ok_or_else(|| Error::Argument("Column binary buffer size overflow".into()))?;
+    let mut output = Vec::with_capacity(total_capacity);
+    output.push(physical_type_code);
+    output.push(flags);
+    output.extend_from_slice(&0u16.to_le_bytes());
+    output.extend_from_slice(&fixed_len.to_le_bytes());
+    output.extend_from_slice(&(levels_read as u64).to_le_bytes());
+    output.extend_from_slice(&(values_read as u64).to_le_bytes());
+    output.extend_from_slice(&(byte_payload_len as u64).to_le_bytes());
+    if max_definition_level > 0 {
+        // SAFETY: `definition_levels` has at least `levels_read` initialized `i16` elements,
+        // and `[i16]` on little-endian targets (`x86_64`) has the exact `i16` byte layout.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                definition_levels[..levels_read].as_ptr().cast::<u8>(),
+                def_bytes_len,
+            )
+        };
+        output.extend_from_slice(bytes);
+    }
+    if max_repetition_level > 0 {
+        // SAFETY: `repetition_levels` has at least `levels_read` initialized `i16` elements,
+        // and `[i16]` on little-endian targets (`x86_64`) has the exact `i16` byte layout.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                repetition_levels[..levels_read].as_ptr().cast::<u8>(),
+                rep_bytes_len,
+            )
+        };
+        output.extend_from_slice(bytes);
+    }
+    Ok(output)
+}
+
+#[allow(clippy::type_complexity)]
+fn read_column_records<T>(
+    mut reader: ColumnReaderImpl<T>,
+    row_count: usize,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+) -> Result<(Vec<T::T>, usize, Vec<i16>, Vec<i16>, usize)>
+where
+    T: DataType,
+    T::T: Default + Clone,
+{
+    let mut definition_levels = if max_definition_level > 0 {
+        Vec::with_capacity(row_count)
+    } else {
+        Vec::new()
+    };
+    let mut values = Vec::with_capacity(row_count);
+    let mut repetition_levels = if max_repetition_level > 0 {
+        Vec::with_capacity(row_count)
+    } else {
+        Vec::new()
+    };
+    let (records_read, values_read, levels_read) = reader.read_records(
+        row_count,
+        (max_definition_level > 0).then_some(&mut definition_levels),
+        (max_repetition_level > 0).then_some(&mut repetition_levels),
+        &mut values,
+    )?;
+    if records_read != row_count || max_repetition_level == 0 && levels_read != row_count {
+        return Err(Error::Argument(
+            "Column decoding did not return the expected flat row count".into(),
+        ));
+    }
+    Ok((
+        values,
+        values_read,
+        definition_levels,
+        repetition_levels,
+        levels_read,
+    ))
+}
+
+fn encode_primitive_column_binary<T>(
+    reader: ColumnReaderImpl<T>,
+    row_count: usize,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+    physical_type_code: u8,
+) -> Result<Vec<u8>>
+where
+    T: DataType,
+    T::T: Default + Clone + Copy,
+{
+    let (values, values_read, definition_levels, repetition_levels, levels_read) =
+        read_column_records(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+        )?;
+    let elem_size = std::mem::size_of::<T::T>();
+    let values_byte_len = values_read
+        .checked_mul(elem_size)
+        .ok_or_else(|| Error::Argument("Column values byte size overflow".into()))?;
+    let mut output = write_binary_column_header_and_levels(
+        physical_type_code,
+        0,
+        levels_read,
+        values_read,
+        0,
+        max_definition_level,
+        max_repetition_level,
+        &definition_levels,
+        &repetition_levels,
+        values_byte_len,
+    )?;
+    // SAFETY: `values` has at least `values_read` initialized `T::T` elements of plain old data
+    // (`bool`, `i32`, `i64`, `f32`, `f64`), so viewing `values[..values_read]` as `values_byte_len` bytes is sound.
+    let value_bytes = unsafe {
+        std::slice::from_raw_parts(values[..values_read].as_ptr().cast::<u8>(), values_byte_len)
+    };
+    output.extend_from_slice(value_bytes);
+    Ok(output)
+}
+
+fn encode_column_binary(
+    reader: ColumnReader,
+    row_count: usize,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+    type_length: i32,
+) -> Result<Vec<u8>> {
+    match reader {
+        ColumnReader::BoolColumnReader(reader) => {
+            encode_primitive_column_binary::<parquet::data_type::BoolType>(
+                reader,
+                row_count,
+                max_definition_level,
+                max_repetition_level,
+                0,
+            )
+        }
+        ColumnReader::Int32ColumnReader(reader) => encode_primitive_column_binary::<Int32Type>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            1,
+        ),
+        ColumnReader::Int64ColumnReader(reader) => encode_primitive_column_binary::<Int64Type>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            2,
+        ),
+        ColumnReader::Int96ColumnReader(reader) => {
+            let (values, values_read, definition_levels, repetition_levels, levels_read) =
+                read_column_records(
+                    reader,
+                    row_count,
+                    max_definition_level,
+                    max_repetition_level,
+                )?;
+            let values_byte_len = values_read
+                .checked_mul(12)
+                .ok_or_else(|| Error::Argument("Column INT96 values byte size overflow".into()))?;
+            let mut output = write_binary_column_header_and_levels(
+                3,
+                0,
+                levels_read,
+                values_read,
+                0,
+                max_definition_level,
+                max_repetition_level,
+                &definition_levels,
+                &repetition_levels,
+                values_byte_len,
+            )?;
+            for value in values.iter().take(values_read) {
+                let data = value.data();
+                output.extend_from_slice(&data[0].to_le_bytes());
+                output.extend_from_slice(&data[1].to_le_bytes());
+                output.extend_from_slice(&data[2].to_le_bytes());
+            }
+            Ok(output)
+        }
+        ColumnReader::FloatColumnReader(reader) => encode_primitive_column_binary::<FloatType>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            4,
+        ),
+        ColumnReader::DoubleColumnReader(reader) => encode_primitive_column_binary::<DoubleType>(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+            5,
+        ),
+        ColumnReader::ByteArrayColumnReader(reader) => {
+            let (values, values_read, definition_levels, repetition_levels, levels_read) =
+                read_column_records(
+                    reader,
+                    row_count,
+                    max_definition_level,
+                    max_repetition_level,
+                )?;
+            let mut total_bytes = 0usize;
+            for value in values.iter().take(values_read) {
+                total_bytes = total_bytes
+                    .checked_add(value.data().len())
+                    .ok_or_else(|| Error::Argument("ByteArray column payload overflow".into()))?;
+            }
+            let _ = i32::try_from(total_bytes).map_err(|_| {
+                Error::Argument("ByteArray column payload exceeds i32 offset range".into())
+            })?;
+            let offsets_byte_len = values_read
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(std::mem::size_of::<i32>()))
+                .ok_or_else(|| Error::Argument("ByteArray offsets size overflow".into()))?;
+            let values_section_len = offsets_byte_len
+                .checked_add(total_bytes)
+                .ok_or_else(|| Error::Argument("ByteArray section size overflow".into()))?;
+            let mut output = write_binary_column_header_and_levels(
+                6,
+                0,
+                levels_read,
+                values_read,
+                total_bytes,
+                max_definition_level,
+                max_repetition_level,
+                &definition_levels,
+                &repetition_levels,
+                values_section_len,
+            )?;
+            let mut running_offset = 0i32;
+            output.extend_from_slice(&running_offset.to_le_bytes());
+            for value in values.iter().take(values_read) {
+                running_offset += value.data().len() as i32;
+                output.extend_from_slice(&running_offset.to_le_bytes());
+            }
+            for value in values.iter().take(values_read) {
+                output.extend_from_slice(value.data());
+            }
+            Ok(output)
+        }
+        ColumnReader::FixedLenByteArrayColumnReader(reader) => {
+            let (values, values_read, definition_levels, repetition_levels, levels_read) =
+                read_column_records(
+                    reader,
+                    row_count,
+                    max_definition_level,
+                    max_repetition_level,
+                )?;
+            let fixed_len = if type_length > 0 {
+                type_length as usize
+            } else {
+                values.first().map(|v| v.data().len()).unwrap_or(0)
+            };
+            let total_bytes = values_read.checked_mul(fixed_len).ok_or_else(|| {
+                Error::Argument("FixedLenByteArray column payload overflow".into())
+            })?;
+            let mut output = write_binary_column_header_and_levels(
+                7,
+                fixed_len as u32,
+                levels_read,
+                values_read,
+                total_bytes,
+                max_definition_level,
+                max_repetition_level,
+                &definition_levels,
+                &repetition_levels,
+                total_bytes,
+            )?;
+            for value in values.iter().take(values_read) {
+                output.extend_from_slice(value.data());
+            }
+            Ok(output)
+        }
+    }
+}
+
 fn read_thrift_zigzag_i64(bytes: &[u8], pos: &mut usize) -> Result<i64> {
     let mut val = 0u64;
     let mut shift = 0u32;
@@ -2715,6 +3087,455 @@ fn append_arrow_value(
             output.push(',');
             output.push_str(&c.to_string());
             output.push(']');
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_encrypted_array_binary(
+    array: &dyn Array,
+    index: usize,
+    steps: &[AncestorStep],
+    leaf_optional: bool,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+    physical_type: parquet::basic::Type,
+    type_length: i32,
+    current_rep: i16,
+    values_count: &mut usize,
+    definition_levels: &mut Vec<i16>,
+    repetition_levels: &mut Vec<i16>,
+    byte_array_offsets: &mut Vec<i32>,
+    values_payload: &mut Vec<u8>,
+) -> Result<()> {
+    let Some((first, rest)) = steps.split_first() else {
+        let is_null = leaf_optional && array.is_null(index);
+        if max_definition_level > 0 {
+            definition_levels.push(if is_null {
+                max_definition_level - 1
+            } else {
+                max_definition_level
+            });
+        }
+        if max_repetition_level > 0 {
+            repetition_levels.push(current_rep);
+        }
+        if !is_null {
+            *values_count += 1;
+            append_arrow_value_binary(
+                array,
+                index,
+                physical_type,
+                type_length,
+                byte_array_offsets,
+                values_payload,
+            )?;
+        }
+        return Ok(());
+    };
+
+    match *first {
+        AncestorStep::Group {
+            optional,
+            def_level,
+        } => {
+            if optional && array.is_null(index) {
+                if max_definition_level > 0 {
+                    definition_levels.push(def_level - 1);
+                }
+                if max_repetition_level > 0 {
+                    repetition_levels.push(current_rep);
+                }
+                return Ok(());
+            }
+            let child = if let Some(group) = array.as_any().downcast_ref::<StructArray>() {
+                if group.num_columns() != 1 {
+                    return Err(Error::Argument(
+                        "projected nested group must contain one leaf".into(),
+                    ));
+                }
+                group.column(0).as_ref()
+            } else {
+                array
+            };
+            walk_encrypted_array_binary(
+                child,
+                index,
+                rest,
+                leaf_optional,
+                max_definition_level,
+                max_repetition_level,
+                physical_type,
+                type_length,
+                current_rep,
+                values_count,
+                definition_levels,
+                repetition_levels,
+                byte_array_offsets,
+                values_payload,
+            )
+        }
+        AncestorStep::Repeated {
+            def_level,
+            rep_level,
+        } => {
+            let list = array.as_any().downcast_ref::<ListArray>().ok_or_else(|| {
+                Error::Argument("expected a list array for repeated group".into())
+            })?;
+            let offsets = list.value_offsets();
+            let start = offsets[index] as usize;
+            let end = offsets[index + 1] as usize;
+            if start == end {
+                if max_definition_level > 0 {
+                    definition_levels.push(def_level - 1);
+                }
+                if max_repetition_level > 0 {
+                    repetition_levels.push(current_rep);
+                }
+                return Ok(());
+            }
+            let values = list.values();
+            let child = if matches!(rest.first(), Some(AncestorStep::Group { .. })) {
+                values.as_ref()
+            } else if let Some(group) = values.as_any().downcast_ref::<StructArray>() {
+                if group.num_columns() != 1 {
+                    return Err(Error::Argument(
+                        "projected repeated group must contain one leaf".into(),
+                    ));
+                }
+                group.column(0).as_ref()
+            } else {
+                values.as_ref()
+            };
+            for item_idx in start..end {
+                let item_rep = if item_idx == start {
+                    current_rep
+                } else {
+                    rep_level
+                };
+                walk_encrypted_array_binary(
+                    child,
+                    item_idx,
+                    rest,
+                    leaf_optional,
+                    max_definition_level,
+                    max_repetition_level,
+                    physical_type,
+                    type_length,
+                    item_rep,
+                    values_count,
+                    definition_levels,
+                    repetition_levels,
+                    byte_array_offsets,
+                    values_payload,
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn encrypted_column_binary_from_source(
+    source: ReaderSource,
+    metadata: &ParquetMetaData,
+    row_group_index: usize,
+    column_index: usize,
+    decryption: Arc<FileDecryptionProperties>,
+    verify_checksums: bool,
+) -> Result<Vec<u8>> {
+    if row_group_index >= metadata.num_row_groups() {
+        return Err(Error::Argument("row group index is out of range".into()));
+    }
+    let schema = metadata.file_metadata().schema_descr();
+    if column_index >= schema.num_columns() {
+        return Err(Error::Argument("column index is out of range".into()));
+    }
+    crate::schema::validate_value_column(schema, column_index)?;
+    if verify_checksums {
+        verify_column_chunk_page_crcs_from_source(
+            &source,
+            metadata,
+            row_group_index,
+            column_index,
+        )?;
+    }
+    let column = schema.column(column_index).clone();
+    let max_definition_level = column.max_def_level();
+    let max_repetition_level = column.max_rep_level();
+    let mut steps = Vec::new();
+    let mut current_def = 0i16;
+    let mut current_rep = 0i16;
+    let mut leaf_optional = false;
+    let mut node = schema.root_schema();
+    for name in column.path().parts() {
+        node = node
+            .get_fields()
+            .iter()
+            .find(|field| field.name() == name)
+            .ok_or_else(|| Error::Argument("column path is not present in schema".into()))?;
+        let rep = node.get_basic_info().repetition();
+        if node.is_group() {
+            match rep {
+                Repetition::REQUIRED => {
+                    steps.push(AncestorStep::Group {
+                        optional: false,
+                        def_level: current_def,
+                    });
+                }
+                Repetition::OPTIONAL => {
+                    current_def += 1;
+                    steps.push(AncestorStep::Group {
+                        optional: true,
+                        def_level: current_def,
+                    });
+                }
+                Repetition::REPEATED => {
+                    current_def += 1;
+                    current_rep += 1;
+                    steps.push(AncestorStep::Repeated {
+                        def_level: current_def,
+                        rep_level: current_rep,
+                    });
+                }
+            }
+        } else {
+            leaf_optional = rep == Repetition::OPTIONAL;
+        }
+    }
+    let stripped = crate::schema::strip_non_arrow_leaf_annotations(&schema.root_schema_ptr())?;
+    let reader_schema = Arc::new(parquet::schema::types::SchemaDescriptor::new(
+        crate::schema::strip_map_annotations(&stripped)?,
+    ));
+    let options = ArrowReaderOptions::new()
+        .with_skip_arrow_metadata(true)
+        .with_parquet_schema(Arc::clone(&reader_schema))
+        .with_file_decryption_properties(decryption);
+    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(source, options)?;
+    let projection = ProjectionMask::leaves(&reader_schema, [column_index]);
+    let reader = builder
+        .with_row_groups(vec![row_group_index])
+        .with_projection(projection)
+        .build()?;
+
+    let mut values_count = 0usize;
+    let mut definition_levels = Vec::new();
+    let mut repetition_levels = Vec::new();
+    let mut byte_array_offsets = if column.physical_type() == parquet::basic::Type::BYTE_ARRAY {
+        vec![0i32]
+    } else {
+        Vec::new()
+    };
+    let mut values_payload = Vec::new();
+    let mut record_count = 0usize;
+    for batch in reader {
+        let batch = batch.map_err(|error| Error::Parquet(error.into()))?;
+        let array = batch.column(0).as_ref();
+        for row in 0..batch.num_rows() {
+            walk_encrypted_array_binary(
+                array,
+                row,
+                &steps,
+                leaf_optional,
+                max_definition_level,
+                max_repetition_level,
+                column.physical_type(),
+                column.type_length(),
+                0,
+                &mut values_count,
+                &mut definition_levels,
+                &mut repetition_levels,
+                &mut byte_array_offsets,
+                &mut values_payload,
+            )?;
+        }
+        if max_definition_level == 0 && max_repetition_level == 0 {
+            record_count = record_count
+                .checked_add(batch.num_rows())
+                .ok_or_else(|| Error::Argument("Row group is too large for this process".into()))?;
+        }
+    }
+    if max_definition_level > 0 {
+        record_count = definition_levels.len();
+    } else if max_repetition_level > 0 {
+        record_count = repetition_levels.len();
+    }
+    let (physical_type_code, fixed_len, byte_payload_len, extra_capacity) =
+        match column.physical_type() {
+            parquet::basic::Type::BOOLEAN => (0u8, 0u32, 0usize, values_payload.len()),
+            parquet::basic::Type::INT32 => (1u8, 0u32, 0usize, values_payload.len()),
+            parquet::basic::Type::INT64 => (2u8, 0u32, 0usize, values_payload.len()),
+            parquet::basic::Type::INT96 => (3u8, 0u32, 0usize, values_payload.len()),
+            parquet::basic::Type::FLOAT => (4u8, 0u32, 0usize, values_payload.len()),
+            parquet::basic::Type::DOUBLE => (5u8, 0u32, 0usize, values_payload.len()),
+            parquet::basic::Type::BYTE_ARRAY => (
+                6u8,
+                0u32,
+                values_payload.len(),
+                byte_array_offsets.len() * std::mem::size_of::<i32>() + values_payload.len(),
+            ),
+            parquet::basic::Type::FIXED_LEN_BYTE_ARRAY => {
+                let fl = if column.type_length() > 0 {
+                    column.type_length() as u32
+                } else {
+                    values_payload.len().checked_div(values_count).unwrap_or(0) as u32
+                };
+                (7u8, fl, values_payload.len(), values_payload.len())
+            }
+        };
+    let mut output = write_binary_column_header_and_levels(
+        physical_type_code,
+        fixed_len,
+        record_count,
+        values_count,
+        byte_payload_len,
+        max_definition_level,
+        max_repetition_level,
+        &definition_levels,
+        &repetition_levels,
+        extra_capacity,
+    )?;
+    if column.physical_type() == parquet::basic::Type::BYTE_ARRAY {
+        // SAFETY: `byte_array_offsets` is a valid `[i32]` slice on a little-endian target.
+        let offsets_bytes = unsafe {
+            std::slice::from_raw_parts(
+                byte_array_offsets.as_ptr().cast::<u8>(),
+                byte_array_offsets.len() * std::mem::size_of::<i32>(),
+            )
+        };
+        output.extend_from_slice(offsets_bytes);
+    }
+    output.extend_from_slice(&values_payload);
+    Ok(output)
+}
+
+fn append_arrow_value_binary(
+    array: &dyn Array,
+    index: usize,
+    physical_type: parquet::basic::Type,
+    type_length: i32,
+    byte_array_offsets: &mut Vec<i32>,
+    values_payload: &mut Vec<u8>,
+) -> Result<()> {
+    let decimal = if let Some(values) = array.as_any().downcast_ref::<Decimal128Array>() {
+        Some(values.value(index))
+    } else if let Some(values) = array.as_any().downcast_ref::<Decimal64Array>() {
+        Some(i128::from(values.value(index)))
+    } else {
+        array
+            .as_any()
+            .downcast_ref::<Decimal32Array>()
+            .map(|values| i128::from(values.value(index)))
+    };
+    if let Some(value) = decimal {
+        match physical_type {
+            parquet::basic::Type::INT32 => {
+                let value = i32::try_from(value)
+                    .map_err(|_| Error::Argument("Decimal exceeds physical INT32 range".into()))?;
+                values_payload.extend_from_slice(&value.to_le_bytes());
+            }
+            parquet::basic::Type::INT64 => {
+                let value = i64::try_from(value)
+                    .map_err(|_| Error::Argument("Decimal exceeds physical INT64 range".into()))?;
+                values_payload.extend_from_slice(&value.to_le_bytes());
+            }
+            parquet::basic::Type::FIXED_LEN_BYTE_ARRAY if (1..=16).contains(&type_length) => {
+                let bytes = value.to_be_bytes();
+                values_payload.extend_from_slice(&bytes[16 - type_length as usize..]);
+            }
+            parquet::basic::Type::BYTE_ARRAY => {
+                let bytes = value.to_be_bytes();
+                values_payload.extend_from_slice(&bytes);
+                let next_offset = i32::try_from(values_payload.len()).map_err(|_| {
+                    Error::Argument("ByteArray column payload exceeds i32 offset range".into())
+                })?;
+                byte_array_offsets.push(next_offset);
+            }
+            _ => {
+                return Err(Error::Argument(
+                    "Unsupported decimal physical representation".into(),
+                ));
+            }
+        }
+        return Ok(());
+    }
+    let data = array.to_data();
+    let buffers = data.buffers();
+    let offset = data.offset() + index;
+    match physical_type {
+        parquet::basic::Type::BOOLEAN => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow boolean values are missing".into()))?
+                .as_slice();
+            let value = values[offset / 8] & (1 << (offset % 8)) != 0;
+            values_payload.push(u8::from(value));
+        }
+        parquet::basic::Type::INT32 | parquet::basic::Type::FLOAT => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow 32-bit values are missing".into()))?
+                .as_slice();
+            values_payload.extend_from_slice(&read_element::<4>(values, offset)?);
+        }
+        parquet::basic::Type::INT64 | parquet::basic::Type::DOUBLE => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow 64-bit values are missing".into()))?
+                .as_slice();
+            values_payload.extend_from_slice(&read_element::<8>(values, offset)?);
+        }
+        parquet::basic::Type::BYTE_ARRAY => {
+            let slice = if let Some(values) = array.as_any().downcast_ref::<StringArray>() {
+                values.value(index).as_bytes()
+            } else if let Some(values) = array.as_any().downcast_ref::<LargeStringArray>() {
+                values.value(index).as_bytes()
+            } else if let Some(values) = array.as_any().downcast_ref::<BinaryArray>() {
+                values.value(index)
+            } else if let Some(values) = array.as_any().downcast_ref::<LargeBinaryArray>() {
+                values.value(index)
+            } else {
+                return Err(Error::Argument(
+                    "Unsupported Arrow representation for Parquet BYTE_ARRAY".into(),
+                ));
+            };
+            values_payload.extend_from_slice(slice);
+            let next_offset = i32::try_from(values_payload.len()).map_err(|_| {
+                Error::Argument("ByteArray column payload exceeds i32 offset range".into())
+            })?;
+            byte_array_offsets.push(next_offset);
+        }
+        parquet::basic::Type::FIXED_LEN_BYTE_ARRAY => {
+            let values = array
+                .as_any()
+                .downcast_ref::<FixedSizeBinaryArray>()
+                .ok_or_else(|| {
+                    Error::Argument(
+                        "Unsupported Arrow representation for Parquet FIXED_LEN_BYTE_ARRAY".into(),
+                    )
+                })?;
+            let value = values.value(index);
+            if type_length >= 0 && value.len() != type_length as usize {
+                return Err(Error::Argument(
+                    "Arrow fixed-size binary length does not match the Parquet schema".into(),
+                ));
+            }
+            values_payload.extend_from_slice(value);
+        }
+        parquet::basic::Type::INT96 => {
+            let values = buffers
+                .first()
+                .ok_or_else(|| Error::Argument("Arrow INT96 values are missing".into()))?
+                .as_slice();
+            let nanos = i64::from_ne_bytes(read_element(values, offset)?);
+            let days = nanos.div_euclid(86_400_000_000_000);
+            let time_nanos = nanos.rem_euclid(86_400_000_000_000) as u64;
+            let a = (time_nanos & 0xFFFF_FFFF) as u32;
+            let b = (time_nanos >> 32) as u32;
+            let c = (days + 2_440_588) as i32 as u32;
+            values_payload.extend_from_slice(&a.to_le_bytes());
+            values_payload.extend_from_slice(&b.to_le_bytes());
+            values_payload.extend_from_slice(&c.to_le_bytes());
         }
     }
     Ok(())
