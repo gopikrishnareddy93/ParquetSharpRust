@@ -161,21 +161,11 @@ public sealed class CryptoFactory : IDisposable
             {
                 Expire();
                 var client = Client(config, lifetime);
-                var material = new Dictionary<string, object>
-                {
-                    ["keyMaterialType"] = "PKMT1",
-                    ["internalStorage"] = true,
-                    ["isFooterKey"] = footer,
-                    ["masterKeyID"] = master,
-                    ["doubleWrapping"] = doubleWrapping
-                };
-                if (footer)
-                {
-                    material["kmsInstanceID"] = config.KmsInstanceId;
-                    material["kmsInstanceURL"] = config.KmsInstanceUrl;
-                }
+                string? wrappedDek = null;
+                string? kekId = null;
+                string? wrappedKek = null;
                 if (!doubleWrapping)
-                    material["wrappedDEK"] = WrapKey(client, key, master);
+                    wrappedDek = WrapKey(client, key, master);
                 else
                 {
                     var cacheKey = (Identity(config), master, string.Empty);
@@ -189,9 +179,9 @@ public sealed class CryptoFactory : IDisposable
                             kek.Wrapped = WrapKey(client, kek.Bytes, master);
                             if (Cache(lifetime)) _writeKeys.Add(cacheKey, kek);
                         }
-                        material["wrappedDEK"] = Encrypt(key, kek.Bytes, Convert.FromBase64String(kek.Id));
-                        material["keyEncryptionKeyID"] = kek.Id;
-                        material["wrappedKEK"] = kek.Wrapped;
+                        wrappedDek = Encrypt(key, kek.Bytes, Convert.FromBase64String(kek.Id));
+                        kekId = kek.Id;
+                        wrappedKek = kek.Wrapped;
                     }
                     finally
                     {
@@ -199,7 +189,18 @@ public sealed class CryptoFactory : IDisposable
                             kek.Clear();
                     }
                 }
-                return JsonSerializer.Serialize(material);
+                var material = new KmsKeyMaterialDto
+                {
+                    IsFooterKey = footer,
+                    MasterKeyId = master,
+                    DoubleWrapping = doubleWrapping,
+                    KmsInstanceId = footer ? config.KmsInstanceId : null,
+                    KmsInstanceUrl = footer ? config.KmsInstanceUrl : null,
+                    WrappedDek = wrappedDek,
+                    KeyEncryptionKeyId = kekId,
+                    WrappedKek = wrappedKek
+                };
+                return JsonSerializer.Serialize(material, ParquetJsonSerializerContext.Compact.KmsKeyMaterialDto);
             }
         }
 
@@ -285,11 +286,15 @@ public sealed class CryptoFactory : IDisposable
         }
 
         private static string Identity(ReadonlyKmsConnectionConfig config) =>
-            JsonSerializer.Serialize(new
-            {
-                config.KmsInstanceId, config.KmsInstanceUrl, config.KeyAccessToken,
-                Custom = config.CustomKmsConf.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()
-            });
+            JsonSerializer.Serialize(
+                new KmsIdentityDto
+                {
+                    KmsInstanceId = config.KmsInstanceId,
+                    KmsInstanceUrl = config.KmsInstanceUrl,
+                    KeyAccessToken = config.KeyAccessToken,
+                    Custom = config.CustomKmsConf.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()
+                },
+                ParquetJsonSerializerContext.Compact.KmsIdentityDto);
 
         private static string WrapKey(IKmsClient client, byte[] key, string master)
         {

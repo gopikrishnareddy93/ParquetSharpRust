@@ -122,9 +122,6 @@ public sealed class ColumnInspectionSummary
 
 public sealed class ParquetFileInspectionReport
 {
-    private static readonly JsonSerializerOptions IndentedJsonOptions = CreateJsonOptions(indented: true);
-    private static readonly JsonSerializerOptions CompactJsonOptions = CreateJsonOptions(indented: false);
-
     public string SchemaVersion { get; init; } = ParquetInspector.CurrentSchemaVersion;
     public ParquetVersion ParquetVersion { get; init; }
     public string CreatedBy { get; init; } = string.Empty;
@@ -160,19 +157,11 @@ public sealed class ParquetFileInspectionReport
     public IReadOnlyList<ColumnInspectionSummary> Columns { get; init; } = Array.Empty<ColumnInspectionSummary>();
 
     public string ToJson(bool indented = true) =>
-        JsonSerializer.Serialize(this, indented ? IndentedJsonOptions : CompactJsonOptions);
-
-    private static JsonSerializerOptions CreateJsonOptions(bool indented)
-    {
-        var options = new JsonSerializerOptions
-        {
-            WriteIndented = indented,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-        };
-        options.Converters.Add(new JsonStringEnumConverter());
-        return options;
-    }
+        JsonSerializer.Serialize(
+            this,
+            indented
+                ? ParquetJsonSerializerContext.Indented.ParquetFileInspectionReport
+                : ParquetJsonSerializerContext.Compact.ParquetFileInspectionReport);
 }
 
 public static class ParquetInspector
