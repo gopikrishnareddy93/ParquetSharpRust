@@ -40,6 +40,7 @@ public sealed class TestNativeLayout
         Assert.NotNull(methods.GetMethod("psr_reader_create_from_callbacks", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_reader_free", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_reader_handle_column_json", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(methods.GetMethod("psr_reader_handle_column_binary", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_reader_handle_variant", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_reader_handle_bloom_filter", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_writer_write_arrow_column", BindingFlags.Public | BindingFlags.Static));

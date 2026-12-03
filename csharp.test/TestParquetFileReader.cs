@@ -942,6 +942,148 @@ public sealed class TestParquetFileReader
         }
     }
 
+    [Fact]
+    public void BinaryColumnReaderAndLogicalSpanBatchHandlePartialSlicesSkipAndCustomFactory()
+    {
+        const int rowCount = 64;
+        var ints = Enumerable.Range(0, rowCount).Select(i => i * 3).ToArray();
+        var nullableLongs = Enumerable.Range(0, rowCount).Select(i => i % 4 == 0 ? (long?)null : i * 100L).ToArray();
+        var strings = Enumerable.Range(0, rowCount).Select(i => i % 7 == 0 ? string.Empty : $"item_{i}").ToArray();
+        var nullableStrings = Enumerable.Range(0, rowCount).Select(i => i % 5 == 0 ? null : $"opt_{i}").ToArray();
+        var decimals = Enumerable.Range(0, rowCount).Select(i => (decimal)(i - 30) * 1.25m).ToArray();
+        var nullableDecimals = Enumerable.Range(0, rowCount).Select(i => i % 3 == 0 ? (decimal?)null : (i - 10) * 0.125m).ToArray();
+        var guids = Enumerable.Range(0, rowCount).Select(i => new Guid(i, (short)i, 1, 2, 3, 4, 5, 6, 7, 8, 9)).ToArray();
+        var halves = Enumerable.Range(0, rowCount).Select(i => (Half)(i * 0.5f)).ToArray();
+
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(
+                   output,
+                   new Column[]
+                   {
+                       new Column<int>("ints"),
+                       new Column<long?>("nullable_longs"),
+                       new Column<string>("strings"),
+                       new Column<string?>("nullable_strings"),
+                       new Column<decimal>("decimals", LogicalType.Decimal(18, 2)),
+                       new Column<decimal?>("nullable_decimals", LogicalType.Decimal(29, 3)),
+                       new Column<Guid>("guids"),
+                       new Column<Half>("halves")
+                   },
+                   leaveOpen: true))
+        {
+            using var rg = writer.AppendRowGroup();
+            rg.NextColumn().LogicalWriter<int>().WriteBatch(ints);
+            rg.NextColumn().LogicalWriter<long?>().WriteBatch(nullableLongs);
+            rg.NextColumn().LogicalWriter<string>().WriteBatch(strings);
+            rg.NextColumn().LogicalWriter<string?>().WriteBatch(nullableStrings);
+            rg.NextColumn().LogicalWriter<decimal>().WriteBatch(decimals);
+            rg.NextColumn().LogicalWriter<decimal?>().WriteBatch(nullableDecimals);
+            rg.NextColumn().LogicalWriter<Guid>().WriteBatch(guids);
+            rg.NextColumn().LogicalWriter<Half>().WriteBatch(halves);
+            writer.Close();
+        }
+
+        var parquetBytes = output.ToArray();
+        using (var reader = new ParquetFileReader(new MemoryStream(parquetBytes)))
+        {
+            using var rg = reader.RowGroup(0);
+
+            // Partial ReadBatch + Skip on required int column
+            using (var c0 = rg.Column(0).LogicalReader<int>())
+            {
+                Span<int> first10 = stackalloc int[10];
+                Assert.Equal(10, c0.ReadBatch(first10));
+                Assert.Equal(ints.Take(10).ToArray(), first10.ToArray());
+                Assert.Equal(20, c0.Skip(20));
+                var remaining = c0.ReadAll(rowCount);
+                Assert.Equal(ints.Skip(30).ToArray(), remaining);
+                Assert.False(c0.HasNext);
+            }
+
+            // Partial ReadBatch + Skip on nullable long? column
+            using (var c1 = rg.Column(1).LogicalReader<long?>())
+            {
+                var first15 = new long?[15];
+                Assert.Equal(15, c1.ReadBatch(first15.AsSpan()));
+                Assert.Equal(nullableLongs.Take(15).ToArray(), first15);
+                Assert.Equal(10, c1.Skip(10));
+                var remaining = c1.ReadAll(rowCount);
+                Assert.Equal(nullableLongs.Skip(25).ToArray(), remaining);
+                Assert.False(c1.HasNext);
+            }
+
+            // Required and nullable strings (including empty strings)
+            using (var c2 = rg.Column(2).LogicalReader<string>())
+            {
+                Assert.Equal(strings, c2.ReadAll(rowCount));
+            }
+            using (var c3 = rg.Column(3).LogicalReader<string?>())
+            {
+                Assert.Equal(nullableStrings, c3.ReadAll(rowCount));
+            }
+
+            // Decimals (Int64 and FixedLenByteArray) + Guids + Halves
+            using (var c4 = rg.Column(4).LogicalReader<decimal>())
+            {
+                Assert.Equal(decimals, c4.ReadAll(rowCount));
+            }
+            using (var c5 = rg.Column(5).LogicalReader<decimal?>())
+            {
+                Assert.Equal(nullableDecimals, c5.ReadAll(rowCount));
+            }
+            using (var c6 = rg.Column(6).LogicalReader<Guid>())
+            {
+                Assert.Equal(guids, c6.ReadAll(rowCount));
+            }
+            using (var c7 = rg.Column(7).LogicalReader<Half>())
+            {
+                Assert.Equal(halves, c7.ReadAll(rowCount));
+            }
+
+            // Reading nullable column with nulls into non-nullable TElement throws ParquetException
+            using (var nonNullReader = rg.Column(1).LogicalReaderOverride<long>())
+            {
+                Assert.Throws<ParquetException>(() => nonNullReader.ReadAll(rowCount));
+            }
+        }
+
+        // Custom LogicalReadConverterFactory should be invoked by LogicalColumnReader.ReadBatch
+        using (var customReader = new ParquetFileReader(
+                   new MemoryStream(parquetBytes))
+               {
+                   LogicalReadConverterFactory = new DoublingIntConverterFactory()
+               })
+        {
+            using var rg = customReader.RowGroup(0);
+            using var c0 = rg.Column(0).LogicalReader<int>();
+            Assert.Equal(ints.Select(x => x * 2).ToArray(), c0.ReadAll(rowCount));
+        }
+    }
+
+    private sealed class DoublingIntConverterFactory : LogicalReadConverterFactory
+    {
+        public override Delegate GetConverter<TLogical, TPhysical>(
+            ColumnDescriptor columnDescriptor,
+            ColumnChunkMetaData columnChunkMetaData)
+        {
+            if (typeof(TLogical) == typeof(int) && typeof(TPhysical) == typeof(int))
+            {
+                return (LogicalRead<int, int>.Converter)((
+                    ReadOnlySpan<int> src,
+                    ReadOnlySpan<short> _,
+                    Span<int> dst,
+                    short __) =>
+                {
+                    for (var i = 0; i < src.Length; ++i)
+                    {
+                        dst[i] = src[i] * 2;
+                    }
+                });
+            }
+            return base.GetConverter<TLogical, TPhysical>(columnDescriptor, columnChunkMetaData);
+        }
+    }
+
     private sealed class NonSeekableReadStream : Stream
     {
         private readonly MemoryStream _inner;

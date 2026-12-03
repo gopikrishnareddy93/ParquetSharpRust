@@ -1378,6 +1378,28 @@ pub unsafe extern "C" fn psr_reader_handle_column_json(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn psr_reader_handle_column_binary(
+    reader: *mut c_void,
+    row_group_index: usize,
+    column_index: usize,
+    result: *mut *mut u8,
+    result_length: *mut usize,
+    error: *mut *mut c_char,
+) -> i32 {
+    // SAFETY: `boundary` checks `error`, `write_output_buffer` validates `result` and
+    // `result_length`, and `inspect_reader` validates `reader`.
+    unsafe {
+        boundary(error, || {
+            write_output_buffer(result, result_length, || {
+                inspect_reader(reader, |state| {
+                    state.column_binary(row_group_index, column_index)
+                })
+            })
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn psr_reader_handle_variant(
     reader: *mut c_void,
     row_group_index: usize,

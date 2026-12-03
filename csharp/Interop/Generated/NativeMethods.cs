@@ -424,6 +424,11 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
+        public static partial int psr_reader_handle_column_binary(void* reader, [NativeTypeName("size_t")] nuint row_group_index, [NativeTypeName("size_t")] nuint column_index, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("char **")] sbyte** error);
+
+        [LibraryImport("parquet_sharp_rust_ffi")]
+        [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+        [return: NativeTypeName("int32_t")]
         public static partial int psr_reader_handle_variant(void* reader, [NativeTypeName("size_t")] nuint row_group_index, [NativeTypeName("const uint8_t *")] byte* column_path, [NativeTypeName("size_t")] nuint column_path_length, [NativeTypeName("int32_t")] int mode, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
