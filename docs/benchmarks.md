@@ -13,12 +13,12 @@ The writer benchmark suite covers six column-oriented and Arrow write workloads:
 
 ### Key write-path optimizations
 
-- **In-memory column page staging (`StagingStorage::Memory`) with 256 MiB per-column and 1 GiB per-row-group disk spill thresholds**: Column chunks stay in memory up to 256 MiB per column and 1 GiB aggregate across the active row group, spilling to `NamedTempFile` only when exceeded (or when fault/spill test hooks request it), eliminating per-column temporary file creation/deletion syscalls on petabyte-scale workloads.
-- **Native Rust `ReaderHandle` & streaming 64-bit `ChunkReader` (`ParquetFileReaderState`)**: `ParquetFileReader` opens files directly in Rust via positional OS reads (`seek_read` on Windows / `read_exact_at` on Unix) or streams `Stream`/`RandomAccessFile` chunks on demand via `ReadAtCallback` (with a `<= 64 KiB` tail prefetch cache for single-read footer/metadata parsing), eliminating whole-file managed `byte[]` buffering and supporting multi-GB/TB Parquet files.
-- **Apache Arrow C Data Interface (`FFI_ArrowArray` / `FFI_ArrowSchema`) zero-copy bridge & single-pin `16 KiB` UTF-8 interop arenas**: `Arrow.FileWriter` exports flat 2-buffer and 3-buffer Arrow columns via stack-pinned `CArrowArray` / `CArrowSchema` descriptors (`psr_writer_write_arrow_column`, `0 B` managed allocations during `WriteRecordBatch`), `Arrow.FileReader` decodes batches natively via `psr_reader_read_arrow_batch` (including `Decimal32`, `Decimal64`, `Decimal128`, `Decimal256`, and `FixedSizeBinary` via `ScalarColumn<T>.SupportsReadCdi`), and `WriterHandle.Create` / `EncryptionInterop` encode schema and encryption metadata into single-pin contiguous UTF-8 byte arenas (`16 KiB` `stackalloc` fast path).
-- **Binary column reader FFI (`psr_reader_handle_column_binary`, ABI v10) & unboxed `Span<T>` batch conversion (`#106`)**: `ColumnReader<TValue>` and `LogicalColumnReader<TElement>` decode columns directly from a native binary wire format into unboxed typed buffers (contiguous `byte[]` payload + `int[]` offsets for `ByteArray` / `FixedLenByteArray`, omitting definition-level arrays when `MaxDefinitionLevel == 0`) with batched `Span<TElement>` logical conversion and stack-allocated `UInt128` decimal decoding.
-- **Direct contiguous `Decimal` writer fast-path & pooled `LogicalWriteConverterFactory` staging (`#108`)**: `DecimalConverter` uses a precomputed `MaxMagnitudeBeforeMultiply` lookup table and span-based `WriteBigEndian` / `WriteBigEndianFast` encoding; `LogicalColumnWriter<decimal?>` writes directly to a contiguous `FIXED_LEN_BYTE_ARRAY` buffer, and `LogicalColumnWriter<TElement>` uses 65,536-row pooled staging with pooled `128 KB` native `ByteBuffer` blocks across custom `LogicalWriteConverterFactory` batches.
-- **Lazy `FileMetaData` serialization & flat-schema `ToJson()` bypass**: `ParquetFileWriter.Close()` retains `closed_metadata` natively and only serializes/parses `FileMetaData` JSON when `writer.FileMetaData` is accessed; flat `Column[]` schemas skip `schema.ToJson()` and construct the Arrow/Parquet schema directly from `PsrColumn*`.
+- **In-memory column page staging with 256 MiB per-column and 1 GiB per-row-group disk spill thresholds**: Column chunks stay in memory up to 256 MiB per column and 1 GiB aggregate across the active row group, spilling to temporary files only when exceeded, eliminating per-column temporary file creation and deletion syscalls on large workloads.
+- **Streaming 64-bit native reader**: `ParquetFileReader` opens files directly in Rust via positional OS reads or streams `Stream` and `RandomAccessFile` chunks on demand (with a `<= 64 KiB` tail prefetch cache for single-read footer/metadata parsing), eliminating whole-file managed `byte[]` buffering and supporting multi-GB/TB Parquet files.
+- **Apache Arrow C Data Interface zero-copy bridge & single-pin UTF-8 interop arenas**: `Arrow.FileWriter` and `Arrow.FileReader` exchange flat and decimal/fixed-binary Arrow columns directly through the Arrow C Data Interface without intermediate managed array allocations, and writer/encryption initialization encodes schema and encryption metadata into single-pin contiguous UTF-8 byte arenas.
+- **Binary column reader FFI & unboxed `Span<T>` batch conversion**: `ColumnReader<TValue>` and `LogicalColumnReader<TElement>` decode columns from a native binary wire format into unboxed typed buffers with batched `Span<TElement>` logical conversion and stack-allocated `UInt128` decimal decoding.
+- **Direct contiguous `Decimal` writer fast-path & pooled converter staging**: `DecimalConverter` uses precomputed magnitude bounds and span-based big-endian encoding, `LogicalColumnWriter<decimal?>` writes directly to contiguous fixed-length buffers, and `LogicalColumnWriter<TElement>` uses pooled staging across custom `LogicalWriteConverterFactory` batches.
+- **Lazy `FileMetaData` serialization & flat-schema `ToJson()` bypass**: `ParquetFileWriter.Close()` retains finalized metadata natively and only serializes/parses `FileMetaData` when `writer.FileMetaData` is accessed; flat `Column[]` schemas construct the Parquet schema directly without intermediate JSON serialization.
 - **In-place file overwrite (`FileMode.OpenOrCreate` + `SetLength`)**: `ParquetFileWriter(string path, ...)` opens existing files with `FileMode.OpenOrCreate` and truncates to `Position` on `Flush()`/`Dispose()` (or `0` on constructor fault), avoiding Windows NTFS/Defender `FILE_OVERWRITE_IF` stalls when overwriting paths in tight loops.
 - **Contiguous span writes, constant-divisor temporal loops, and native scratch reuse**:
   - Contiguous little-endian primitives (`int`, `uint`, `float`, `long`, `ulong`, `double`) are sent in a single FFI call and borrowed directly via `align_to` on little-endian targets.
@@ -121,47 +121,6 @@ Recorded with the [Benchmarks workflow](../.github/workflows/benchmarks.yml) con
 | **ArrowRecordBatchWrite** | 10,000 | Snappy | **0.970** | 2.583 | 1.650 | 5.83 KB | **2.30 KB** | 512.44 KB | **649.54 KB** | 1.96 MB |
 | **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **5.411** | 16.992 | 11.478 | 5.83 KB | **2.30 KB** | 4,853.45 KB | **5.39 MB** | 7.92 MB |
 | **ArrowRecordBatchWrite** | 100,000 | Snappy | **8.942** | 19.249 | 13.035 | 5.83 KB | **2.30 KB** | 4,853.84 KB | **5.40 MB** | 8.02 MB |
-
-## Reader & Logical Writer Hot-Path Benchmarks (`#106`, `#107`, `#108`)
-
-### 1. Column & Logical Reader Binary FFI (`#106` / `#109`, `csharp.benchmark/ReadBenchmark.cs`)
-
-`ReadBenchmark` (`csharp.benchmark/ReadBenchmark.cs`) benchmarks `ParquetSharpRust_Read` vs. `ParquetSharp_Read` across `10,000` and `100,000` rows (`Uncompressed` and `Snappy`) for a 6-column schema (`long`, `double`, `int`, `bool`, `string`, `int?`).
-
-**Before vs. After (`100,000` rows, 6 columns, Snappy, `.NET 8.0`, `win-x64`):**
-
-| Metric | Before `#106` (`ParquetSharpRust`) | After `#106` (`ParquetSharpRust`) | Improvement | Reference (`ParquetSharp` C++) |
-| :--- | ---: | ---: | ---: | ---: |
-| **Read Latency** | `381.81 ms/op` | **`16.11 ms/op`** | **`23.7x` faster** (`-95.8%`) | `16.38 ms/op` (`0.98x` parity) |
-| **Managed Allocations** | `56.29 MiB/op` | **`8.77 MiB/op`** | **`6.4x` lower** (`-84.4%`) | `0.22 MiB/op` (warm) / `4.99 MiB/op` (cold) |
-
-**`--probe-read 100000` (`NullablePrimitivesWrite`, 5 nullable columns: `int?`, `long?`, `double?`, `bool?`, `DateTime?`, Uncompressed):**
-- `path_open_only`: `0.656 ms`, `24.2 KB` managed alloc, `81.4 KB` native peak
-- `path_read_1_of_5_cols`: `1.873 ms`, `1.38 MB` managed alloc, `1.15 MB` native peak
-- `path_read_5_of_5_cols`: `7.464 ms`, `9.34 MB` managed alloc, `1.89 MB` native peak
-- `stream_read_1_of_5_cols`: `1.645 ms`, `1.39 MB` managed alloc, `1.15 MB` native peak
-
-### 2. `ParquetSharpRust.Arrow.FileReader` with `Decimal(29, 10)` (`#107` / `#110`, 100,000 rows, Snappy, `.NET 8.0`, `win-x64`)
-
-`ReadBenchmark` includes `ParquetSharpRust_ArrowRead_Decimal` and `ParquetSharp_ArrowRead_Decimal` (`tid: string`, `seq: int64`, `metric: double`, `dec: Decimal(29, 10)`).
-
-| Scenario (100,000 rows, Snappy) | Before `#107` (post-`#106`) | After `#107` (`#110`) | Speedup | Before Managed Alloc | After Managed Alloc | Alloc Reduction |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **NoDec** (`tid`, `seq`, `metric`) | `10.61 ms` | **`7.82 ms`** | `1.36x` | `38.0 KB` (`38,888 B`) | **`36.5 KB` (`37,384 B`)** | `-3.9%` |
-| **WithDec** (`tid`, `seq`, `metric`, `Decimal(29, 10)`) | `72.80 ms` *(pre-`#106`: `1,790 ms`)* | **`10.97 ms`** | **`6.64x`** *(vs pre-`#106`: **163x**)* | `42.96 MB` (`45,048,400 B`) | **`48.3 KB` (`49,504 B`)** | **`-99.89%` (~910x less)** |
-
-### 3. `LogicalColumnWriter` `Decimal(29, 10)` & Custom `LogicalWriteConverterFactory` (`#108` / `#111`, 100,000 rows, `.NET 8.0`, `win-x64`)
-
-**Writer-Only Allocations & Latency (Reused Preallocated `MemoryStream`):**
-
-| Workload (100,000 rows) | Before `#108` Median | After `#108` (`#111`) Median | Speedup | Before Writer Alloc | After Writer Alloc | Alloc Reduction |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `Int64` (baseline) | `2.06 ms` | **`1.89 ms`** | `1.09x` | `2.6 KB` | **`2.6 KB`** | — |
-| `Decimal(29, 10)` Required (`FIXED_LEN_BYTE_ARRAY(16)`) | `11.84 ms` | **`7.85 ms`** | **`1.51x`** | `3.2 KB` | **`3.2 KB`** | — |
-| `Decimal?(29, 10)` Nullable (`FIXED_LEN_BYTE_ARRAY(16)`) | `17.08 ms` | **`7.90 ms`** | **`2.16x`** | `3.5 KB` | **`3.5 KB`** | — |
-| `String` Default Fast-Path | `14.58 ms` | **`13.81 ms`** | `1.06x` | `2.7 KB` | **`2.7 KB`** | — |
-| `String` Custom `LogicalWriteConverterFactory` (`null -> ""`) | `19.43 ms` | **`15.24 ms`** | **`1.27x`** | `2,816.7 KB` (`2.75 MB`) | **`3.0 KB`** | **`-99.9%` (`-2.75 MB`)** |
-| `Decimal(29, 10)` via `LogicalWriteConverterFactory` | `23.58 ms` | **`7.82 ms`** | **`3.02x`** | `11,722.7 KB` (`11.45 MB`) | **`3.5 KB`** | **`-99.97%` (`-11.45 MB`)** |
 
 ## Current dictionary policy and historical write-path notes
 
