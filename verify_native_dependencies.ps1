@@ -47,6 +47,39 @@ try {
             throw "Expected a Windows x64 native DLL: $LibraryPath."
         }
         $header = $pe.PEHeaders.PEHeader
+        $requiredCharacteristics = @(
+            [System.Reflection.PortableExecutable.DllCharacteristics]::HighEntropyVirtualAddressSpace
+            [System.Reflection.PortableExecutable.DllCharacteristics]::DynamicBase
+            [System.Reflection.PortableExecutable.DllCharacteristics]::NxCompatible
+            [System.Reflection.PortableExecutable.DllCharacteristics]::ControlFlowGuard
+        )
+        $missingCharacteristics = @($requiredCharacteristics | Where-Object {
+            ($header.DllCharacteristics -band $_) -ne $_
+        })
+        if ($missingCharacteristics.Count -ne 0) {
+            throw "Native DLL is missing required DllCharacteristics flags ($($missingCharacteristics -join ', ')): $($header.DllCharacteristics)."
+        }
+
+        $debugEntries = $pe.ReadDebugDirectory()
+        $exCharacteristicsEntries = @($debugEntries | Where-Object { [int]$_.Type -eq 20 })
+        if ($exCharacteristicsEntries.Count -eq 0) {
+            throw "Native DLL is missing IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS (type 20) for /CETCOMPAT."
+        }
+        $cetCompatVerified = $false
+        foreach ($entry in $exCharacteristicsEntries) {
+            $dataReader = $pe.GetSectionData($entry.DataRelativeVirtualAddress).GetReader()
+            if ($entry.DataSize -ge 4) {
+                $exFlags = $dataReader.ReadUInt32()
+                if (($exFlags -band 0x0001) -eq 0x0001) {
+                    $cetCompatVerified = $true
+                    break
+                }
+            }
+        }
+        if (-not $cetCompatVerified) {
+            throw "Native DLL does not have IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT (0x0001) set in IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS."
+        }
+
         $imports = @(
             Get-ImportedLibraries -Pe $pe -Directory $header.ImportTableDirectory
             Get-ImportedLibraries -Pe $pe -Directory $header.DelayImportTableDirectory -Delay
@@ -57,7 +90,7 @@ try {
         if ($runtimeImports.Count -ne 0) {
             throw "Native DLL depends on external C/C++ runtime libraries: $($runtimeImports -join ', '). Rebuild with the repository's static CRT settings and an explicit --target x86_64-pc-windows-msvc."
         }
-        Write-Host "Verified static CRT dependencies for $LibraryPath."
+        Write-Host "Verified static CRT dependencies and PE hardening (CETCOMPAT, ControlFlowGuard, HighEntropyVA, DynamicBase, NxCompat) for $LibraryPath."
         Write-Host "Imported Windows libraries: $($imports -join ', ')."
     }
     finally { $pe.Dispose() }
