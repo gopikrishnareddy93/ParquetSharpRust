@@ -154,6 +154,16 @@ function Invoke-GenerateBindings {
                 "@$temporaryResponse"
             ) + (Get-ClangIncludeArguments)
             Invoke-Checked $script:Dotnet $arguments
+
+            $generatedContent = [System.IO.File]::ReadAllText($BindingsPath)
+            $generatedContent = $generatedContent.Replace(
+                '[DllImport("parquet_sharp_rust_ffi", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]',
+                "[LibraryImport(`"parquet_sharp_rust_ffi`")]`n        [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]"
+            ).Replace(
+                'public static extern ',
+                'public static partial '
+            )
+            [System.IO.File]::WriteAllText($BindingsPath, $generatedContent, [System.Text.UTF8Encoding]::new($false))
         }
         finally {
             Pop-Location
