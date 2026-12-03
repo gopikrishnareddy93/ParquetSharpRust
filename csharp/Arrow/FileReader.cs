@@ -99,6 +99,20 @@ public sealed class FileReader : IDisposable
         return new BatchStream(this, groups, selected);
     }
 
+    public IArrowArrayStream GetRecordBatchReader(ReadOnlySpan<int> rowGroups, ReadOnlySpan<int> columns)
+    {
+        Check();
+        var groups = rowGroups.ToArray();
+        foreach (var group in groups)
+            if ((uint)group >= (uint)_numRowGroups) throw new ArgumentOutOfRangeException(nameof(rowGroups));
+
+        var selected = columns.ToArray();
+        foreach (var column in selected)
+            if ((uint)column >= (uint)_columns.Length) throw new ArgumentOutOfRangeException(nameof(columns));
+
+        return new BatchStream(this, groups, selected);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

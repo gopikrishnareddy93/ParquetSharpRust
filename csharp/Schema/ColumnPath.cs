@@ -24,6 +24,12 @@ public sealed class ColumnPath : IDisposable
         foreach (var part in _parts) Validate(part, nameof(dotVector));
     }
 
+    public ColumnPath(params ReadOnlySpan<string> dotVector)
+    {
+        _parts = dotVector.ToArray();
+        foreach (var part in _parts) Validate(part, nameof(dotVector));
+    }
+
     public ColumnPath(Node node)
     {
         if (node == null) throw new ArgumentNullException(nameof(node));

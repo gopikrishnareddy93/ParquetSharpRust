@@ -97,9 +97,9 @@ public sealed class SchemaDescriptor
             {
                 return true;
             }
-            foreach (var field in _schemaRoot.Fields)
+            foreach (var childField in _schemaRoot.Fields)
             {
-                if (field is not PrimitiveNode primitive || field.Repetition == Repetition.Repeated)
+                if (childField is not PrimitiveNode primitive || childField.Repetition == Repetition.Repeated)
                     return true;
                 if (primitive.LogicalType is GeometryLogicalType { Crs: { Length: > 0 } }
                     or GeographyLogicalType { Crs: { Length: > 0 } })

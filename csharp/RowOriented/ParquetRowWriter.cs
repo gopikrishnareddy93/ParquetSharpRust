@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 
 namespace ParquetSharpRust.RowOriented;
 
@@ -114,7 +116,7 @@ public sealed class ParquetRowWriter<TTuple> : IDisposable
 
     public void WriteRow(TTuple row)
     {
-        WriteRowSpan(new ReadOnlySpan<TTuple>(new[] { row }));
+        WriteRowSpan(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in row), 1));
     }
 
     public void WriteRows(IEnumerable<TTuple> rows)

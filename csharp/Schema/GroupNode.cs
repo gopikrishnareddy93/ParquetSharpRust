@@ -28,6 +28,23 @@ public sealed class GroupNode : Node
         foreach (var field in _fields) field.SetParent(this);
     }
 
+    public GroupNode(string name, Repetition repetition, ReadOnlySpan<Node> fields, LogicalType? logicalType = null, int fieldId = -1)
+        : base(name, repetition, logicalType ?? LogicalType.None(), fieldId)
+    {
+        _fields = new Node[fields.Length];
+        _fieldIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < fields.Length; ++index)
+        {
+            var field = fields[index] ?? throw new ArgumentException("Group fields cannot contain null.", nameof(fields));
+            if (!_fieldIndex.TryAdd(field.Name, index))
+                throw new ArgumentException($"Duplicate field name '{field.Name}'.", nameof(fields));
+            if (field.Parent != null)
+                throw new ArgumentException($"Node '{field.Name}' already belongs to a parent.", nameof(fields));
+            _fields[index] = field;
+        }
+        foreach (var field in _fields) field.SetParent(this);
+    }
+
     public int FieldCount => _fields.Length;
     public Node[] Fields => (Node[])_fields.Clone();
 
