@@ -1,15 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 namespace ParquetSharpRust.RowOriented;
 
-public sealed class ParquetRowWriter<TTuple> : IDisposable
+[RequiresDynamicCode("ParquetRowWriter<TTuple> compiles row extraction expressions at runtime.")]
+public sealed class ParquetRowWriter<[DynamicallyAccessedMembers(TupleRowSchema.RowTypeMembers)] TTuple> : IDisposable
 {
     internal ParquetRowWriter(ParquetFileWriter writer, Func<TTuple, object?[]> getValues)
     {
@@ -195,18 +196,8 @@ public sealed class ParquetRowWriter<TTuple> : IDisposable
                 for (var rowIndex = 0; rowIndex < _rows.Count; ++rowIndex)
                     values.SetValue(rowValues[rowIndex][columnIndex], rowIndex);
 
-                var logicalWriter = rowGroup.Column(columnIndex).LogicalWriter();
-                try
-                {
-                    logicalWriter.GetType()
-                        .GetMethod(nameof(LogicalColumnWriter<int>.WriteBatch), new[] { values.GetType() })!
-                        .Invoke(logicalWriter, new object[] { values });
-                }
-                catch (TargetInvocationException exception) when (exception.InnerException != null)
-                {
-                    ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
-                    throw;
-                }
+                using var logicalWriter = rowGroup.Column(columnIndex).LogicalWriter();
+                logicalWriter.WriteBatchFromArray(values);
             }
             rowGroup.Close();
             _rows.Clear();

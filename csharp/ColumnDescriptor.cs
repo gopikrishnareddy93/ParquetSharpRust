@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Numerics;
@@ -24,30 +25,35 @@ public sealed class ColumnDescriptor
     {
         if (node.Repetition == Repetition.Repeated)
             throw new NotSupportedException("Repeated primitive leaves are not supported for writing.");
+        var isOptional = node.Repetition == Repetition.Optional;
         var type = node.LogicalType switch
         {
             IntLogicalType integer => (integer.BitWidth, integer.IsSigned) switch
             {
-                (8, true) => typeof(sbyte), (8, false) => typeof(byte),
-                (16, true) => typeof(short), (16, false) => typeof(ushort),
-                (32, true) => typeof(int), (32, false) => typeof(uint),
-                (64, true) => typeof(long), (64, false) => typeof(ulong),
+                (8, true) => isOptional ? typeof(sbyte?) : typeof(sbyte),
+                (8, false) => isOptional ? typeof(byte?) : typeof(byte),
+                (16, true) => isOptional ? typeof(short?) : typeof(short),
+                (16, false) => isOptional ? typeof(ushort?) : typeof(ushort),
+                (32, true) => isOptional ? typeof(int?) : typeof(int),
+                (32, false) => isOptional ? typeof(uint?) : typeof(uint),
+                (64, true) => isOptional ? typeof(long?) : typeof(long),
+                (64, false) => isOptional ? typeof(ulong?) : typeof(ulong),
                 _ => throw new NotSupportedException("Unsupported integer bit width.")
             },
             StringLogicalType => typeof(string),
-            DecimalLogicalType => typeof(decimal),
-            UuidLogicalType => typeof(Guid),
+            DecimalLogicalType => isOptional ? typeof(decimal?) : typeof(decimal),
+            UuidLogicalType => isOptional ? typeof(Guid?) : typeof(Guid),
             Float16LogicalType => node.PhysicalType == PhysicalType.FixedLenByteArray && node.TypeLength == 2
-                ? typeof(Half)
+                ? (isOptional ? typeof(Half?) : typeof(Half))
                 : throw new NotSupportedException($"Unsupported physical/logical combination for schema leaf '{node.Name}'."),
             IntervalLogicalType => node.PhysicalType == PhysicalType.FixedLenByteArray && node.TypeLength == 12
                 ? typeof(byte[])
                 : throw new NotSupportedException($"Unsupported physical/logical combination for schema leaf '{node.Name}'."),
-            TimestampLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(DateTimeNanos),
-            TimestampLogicalType => typeof(DateTime),
-            TimeLogicalType { TimeUnit: TimeUnit.Nanos } => typeof(TimeSpanNanos),
-            TimeLogicalType => typeof(TimeSpan),
-            DateLogicalType => typeof(Date),
+            TimestampLogicalType { TimeUnit: TimeUnit.Nanos } => isOptional ? typeof(DateTimeNanos?) : typeof(DateTimeNanos),
+            TimestampLogicalType => isOptional ? typeof(DateTime?) : typeof(DateTime),
+            TimeLogicalType { TimeUnit: TimeUnit.Nanos } => isOptional ? typeof(TimeSpanNanos?) : typeof(TimeSpanNanos),
+            TimeLogicalType => isOptional ? typeof(TimeSpan?) : typeof(TimeSpan),
+            DateLogicalType => isOptional ? typeof(Date?) : typeof(Date),
             EnumLogicalType or JsonLogicalType => node.PhysicalType == PhysicalType.ByteArray
                 ? typeof(string)
                 : throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}."),
@@ -56,20 +62,18 @@ public sealed class ColumnDescriptor
                 : throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}."),
             NoneLogicalType or NullLogicalType or BsonLogicalType => node.PhysicalType switch
             {
-                PhysicalType.Boolean => typeof(bool),
-                PhysicalType.Int32 => typeof(int),
-                PhysicalType.Int64 => typeof(long),
-                PhysicalType.Int96 when node.LogicalType is NoneLogicalType => typeof(Int96),
-                PhysicalType.Float => typeof(float),
-                PhysicalType.Double => typeof(double),
+                PhysicalType.Boolean => isOptional ? typeof(bool?) : typeof(bool),
+                PhysicalType.Int32 => isOptional ? typeof(int?) : typeof(int),
+                PhysicalType.Int64 => isOptional ? typeof(long?) : typeof(long),
+                PhysicalType.Int96 when node.LogicalType is NoneLogicalType => isOptional ? typeof(Int96?) : typeof(Int96),
+                PhysicalType.Float => isOptional ? typeof(float?) : typeof(float),
+                PhysicalType.Double => isOptional ? typeof(double?) : typeof(double),
                 PhysicalType.ByteArray => typeof(byte[]),
                 PhysicalType.FixedLenByteArray when node.LogicalType is NoneLogicalType or NullLogicalType && node.TypeLength > 0 => typeof(byte[]),
                 _ => throw new NotSupportedException($"Unsupported schema physical type {node.PhysicalType}.")
             },
             _ => throw new NotSupportedException($"Unsupported leaf annotation {node.LogicalType.Type}.")
         };
-        if (node.Repetition == Repetition.Optional && type.IsValueType)
-            type = typeof(Nullable<>).MakeGenericType(type);
         return new Column(type, node.Name, node.LogicalType,
             node.TypeLength, node.FieldId);
     }
@@ -300,6 +304,8 @@ public sealed class ColumnDescriptor
     public (Type physicalType, Type logicalType, Type elementType) GetSystemTypes(LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride) =>
         GetSystemTypes(typeFactory, columnLogicalTypeOverride, false);
 
+    [UnconditionalSuppressMessage("AOT", "IL3050:Calling members annotated with 'RequiresDynamicCodeAttribute' may break functionality when AOT compiling.",
+        Justification = "Flat scalar types are resolved statically via GetNullableValueType; dynamic array/Nested<T> construction is only reached for nested schemas.")]
     public (Type physicalType, Type logicalType, Type elementType) GetSystemTypes(
         LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride, bool useNesting)
     {
@@ -320,9 +326,40 @@ public sealed class ColumnDescriptor
                 elementType = typeof(Nested<>).MakeGenericType(elementType);
             if (node.Repetition == Repetition.Optional && elementType.IsValueType
                 && System.Nullable.GetUnderlyingType(elementType) == null)
-                elementType = typeof(Nullable<>).MakeGenericType(elementType);
+                elementType = GetNullableValueType(elementType);
         }
         return (physicalType, logicalType, elementType);
+    }
+
+    [UnconditionalSuppressMessage("AOT", "IL3050:Calling members annotated with 'RequiresDynamicCodeAttribute' may break functionality when AOT compiling.",
+        Justification = "All standard Parquet scalar value types are handled by the static switch; MakeGenericType is only a fallback for custom struct types.")]
+    internal static Type GetNullableValueType(Type valueType)
+    {
+        if (valueType == typeof(bool)) return typeof(bool?);
+        if (valueType == typeof(sbyte)) return typeof(sbyte?);
+        if (valueType == typeof(byte)) return typeof(byte?);
+        if (valueType == typeof(short)) return typeof(short?);
+        if (valueType == typeof(ushort)) return typeof(ushort?);
+        if (valueType == typeof(int)) return typeof(int?);
+        if (valueType == typeof(uint)) return typeof(uint?);
+        if (valueType == typeof(long)) return typeof(long?);
+        if (valueType == typeof(ulong)) return typeof(ulong?);
+        if (valueType == typeof(Int96)) return typeof(Int96?);
+        if (valueType == typeof(float)) return typeof(float?);
+        if (valueType == typeof(double)) return typeof(double?);
+        if (valueType == typeof(Half)) return typeof(Half?);
+        if (valueType == typeof(decimal)) return typeof(decimal?);
+        if (valueType == typeof(Guid)) return typeof(Guid?);
+        if (valueType == typeof(Date)) return typeof(Date?);
+        if (valueType == typeof(DateTime)) return typeof(DateTime?);
+        if (valueType == typeof(DateTimeNanos)) return typeof(DateTimeNanos?);
+        if (valueType == typeof(TimeSpan)) return typeof(TimeSpan?);
+        if (valueType == typeof(TimeSpanNanos)) return typeof(TimeSpanNanos?);
+        if (valueType == typeof(DateOnly)) return typeof(DateOnly?);
+        if (valueType == typeof(TimeOnly)) return typeof(TimeOnly?);
+        if (valueType == typeof(ByteArray)) return typeof(ByteArray?);
+        if (valueType == typeof(FixedLenByteArray)) return typeof(FixedLenByteArray?);
+        return typeof(Nullable<>).MakeGenericType(valueType);
     }
 
     private static (Type physicalType, Type logicalType) NormalizeSystemTypes(
@@ -557,13 +594,16 @@ public sealed class ColumnDescriptor
             throw new NotSupportedException($"Logical type {type} cannot represent {LogicalType} without reinterpretation or precision loss.");
     }
 
+    [RequiresDynamicCode("ColumnDescriptor.Apply dispatches via MakeGenericMethod over runtime schema types.")]
     public TReturn Apply<TReturn>(LogicalTypeFactory typeFactory, IColumnDescriptorVisitor<TReturn> visitor) =>
         Apply(typeFactory, null, false, visitor);
 
+    [RequiresDynamicCode("ColumnDescriptor.Apply dispatches via MakeGenericMethod over runtime schema types.")]
     public TReturn Apply<TReturn>(
         LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride, IColumnDescriptorVisitor<TReturn> visitor) =>
         Apply(typeFactory, columnLogicalTypeOverride, false, visitor);
 
+    [RequiresDynamicCode("ColumnDescriptor.Apply dispatches via MakeGenericMethod over runtime schema types.")]
     public TReturn Apply<TReturn>(
         LogicalTypeFactory typeFactory, Type? columnLogicalTypeOverride, bool useNesting,
         IColumnDescriptorVisitor<TReturn> visitor)

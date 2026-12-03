@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using ParquetSharpRust.Schema;
 
@@ -7,6 +8,8 @@ namespace ParquetSharpRust;
 
 internal sealed class NestedValue
 {
+    [UnconditionalSuppressMessage("AOT", "IL3050:Calling members annotated with 'RequiresDynamicCodeAttribute' may break functionality when AOT compiling.",
+        Justification = "Scalar leaf writers use static delegates without MakeGenericType or Expression.Compile; dynamic fallback is only used for custom leaf types.")]
     internal NestedValue(ColumnDescriptor descriptor, Type elementType)
     {
         _descriptor = descriptor;
@@ -43,6 +46,10 @@ internal sealed class NestedValue
 
     internal object? Read(ColumnReader reader) => Read(reader, 0, 0, 0, _elementType);
 
+    [UnconditionalSuppressMessage("AOT", "IL3050:Calling members annotated with 'RequiresDynamicCodeAttribute' may break functionality when AOT compiling.",
+        Justification = "NestedValue.Read is only used when reading multi-level LIST/MAP/Nested<T> schemas.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2067:Target parameter argument does not satisfy 'DynamicallyAccessedMembersAttribute' in call to target method.",
+        Justification = "Nested<T> is a public value type whose single-argument constructor is preserved when T is instantiated.")]
     private object? Read(ColumnReader reader, int index, short level, short repetition, Type type)
     {
         var node = _nodes[index];
@@ -86,6 +93,8 @@ internal sealed class NestedValue
     internal void Write(ByteBuffer buffer, object? value, List<short> definitions, List<short> repetitions) =>
         Write(buffer, value, 0, 0, 0, 0, definitions, repetitions);
 
+    [UnconditionalSuppressMessage("Trimming", "IL2075:'this' argument does not satisfy 'DynamicallyAccessedMembersAttribute' in call to target method.",
+        Justification = "Nested<T>.Value is a public field on ParquetSharpRust.Nested<T>.")]
     private void Write(ByteBuffer buffer, object? value, int index, short level, short repetition,
         short firstRepetition, List<short> definitions, List<short> repetitions)
     {
@@ -131,9 +140,37 @@ internal sealed class NestedValue
         repetitions.Add(firstRepetition);
     }
 
+    [RequiresDynamicCode("Dynamic leaf writer compilation is only used for non-standard leaf types.")]
     private static Func<ByteBuffer, object, ColumnDescriptor, bool> CreateLeafWriter(Type type)
     {
         type = Nullable.GetUnderlyingType(type) ?? type;
+        if (type == typeof(bool)) return static (b, v, d) => LogicalWrite<bool>.Value(b, (bool)v, d);
+        if (type == typeof(sbyte)) return static (b, v, d) => LogicalWrite<sbyte>.Value(b, (sbyte)v, d);
+        if (type == typeof(byte)) return static (b, v, d) => LogicalWrite<byte>.Value(b, (byte)v, d);
+        if (type == typeof(short)) return static (b, v, d) => LogicalWrite<short>.Value(b, (short)v, d);
+        if (type == typeof(ushort)) return static (b, v, d) => LogicalWrite<ushort>.Value(b, (ushort)v, d);
+        if (type == typeof(int)) return static (b, v, d) => LogicalWrite<int>.Value(b, (int)v, d);
+        if (type == typeof(uint)) return static (b, v, d) => LogicalWrite<uint>.Value(b, (uint)v, d);
+        if (type == typeof(long)) return static (b, v, d) => LogicalWrite<long>.Value(b, (long)v, d);
+        if (type == typeof(ulong)) return static (b, v, d) => LogicalWrite<ulong>.Value(b, (ulong)v, d);
+        if (type == typeof(Int96)) return static (b, v, d) => LogicalWrite<Int96>.Value(b, (Int96)v, d);
+        if (type == typeof(float)) return static (b, v, d) => LogicalWrite<float>.Value(b, (float)v, d);
+        if (type == typeof(double)) return static (b, v, d) => LogicalWrite<double>.Value(b, (double)v, d);
+        if (type == typeof(Half)) return static (b, v, d) => LogicalWrite<Half>.Value(b, (Half)v, d);
+        if (type == typeof(string)) return static (b, v, d) => LogicalWrite<string>.Value(b, (string)v, d);
+        if (type == typeof(byte[])) return static (b, v, d) => LogicalWrite<byte[]>.Value(b, (byte[])v, d);
+        if (type == typeof(ByteArray)) return static (b, v, d) => LogicalWrite<ByteArray>.Value(b, (ByteArray)v, d);
+        if (type == typeof(FixedLenByteArray)) return static (b, v, d) => LogicalWrite<FixedLenByteArray>.Value(b, (FixedLenByteArray)v, d);
+        if (type == typeof(Guid)) return static (b, v, d) => LogicalWrite<Guid>.Value(b, (Guid)v, d);
+        if (type == typeof(decimal)) return static (b, v, d) => LogicalWrite<decimal>.Value(b, (decimal)v, d);
+        if (type == typeof(Date)) return static (b, v, d) => LogicalWrite<Date>.Value(b, (Date)v, d);
+        if (type == typeof(DateTime)) return static (b, v, d) => LogicalWrite<DateTime>.Value(b, (DateTime)v, d);
+        if (type == typeof(DateTimeNanos)) return static (b, v, d) => LogicalWrite<DateTimeNanos>.Value(b, (DateTimeNanos)v, d);
+        if (type == typeof(TimeSpan)) return static (b, v, d) => LogicalWrite<TimeSpan>.Value(b, (TimeSpan)v, d);
+        if (type == typeof(TimeSpanNanos)) return static (b, v, d) => LogicalWrite<TimeSpanNanos>.Value(b, (TimeSpanNanos)v, d);
+        if (type == typeof(DateOnly)) return static (b, v, d) => LogicalWrite<DateOnly>.Value(b, (DateOnly)v, d);
+        if (type == typeof(TimeOnly)) return static (b, v, d) => LogicalWrite<TimeOnly>.Value(b, (TimeOnly)v, d);
+
         var buffer = Expression.Parameter(typeof(ByteBuffer));
         var value = Expression.Parameter(typeof(object));
         var descriptor = Expression.Parameter(typeof(ColumnDescriptor));

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
 namespace ParquetSharpRust;
@@ -145,12 +146,7 @@ public abstract class ColumnReader : IDisposable
         ColumnDescriptor.EnsureSupportedNesting();
         var elementType = ColumnDescriptor.GetSystemTypes(
             LogicalTypeFactory ?? ParquetSharpRust.LogicalTypeFactory.Default, null, useNesting).Item3;
-        return (LogicalColumnReader)Activator.CreateInstance(
-            typeof(LogicalColumnReader<>).MakeGenericType(elementType),
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
-            binder: null,
-            args: new object[] { this, bufferLength },
-            culture: null)!;
+        return LogicalColumnReader.Create(this, elementType, bufferLength);
     }
 
     public LogicalColumnReader<TElement> LogicalReader<TElement>(int bufferLength = 4096) =>

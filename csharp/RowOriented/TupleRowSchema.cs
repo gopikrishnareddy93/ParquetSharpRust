@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -7,7 +8,15 @@ namespace ParquetSharpRust.RowOriented;
 
 internal static class TupleRowSchema
 {
-    internal static MemberInfo[] GetMembers(Type tupleType)
+    internal const DynamicallyAccessedMemberTypes RowTypeMembers =
+        DynamicallyAccessedMemberTypes.PublicConstructors |
+        DynamicallyAccessedMemberTypes.NonPublicConstructors |
+        DynamicallyAccessedMemberTypes.PublicFields |
+        DynamicallyAccessedMemberTypes.NonPublicFields |
+        DynamicallyAccessedMemberTypes.PublicProperties |
+        DynamicallyAccessedMemberTypes.NonPublicProperties;
+
+    internal static MemberInfo[] GetMembers([DynamicallyAccessedMembers(RowTypeMembers)] Type tupleType)
     {
         if (tupleType == null) throw new ArgumentNullException(nameof(tupleType));
         if (!tupleType.IsGenericType || !IsTuple(tupleType))
@@ -47,7 +56,7 @@ internal static class TupleRowSchema
         (type.Name.StartsWith("Tuple`", StringComparison.Ordinal) ||
          type.Name.StartsWith("ValueTuple`", StringComparison.Ordinal));
 
-    private static MemberInfo[] GetObjectMembers(Type type)
+    private static MemberInfo[] GetObjectMembers([DynamicallyAccessedMembers(RowTypeMembers)] Type type)
     {
         if ((!type.IsClass && !type.IsValueType) || type.IsAbstract || type.ContainsGenericParameters ||
             type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal) ||
@@ -97,7 +106,7 @@ internal static class TupleRowSchema
         _ => throw new NotSupportedException($"Row member {member.Name} is not supported.")
     };
 
-    internal static Column[] CreateColumns(Type tupleType, string[]? columnNames)
+    internal static Column[] CreateColumns([DynamicallyAccessedMembers(RowTypeMembers)] Type tupleType, string[]? columnNames)
     {
         var members = GetMembers(tupleType);
         if (columnNames != null && columnNames.Length != members.Length)
@@ -152,7 +161,7 @@ internal static class TupleRowSchema
         }).ToArray();
     }
 
-    internal static Expression CreateRow(Type type, MemberInfo[] members, Expression[] values)
+    internal static Expression CreateRow([DynamicallyAccessedMembers(RowTypeMembers)] Type type, MemberInfo[] members, Expression[] values)
     {
         bool CanInitialize(MemberInfo member) => member switch
         {
@@ -197,7 +206,7 @@ internal static class TupleRowSchema
             var descriptor = schema.Column(index);
             var expectedType = descriptor.Type;
             if (descriptor.Nullable && expectedType.IsValueType)
-                expectedType = typeof(Nullable<>).MakeGenericType(expectedType);
+                expectedType = ColumnDescriptor.GetNullableValueType(expectedType);
             var isValidDateMember = descriptor.Logical == 7 && (descriptor.Nullable
                 ? memberType == typeof(Date?) || memberType == typeof(DateOnly?) || memberType == typeof(DateTime?)
                 : memberType == typeof(Date) || memberType == typeof(DateOnly) || memberType == typeof(DateTime));
