@@ -52,10 +52,10 @@ Full methodology, uncompressed benchmarks, and tuning guidance are in the [Bench
 ## Installation & Supported Platforms
 
 ```shell
-dotnet add package PackageTest.a74c9e2b
+dotnet add package ParquetSharpRust
 ```
 
-- **Namespace & Assembly:** `ParquetSharpRust` (`using ParquetSharpRust;`)
+- **Package ID, Namespace & Assembly:** `ParquetSharpRust` (`using ParquetSharpRust;`)
 - **Target Frameworks:** `.NET 8.0`, `.NET 10.0`, and `.NET 11.0`
 - **Bundled Native Runtimes:** Windows x64 (`win-x64`) and glibc Linux x64 (`linux-x64`)—all native libraries and compression codecs are self-contained inside the package.
 

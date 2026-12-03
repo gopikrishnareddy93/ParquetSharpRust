@@ -109,7 +109,7 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
-      "PackageTest.a74c9e2b": {
+      "parquetsharprust": {
         "type": "Project",
         "dependencies": {
           "Apache.Arrow": "[23.0.0, )"
@@ -224,7 +224,7 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
-      "PackageTest.a74c9e2b": {
+      "parquetsharprust": {
         "type": "Project",
         "dependencies": {
           "Apache.Arrow": "[23.0.0, )"
@@ -339,7 +339,7 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
-      "PackageTest.a74c9e2b": {
+      "parquetsharprust": {
         "type": "Project",
         "dependencies": {
           "Apache.Arrow": "[23.0.0, )"

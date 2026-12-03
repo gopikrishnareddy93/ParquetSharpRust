@@ -15,7 +15,7 @@
         "resolved": "23.0.0",
         "contentHash": "i53VmQ505ASXsStf7y29Z5qvhN6PGgFGNb6UUU7z1WmbzEgSjKQuIJkKKVbh+K5rtXRiKyr1Ah3Rmvbeb2BEHQ=="
       },
-      "PackageTest.a74c9e2b": {
+      "parquetsharprust": {
         "type": "Project",
         "dependencies": {
           "Apache.Arrow": "[23.0.0, )"
@@ -36,7 +36,7 @@
         "resolved": "23.0.0",
         "contentHash": "i53VmQ505ASXsStf7y29Z5qvhN6PGgFGNb6UUU7z1WmbzEgSjKQuIJkKKVbh+K5rtXRiKyr1Ah3Rmvbeb2BEHQ=="
       },
-      "PackageTest.a74c9e2b": {
+      "parquetsharprust": {
         "type": "Project",
         "dependencies": {
           "Apache.Arrow": "[23.0.0, )"
@@ -57,7 +57,7 @@
         "resolved": "23.0.0",
         "contentHash": "i53VmQ505ASXsStf7y29Z5qvhN6PGgFGNb6UUU7z1WmbzEgSjKQuIJkKKVbh+K5rtXRiKyr1Ah3Rmvbeb2BEHQ=="
       },
-      "PackageTest.a74c9e2b": {
+      "parquetsharprust": {
         "type": "Project",
         "dependencies": {
           "Apache.Arrow": "[23.0.0, )"

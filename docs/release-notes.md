@@ -7,7 +7,7 @@
 - Adopted `System.Text.Json` compile-time source generation (`ParquetJsonSerializerContext` with `ParquetJsonSerializerContext.Indented` and `ParquetJsonSerializerContext.Compact`) across `ParquetFileInspectionReport.ToJson`, `ParquetTuningReport.ToJson`, and `CryptoFactory` KMS metadata serialization (`#75`), eliminating runtime reflection in JSON serialization paths.
 - Upgraded `LangVersion` to `latest` (C# 14) across all C# projects, added allocation-free `ReadOnlySpan<T>` overloads to `ParquetFileWriter`, `Column.CreateSchemaNode`, `Schema.GroupNode`, `Schema.ColumnPath`, `WriterPropertiesBuilder.SortingColumns`, `Arrow.FileReader.GetRecordBatchReader`, and `RowOriented.ParquetRowWriter<TTuple>.WriteRows`, and adopted `[InlineArray]` stack buffers (`Decimal128Bytes` and `IntervalBytes`) in `DecimalConverter` and `LogicalRead` (`#78`).
 - Hardened native FFI binaries (`parquet_sharp_rust_ffi.dll` on Windows x64 and `libparquet_sharp_rust_ffi.so` on Linux x64) with Intel CET Shadow Stack (`CETCOMPAT`), Control Flow Guard (`ControlFlowGuard` / `-C control-flow-guard=checks`), `HIGHENTROPYVA`, `DYNAMICBASE`, and `NXCOMPAT` on Windows and full RELRO (`GNU_RELRO` + `BIND_NOW` via `-C link-arg=-Wl,-z,relro,-z,now`) on Linux, verified automatically in `verify_native_dependencies.ps1` and `verify_linux_dependencies.sh` (`#79`).
-- Updated `docs/benchmarks.md`, `README.md`, `README.NuGet.md`, `docs/api/**`, `skills/parquetsharprust/SKILL.md`, and `llms.txt` with `.NET 11.0` (`0.11.0`) Windows x64 and Linux x64 benchmark tables, Native AOT and trimming guidance, `ReadOnlySpan<T>` API reference entries, and binary hardening documentation (`#77`).
+- Updated the NuGet `<PackageId>` to `ParquetSharpRust`, and updated `docs/benchmarks.md`, `README.md`, `README.NuGet.md`, `docs/api/**`, `skills/parquetsharprust/SKILL.md`, and `llms.txt` with `.NET 11.0` (`0.11.0`) Windows x64 and Linux x64 benchmark tables, Native AOT and trimming guidance, `ReadOnlySpan<T>` API reference entries, and binary hardening documentation (`#77`).
 
 # 0.10.0
 
@@ -102,7 +102,7 @@
 
 ## Highlights
 
-- First stable version of ParquetSharpRust. The NuGet package ID remains `PackageTest.a74c9e2b`; the assembly and namespace are `ParquetSharpRust`.
+- First stable version of ParquetSharpRust (`ParquetSharpRust` assembly and namespace).
 - .NET 8, .NET 10, and .NET 11 managed assets with bundled native libraries for Windows x64 and glibc-based Linux x64.
 - Typed column reads and writes, schema and metadata inspection, and explicit nested LIST/MAP schemas.
 - Flat row-object and tuple APIs, plus a flat Apache Arrow record-batch/table bridge.

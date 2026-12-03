@@ -15,7 +15,7 @@
     <NoWarn>1591</NoWarn>
     <AssemblyName>ParquetSharpRust</AssemblyName>
     <RootNamespace>ParquetSharpRust</RootNamespace>
-    <PackageId>PackageTest.a74c9e2b</PackageId>
+    <PackageId>ParquetSharpRust</PackageId>
     <VersionPrefix>0.11.0</VersionPrefix>
     <Description>Rust-backed Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
     <PackageReadmeFile>README.NuGet.md</PackageReadmeFile>

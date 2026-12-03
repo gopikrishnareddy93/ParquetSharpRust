@@ -56,10 +56,10 @@ The project contains a `Program.cs` file for the examples below.
 Install the package from nuget.org:
 
 ```shell
-dotnet add package PackageTest.a74c9e2b
+dotnet add package ParquetSharpRust
 ```
 
-The package bundles the native libraries for supported platforms. Its package ID is `PackageTest.a74c9e2b`, while the assembly and namespace are `ParquetSharpRust`. See the [package README](README.NuGet.md) for platform requirements and [Building](#building) for source builds.
+The package bundles the native libraries for supported platforms. Its package ID, assembly, and namespace are `ParquetSharpRust`. See the [package README](README.NuGet.md) for platform requirements and [Building](#building) for source builds.
 
 ### 3. Write a Parquet File
 
@@ -332,7 +332,7 @@ GitHub tags and release titles use the package version directly, starting with `
 
 GitHub automatically supplies source ZIP and tar.gz downloads. The `.nupkg` contains the Windows x64 and Linux x64 native libraries; the `.snupkg` contains managed portable symbols. Native Windows PDBs remain in the native CI artifacts.
 
-Configure the GitHub `release` environment with required reviewers to require approval before publishing. Set the `NUGET_USER` repository variable to your nuget.org profile name and configure NuGet Trusted Publishing for the `PackageTest.a74c9e2b` package, this repository, `build.yml`, and the `release` environment. Update any existing Trusted Publishing policy that still names the previous `nuget` environment.
+Configure the GitHub `release` environment with required reviewers to require approval before publishing. Set the `NUGET_USER` repository variable to your nuget.org profile name and configure NuGet Trusted Publishing for the `ParquetSharpRust` package, this repository, `build.yml`, and the `release` environment. Update any existing Trusted Publishing policy that still names the previous `nuget` environment.
 
 The release job uses NuGet Trusted Publishing and the workflow's `GITHUB_TOKEN`, with `id-token: write` and `contents: write` limited to that job. No stored NuGet API key or personal access token is required. Published package versions are immutable: increment `VersionPrefix` in `csharp\ParquetSharpRust.csproj` and add a matching entry at the top of the release notes for each stable release.
 
