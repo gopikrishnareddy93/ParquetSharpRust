@@ -483,6 +483,133 @@ public sealed class TestArrowTypes
         Assert.Equal(new byte[] { 9, 8, 7, 6 }, readFsb.GetBytes(2).ToArray());
     }
 
+    [Theory]
+    [InlineData(9, 2, false)]
+    [InlineData(9, 2, true)]
+    [InlineData(18, 6, false)]
+    [InlineData(18, 6, true)]
+    [InlineData(28, 10, false)]
+    [InlineData(29, 10, false)]
+    [InlineData(29, 0, false)]
+    public async Task ReadsDecimal128AndFixedSizeBinaryAlongsideMixedColumnsOverNativeCdi(
+        int precision, int scale, bool storeDecimalAsInteger)
+    {
+        var decReqType = new Decimal128Type(precision, scale);
+        var decOptType = new Decimal128Type(precision, scale);
+        var fsbType = new FixedSizeBinaryType(8);
+        var schema = new ArrowSchema(new[]
+        {
+            new Field("tid", StringType.Default, nullable: false),
+            new Field("seq", Int64Type.Default, nullable: false),
+            new Field("metric", DoubleType.Default, nullable: false),
+            new Field("dec_req", decReqType, nullable: false),
+            new Field("dec_opt", decOptType, nullable: true),
+            new Field("fsb", fsbType, nullable: true)
+        }, null);
+
+        var maxVal = precision switch
+        {
+            9 => 9999999.99m,
+            18 => 999999999999.999999m,
+            28 => 123456789012345678.0123456789m,
+            29 when scale == 10 => new decimal(-1, -1, -1, false, 10),
+            _ => new decimal(-1, -1, -1, false, 0)
+        };
+        var expectedDecReq = new decimal[] { 0m, maxVal, -maxVal, 1m };
+        var expectedDecOpt = new decimal?[] { -maxVal, null, maxVal, 0m };
+
+        using var tidArr = new StringArray.Builder().Append("row-0").Append("row-1").Append("row-2").Append("row-3").Build();
+        using var seqArr = new Int64Array.Builder().Append(10L).Append(20L).Append(30L).Append(40L).Build();
+        using var metricArr = new DoubleArray.Builder().Append(1.5).Append(2.5).Append(3.5).Append(4.5).Build();
+
+        var decReqBuilder = new Decimal128Array.Builder(decReqType);
+        foreach (var v in expectedDecReq) decReqBuilder.Append(v);
+        using var decReqArr = decReqBuilder.Build();
+
+        using var decOptArr = DecimalArray(decOptType, expectedDecOpt);
+
+        var fsbBytes = new ArrowBuffer.Builder<byte>()
+            .Append(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 })
+            .Append(new byte[8])
+            .Append(new byte[] { 8, 7, 6, 5, 4, 3, 2, 1 })
+            .Append(new byte[] { 9, 9, 9, 9, 9, 9, 9, 9 })
+            .Build();
+        var fsbValidity = new ArrowBuffer.BitmapBuilder().Append(true).Append(false).Append(true).Append(true).Build();
+        using var fsbArr = new FixedSizeBinaryArray(new ArrayData(fsbType, 4, 1, 0, new[] { fsbValidity, fsbBytes }));
+
+        using var batch = new RecordBatch(schema, new IArrowArray[] { tidArr, seqArr, metricArr, decReqArr, decOptArr, fsbArr }, 4);
+        using var propBuilder = new WriterPropertiesBuilder();
+        propBuilder.Compression(Compression.Snappy);
+        if (storeDecimalAsInteger) propBuilder.EnableStoreDecimalAsInteger();
+        using var props = propBuilder.Build();
+
+        using var output = new MemoryStream();
+        using (var writer = new ArrowWriter(output, schema, props, leaveOpen: true))
+        {
+            writer.WriteRecordBatch(batch);
+            writer.Close();
+        }
+
+        using var reader = new ArrowReader(new MemoryStream(output.ToArray()),
+            arrowProperties: new Arrow.ArrowReaderProperties { BatchSize = 2 });
+        using (var stream = reader.GetRecordBatchReader())
+        {
+            var actualTids = new List<string>();
+            var actualSeqs = new List<long?>();
+            var actualMetrics = new List<double?>();
+            var actualDecReq = new List<decimal?>();
+            var actualDecOpt = new List<decimal?>();
+            var actualFsb = new List<byte[]?>();
+
+            RecordBatch? read;
+            while ((read = await stream.ReadNextRecordBatchAsync()) != null)
+            {
+                using (read)
+                {
+                    var tids = Assert.IsType<StringArray>(read.Column(0));
+                    var seqs = Assert.IsType<Int64Array>(read.Column(1));
+                    var metrics = Assert.IsType<DoubleArray>(read.Column(2));
+                    var dReq = Assert.IsType<Decimal128Array>(read.Column(3));
+                    var dOpt = Assert.IsType<Decimal128Array>(read.Column(4));
+                    var fsb = Assert.IsType<FixedSizeBinaryArray>(read.Column(5));
+
+                    Assert.Equal(precision, ((Decimal128Type)dReq.Data.DataType).Precision);
+                    Assert.Equal(scale, ((Decimal128Type)dReq.Data.DataType).Scale);
+                    Assert.Equal(0, dReq.NullCount);
+
+                    for (var i = 0; i < read.Length; ++i)
+                    {
+                        actualTids.Add(tids.GetString(i));
+                        actualSeqs.Add(seqs.GetValue(i));
+                        actualMetrics.Add(metrics.GetValue(i));
+                        actualDecReq.Add(dReq.GetValue(i));
+                        actualDecOpt.Add(dOpt.GetValue(i));
+                        actualFsb.Add(fsb.IsNull(i) ? null : fsb.GetBytes(i).ToArray());
+                    }
+                }
+            }
+
+            Assert.Equal(new[] { "row-0", "row-1", "row-2", "row-3" }, actualTids);
+            Assert.Equal(new long?[] { 10L, 20L, 30L, 40L }, actualSeqs);
+            Assert.Equal(new double?[] { 1.5, 2.5, 3.5, 4.5 }, actualMetrics);
+            Assert.Equal(expectedDecReq.Select(v => (decimal?)v), actualDecReq);
+            Assert.Equal(expectedDecOpt, actualDecOpt);
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, actualFsb[0]);
+            Assert.Null(actualFsb[1]);
+            Assert.Equal(new byte[] { 8, 7, 6, 5, 4, 3, 2, 1 }, actualFsb[2]);
+            Assert.Equal(new byte[] { 9, 9, 9, 9, 9, 9, 9, 9 }, actualFsb[3]);
+        }
+
+        using (var projectedStream = reader.GetRecordBatchReader(columns: new[] { 0, 3, 5 }))
+        {
+            Assert.Equal(new[] { "tid", "dec_req", "fsb" }, projectedStream.Schema.FieldsList.Select(f => f.Name));
+            using var firstBatch = await projectedStream.ReadNextRecordBatchAsync();
+            Assert.NotNull(firstBatch);
+            Assert.Equal(2, firstBatch.Length);
+            Assert.Equal(new decimal?[] { expectedDecReq[0], expectedDecReq[1] }, DecimalValues(firstBatch.Column(1)));
+        }
+    }
+
     private static void AssertInvalid(IArrowArray array, Type exceptionType)
     {
         var schema = Schema(array.Data.DataType);
