@@ -51,6 +51,7 @@ internal abstract class ArrowColumn
     internal byte[] CdiNameBytes { get; }
     internal virtual bool SupportsWriteCdi => false;
     internal virtual bool SupportsReadCdi => false;
+    internal virtual bool RequiresReadValidation => false;
     internal abstract int LeafCount { get; }
     internal abstract Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options);
 
@@ -98,6 +99,7 @@ internal abstract class ArrowColumn
         return new GroupNode(name, g.Repetition, fields, g.LogicalType, g.FieldId);
     }
     internal abstract void Validate(IArrowArray array, int offset, int length);
+    internal virtual void ValidateRead(IArrowArray array) { }
     internal abstract void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length);
     internal abstract IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length);
     internal abstract void AppendRow(ReadOnlySpan<LeafWriteBuffer> buffers, IArrowArray array, int rowIndex,
@@ -537,6 +539,9 @@ internal abstract class ArrowColumn
         var (precision, scale) = DecimalParameters(field.DataType);
         if (precision < 1 || precision > 29 || scale < 0 || scale > 28 || scale > precision)
             throw new NotSupportedException("Arrow decimals require precision 1..29 and scale 0..min(precision, 28). Values must fit System.Decimal's 96-bit unscaled magnitude.");
+        Action<IArrowArray>? validateRead = precision == 29 && field.DataType is Decimal128Type or Decimal256Type
+            ? ValidateDecimal96BitMagnitude
+            : null;
         return new ScalarColumn<decimal>(field, (a, i) =>
         {
             if (a.IsNull(i)) return null;
@@ -570,7 +575,59 @@ internal abstract class ArrowColumn
             var wideBuilder = new Decimal256Array.Builder((Decimal256Type)field.DataType);
             foreach (var value in values) { if (value.HasValue) wideBuilder.Append(value.Value); else wideBuilder.AppendNull(); }
             return wideBuilder.Build();
-        }, LogicalType.Decimal(precision, scale), requiresElementValidation: true);
+        }, LogicalType.Decimal(precision, scale), requiresElementValidation: true, validateRead: validateRead);
+    }
+
+    private static void ValidateDecimal96BitMagnitude(IArrowArray array)
+    {
+        if (array is DictionaryArray dict)
+        {
+            ValidateDecimal96BitMagnitude(dict.Dictionary);
+            return;
+        }
+        var fba = (FixedSizeBinaryArray)array;
+        var length = fba.Length;
+        if (length == 0) return;
+        var width = ((FixedSizeBinaryType)fba.Data.DataType).ByteWidth;
+        var arrayOffset = fba.Offset;
+        var span = fba.ValueBuffer.Span.Slice(arrayOffset * width, length * width);
+        var bitmap = fba.NullBitmapBuffer.Span;
+        var hasNulls = fba.NullCount > 0 && !bitmap.IsEmpty;
+        if (width == 16)
+        {
+            if (!hasNulls)
+            {
+                for (var i = 0; i < length; ++i)
+                {
+                    var hi = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(i * 16 + 12, 4));
+                    if (hi != 0 && (hi != -1 || BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(i * 16, 8)) == 0 && BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(i * 16 + 8, 4)) == 0))
+                        throw new OverflowException("Arrow decimal exceeds System.Decimal's 96-bit unscaled magnitude.");
+                }
+            }
+            else
+            {
+                for (var i = 0; i < length; ++i)
+                {
+                    var bitIndex = arrayOffset + i;
+                    if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) == 0) continue;
+                    var hi = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(i * 16 + 12, 4));
+                    if (hi != 0 && (hi != -1 || BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(i * 16, 8)) == 0 && BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(i * 16 + 8, 4)) == 0))
+                        throw new OverflowException("Arrow decimal exceeds System.Decimal's 96-bit unscaled magnitude.");
+                }
+            }
+            return;
+        }
+        for (var i = 0; i < length; ++i)
+        {
+            if (hasNulls)
+            {
+                var bitIndex = arrayOffset + i;
+                if ((bitmap[bitIndex >> 3] & (1 << (bitIndex & 7))) == 0) continue;
+            }
+            var unscaled = new BigInteger(span.Slice(i * width, width), isUnsigned: false, isBigEndian: false);
+            if (BigInteger.Abs(unscaled) > (BigInteger.One << 96) - 1)
+                throw new OverflowException("Arrow decimal exceeds System.Decimal's 96-bit unscaled magnitude.");
+        }
     }
 
     internal static (int Precision, int Scale) DecimalParameters(IArrowType type) => type switch
@@ -881,7 +938,9 @@ internal abstract class ArrowColumn
         }
         internal override bool SupportsWriteCdi => _inner.SupportsWriteCdi;
         internal override bool SupportsReadCdi => _inner.SupportsReadCdi && _dictType.IndexType.TypeId == ArrowTypeId.Int32;
+        internal override bool RequiresReadValidation => _inner.RequiresReadValidation;
         internal override Column Column => _inner.Column;
+        internal override void ValidateRead(IArrowArray array) => _inner.ValidateRead(array);
         internal override IArrowArray EncodeDictionary(DictionaryType dictType, IArrowArray valuesArray) =>
             _inner.EncodeDictionary(dictType, valuesArray);
         internal override void ValidateDictionaryEntry(DictionaryArray array, int rowIndex) =>
@@ -952,7 +1011,7 @@ internal abstract class ArrowColumn
     private sealed class ScalarColumn<T> : LeafColumn where T : struct
     {
         internal ScalarColumn(Field field, Func<IArrowArray, int, T?> get, SpanArrayBuilder<T?> build,
-            LogicalType? logical = null, bool requiresElementValidation = false)
+            LogicalType? logical = null, bool requiresElementValidation = false, Action<IArrowArray>? validateRead = null)
             : base(field)
         {
             _get = (a, i) =>
@@ -968,6 +1027,7 @@ internal abstract class ArrowColumn
             };
             _build = build;
             _requiresElementValidation = requiresElementValidation;
+            _validateRead = validateRead;
             Column = new Column(field.IsNullable ? typeof(T?) : typeof(T), field.Name, logical);
         }
         internal override bool SupportsWriteCdi =>
@@ -977,8 +1037,13 @@ internal abstract class ArrowColumn
                 ArrowTypeId.Int64 or ArrowTypeId.UInt64 or ArrowTypeId.HalfFloat or
                 ArrowTypeId.Float or ArrowTypeId.Double or ArrowTypeId.Date32 or
                 ArrowTypeId.Timestamp or ArrowTypeId.Duration;
-        internal override bool SupportsReadCdi => SupportsWriteCdi;
+        internal override bool SupportsReadCdi =>
+            SupportsWriteCdi || Field.DataType.TypeId is
+                ArrowTypeId.Decimal32 or ArrowTypeId.Decimal64 or
+                ArrowTypeId.Decimal128 or ArrowTypeId.Decimal256;
+        internal override bool RequiresReadValidation => _validateRead != null;
         internal override Column Column { get; }
+        internal override void ValidateRead(IArrowArray array) => _validateRead?.Invoke(array);
 
         internal override void Validate(IArrowArray array, int offset, int length)
         {
@@ -1437,6 +1502,7 @@ internal abstract class ArrowColumn
         private readonly Func<IArrowArray, int, T?> _get;
         private readonly SpanArrayBuilder<T?> _build;
         private readonly bool _requiresElementValidation;
+        private readonly Action<IArrowArray>? _validateRead;
     }
 
     private sealed class ReferenceColumn<T> : LeafColumn where T : class
@@ -2118,7 +2184,9 @@ internal abstract class ArrowColumn
         internal override Field CdiField => _cdiField;
         internal override bool SupportsWriteCdi => _itemColumn.SupportsWriteCdi;
         internal override bool SupportsReadCdi => _itemColumn.SupportsReadCdi;
+        internal override bool RequiresReadValidation => _itemColumn.RequiresReadValidation;
         internal override int LeafCount => _itemColumn.LeafCount;
+        internal override void ValidateRead(IArrowArray array) => _itemColumn.ValidateRead(((ListArray)array).Values);
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
         {
@@ -2268,7 +2336,9 @@ internal abstract class ArrowColumn
         internal override Field CdiField => _cdiField;
         internal override bool SupportsWriteCdi => _itemColumn.SupportsWriteCdi;
         internal override bool SupportsReadCdi => _itemColumn.SupportsReadCdi;
+        internal override bool RequiresReadValidation => _itemColumn.RequiresReadValidation;
         internal override int LeafCount => _itemColumn.LeafCount;
+        internal override void ValidateRead(IArrowArray array) => _itemColumn.ValidateRead(((LargeListArray)array).Values);
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
         {
@@ -2420,7 +2490,9 @@ internal abstract class ArrowColumn
         internal override Field CdiField => _cdiField;
         internal override bool SupportsWriteCdi => _itemColumn.SupportsWriteCdi;
         internal override bool SupportsReadCdi => _itemColumn.SupportsReadCdi;
+        internal override bool RequiresReadValidation => _itemColumn.RequiresReadValidation;
         internal override int LeafCount => _itemColumn.LeafCount;
+        internal override void ValidateRead(IArrowArray array) => _itemColumn.ValidateRead(((FixedSizeListArray)array).Values);
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
         {
@@ -2559,17 +2631,20 @@ internal abstract class ArrowColumn
             var leafCount = 0;
             var supportsWrite = true;
             var supportsRead = true;
+            var requiresReadValidation = false;
             var anyChangedCdiField = false;
             for (var i = 0; i < children.Length; ++i)
             {
                 leafCount += children[i].LeafCount;
                 supportsWrite &= children[i].SupportsWriteCdi;
                 supportsRead &= children[i].SupportsReadCdi;
+                requiresReadValidation |= children[i].RequiresReadValidation;
                 anyChangedCdiField |= !ReferenceEquals(children[i].CdiField, children[i].Field);
             }
             LeafCount = leafCount;
             SupportsWriteCdi = supportsWrite;
             SupportsReadCdi = supportsRead;
+            RequiresReadValidation = requiresReadValidation;
             if (!anyChangedCdiField)
             {
                 _cdiField = field;
@@ -2585,7 +2660,15 @@ internal abstract class ArrowColumn
         internal override Field CdiField => _cdiField;
         internal override bool SupportsWriteCdi { get; }
         internal override bool SupportsReadCdi { get; }
+        internal override bool RequiresReadValidation { get; }
         internal override int LeafCount { get; }
+        internal override void ValidateRead(IArrowArray array)
+        {
+            var structArray = (StructArray)array;
+            for (var c = 0; c < _children.Length; ++c)
+                if (_children[c].RequiresReadValidation)
+                    _children[c].ValidateRead(structArray.Fields[c]);
+        }
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
         {
@@ -2756,7 +2839,14 @@ internal abstract class ArrowColumn
         internal override Field CdiField => _cdiField;
         internal override bool SupportsWriteCdi => _keyColumn.SupportsWriteCdi && _valueColumn.SupportsWriteCdi;
         internal override bool SupportsReadCdi => _keyColumn.SupportsReadCdi && _valueColumn.SupportsReadCdi;
+        internal override bool RequiresReadValidation => _keyColumn.RequiresReadValidation || _valueColumn.RequiresReadValidation;
         internal override int LeafCount { get; }
+        internal override void ValidateRead(IArrowArray array)
+        {
+            var map = (MapArray)array;
+            if (_keyColumn.RequiresReadValidation) _keyColumn.ValidateRead(map.Keys);
+            if (_valueColumn.RequiresReadValidation) _valueColumn.ValidateRead(map.Values);
+        }
 
         internal override Node CreateSchemaNode(bool storeDecimalAsInteger, ArrowWriterProperties options)
         {

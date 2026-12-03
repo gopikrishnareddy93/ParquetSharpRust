@@ -315,8 +315,22 @@ public sealed class FileReader : IDisposable
                     _rowOffset += cdiBatch.Length;
                     _remaining -= cdiBatch.Length;
                     var batchArrays = new IArrowArray[_selected.Length];
-                    for (var i = 0; i < _selected.Length; ++i)
-                        batchArrays[i] = cdiBatch.Column(i);
+                    try
+                    {
+                        for (var i = 0; i < _selected.Length; ++i)
+                        {
+                            var colArray = cdiBatch.Column(i);
+                            var col = _owner._columns[_selected[i]];
+                            if (col.RequiresReadValidation)
+                                col.ValidateRead(colArray);
+                            batchArrays[i] = colArray;
+                        }
+                    }
+                    catch
+                    {
+                        cdiBatch.Dispose();
+                        throw;
+                    }
                     return new ValueTask<RecordBatch>(new RecordBatch(Schema, batchArrays, cdiBatch.Length));
                 }
                 catch
