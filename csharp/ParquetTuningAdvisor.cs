@@ -56,9 +56,6 @@ public sealed class TuningRecommendation
 
 public sealed class ParquetTuningReport
 {
-    private static readonly JsonSerializerOptions IndentedJsonOptions = CreateJsonOptions(indented: true);
-    private static readonly JsonSerializerOptions CompactJsonOptions = CreateJsonOptions(indented: false);
-
     public string SchemaVersion { get; init; } = ParquetTuningAdvisor.CurrentSchemaVersion;
     public TuningGoal Goal { get; init; } = TuningGoal.Balanced;
     public IReadOnlyList<TuningRecommendation> Recommendations { get; init; } = System.Array.Empty<TuningRecommendation>();
@@ -134,7 +131,11 @@ public sealed class ParquetTuningReport
     }
 
     public string ToJson(bool indented = true) =>
-        JsonSerializer.Serialize(this, indented ? IndentedJsonOptions : CompactJsonOptions);
+        JsonSerializer.Serialize(
+            this,
+            indented
+                ? ParquetJsonSerializerContext.Indented.ParquetTuningReport
+                : ParquetJsonSerializerContext.Compact.ParquetTuningReport);
 
     private static string NormalizeBuilderCall(string call, string builderVariableName)
     {
@@ -154,18 +155,6 @@ public sealed class ParquetTuningReport
         }
 
         return trimmed;
-    }
-
-    private static JsonSerializerOptions CreateJsonOptions(bool indented)
-    {
-        var options = new JsonSerializerOptions
-        {
-            WriteIndented = indented,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-        };
-        options.Converters.Add(new JsonStringEnumConverter());
-        return options;
     }
 }
 
