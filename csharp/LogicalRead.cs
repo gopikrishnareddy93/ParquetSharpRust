@@ -134,10 +134,23 @@ public static class LogicalRead
         if (source.Pointer == IntPtr.Zero) throw new ArgumentNullException("pointer");
         if (typeLength <= 16)
         {
+            var span = new ReadOnlySpan<byte>((void*)source.Pointer, typeLength);
+            UInt128 raw = (sbyte)span[0] < 0 ? UInt128.MaxValue : UInt128.Zero;
+            for (var i = 0; i < span.Length; ++i)
+            {
+                raw = (raw << 8) | span[i];
+            }
+            var negative = (sbyte)span[0] < 0;
+            var magnitude = negative ? unchecked((UInt128)0 - raw) : raw;
+            if (magnitude <= (((UInt128)1 << 96) - 1))
+            {
+                var unscaled = new decimal((int)(uint)magnitude, (int)(uint)(magnitude >> 32), (int)(uint)(magnitude >> 64), negative, 0);
+                return unscaled * multiplier;
+            }
             FixedBytes16Buffer stackBuffer = default;
-            Span<byte> span = stackBuffer;
-            new ReadOnlySpan<byte>((void*)source.Pointer, typeLength).CopyTo(span.Slice(0, typeLength));
-            return (decimal)new BigInteger(span.Slice(0, typeLength), isUnsigned: false, isBigEndian: true) * multiplier;
+            Span<byte> buf = stackBuffer;
+            span.CopyTo(buf.Slice(0, typeLength));
+            return (decimal)new BigInteger(buf.Slice(0, typeLength), isUnsigned: false, isBigEndian: true) * multiplier;
         }
         var bytes = ReadBytes(source.Pointer, typeLength);
         return (decimal)new BigInteger(bytes, isUnsigned: false, isBigEndian: true) * multiplier;

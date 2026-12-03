@@ -5,7 +5,7 @@ namespace ParquetSharpRust.Interop;
 
 internal static class NativeAbi
 {
-    private const uint ExpectedVersion = 9;
+    private const uint ExpectedVersion = 10;
 
     internal static void Verify()
     {

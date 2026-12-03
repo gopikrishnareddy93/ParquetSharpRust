@@ -25,6 +25,38 @@ public static class LogicalWrite<TLogical, TPhysical>
         columnDescriptor.ValidateTemporalType(typeof(TLogical));
         if (columnDescriptor.Unit == TimeUnit.Nanos && columnDescriptor.Logical is 5 or 6 && typeof(TPhysical) != typeof(long))
             throw new NotSupportedException("Nanosecond temporal values require INT64 physical storage.");
+        if (typeof(TLogical) == typeof(decimal) && typeof(TPhysical) == typeof(FixedLenByteArray))
+        {
+            var targetScale = columnDescriptor.TypeScale;
+            var typeLength = columnDescriptor.TypeLength;
+            if (typeLength <= 0) throw new ArgumentOutOfRangeException(nameof(columnDescriptor));
+            return (Converter)((source, defLevels, destination, nullLevel) =>
+            {
+                var decSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<TLogical, decimal>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)),
+                    source.Length);
+                var dstSpan = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<TPhysical, FixedLenByteArray>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)),
+                    destination.Length);
+                if (!defLevels.IsEmpty && defLevels.Length < decSpan.Length)
+                    throw new ArgumentException("Definition-level destination is shorter than the source.", nameof(defLevels));
+                if (dstSpan.Length < decSpan.Length)
+                    throw new ArgumentException("Value destination is shorter than the number of defined values.", nameof(destination));
+                if (!defLevels.IsEmpty) defLevels.Slice(0, decSpan.Length).Fill(checked((short)(nullLevel + 1)));
+                if (decSpan.IsEmpty) return;
+                unsafe
+                {
+                    var block = byteBuffer.Allocate(checked(decSpan.Length * typeLength));
+                    var blockSpan = new Span<byte>((void*)block.Pointer, decSpan.Length * typeLength);
+                    for (var index = 0; index < decSpan.Length; ++index)
+                    {
+                        var offset = index * typeLength;
+                        DecimalConverter.WriteBigEndianFast(blockSpan.Slice(offset, typeLength), decSpan[index], targetScale);
+                        dstSpan[index] = new FixedLenByteArray(IntPtr.Add(block.Pointer, offset));
+                    }
+                }
+            });
+        }
         return (Converter)((source, defLevels, destination, nullLevel) =>
             ConvertBatch(source, defLevels, destination, nullLevel, columnDescriptor, byteBuffer));
     }
@@ -38,8 +70,8 @@ public static class LogicalWrite<TLogical, TPhysical>
                 throw new ArgumentException("Value destination is shorter than the number of defined values.", nameof(destination));
             for (var index = 0; index < source.Length; ++index)
             {
-                object? value = source[index];
-                if (value == null)
+                var value = source[index];
+                if (value is null)
                     throw new ArgumentException("Null supplied for a required column.");
                 destination[index] = LogicalWrite.ConvertValue<TLogical, TPhysical>(value, descriptor, buffer);
             }
@@ -61,8 +93,8 @@ public static class LogicalWrite<TLogical, TPhysical>
         var destinationIndex = 0;
         for (var index = 0; index < source.Length; ++index)
         {
-            object? value = source[index];
-            if (value == null)
+            var value = source[index];
+            if (value is null)
             {
                 defLevels[index] = nullLevel;
                 continue;

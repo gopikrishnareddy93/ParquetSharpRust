@@ -392,7 +392,14 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         }
     }
 
-    internal JsonDocument ReadColumn(int rowGroupIndex, int columnIndex)
+    internal ColumnReader ReadColumn(
+        int rowGroupIndex,
+        int columnIndex,
+        ColumnDescriptor descriptor,
+        LogicalTypeFactory? logicalTypeFactory,
+        LogicalReadConverterFactory? logicalReadConverterFactory,
+        ParquetFileReader? fileReader,
+        Func<ColumnChunkMetaData>? columnChunkMetaDataFactory)
     {
         var addedRef = false;
         try
@@ -401,7 +408,7 @@ internal sealed unsafe class ReaderHandle : SafeHandle
             byte* result = null;
             nuint resultLength = 0;
             sbyte* error = null;
-            var status = Methods.psr_reader_handle_column_json(
+            var status = Methods.psr_reader_handle_column_binary(
                 (void*)DangerousGetHandle(),
                 (nuint)rowGroupIndex,
                 (nuint)columnIndex,
@@ -416,9 +423,16 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                     throw new ParquetException("Native reader returned no column data.");
                 if (resultLength > int.MaxValue)
                     throw new ParquetException("Parquet column snapshot exceeds the managed size limit.");
-                var buffer = new byte[(int)resultLength];
-                Marshal.Copy((IntPtr)result, buffer, 0, buffer.Length);
-                return JsonDocument.Parse(buffer);
+                var span = new ReadOnlySpan<byte>(result, (int)resultLength);
+                return ColumnReader.CreateFromBinary(
+                    span,
+                    descriptor,
+                    columnIndex,
+                    logicalTypeFactory,
+                    logicalReadConverterFactory,
+                    fileReader,
+                    rowGroupIndex,
+                    columnChunkMetaDataFactory);
             }
             finally
             {

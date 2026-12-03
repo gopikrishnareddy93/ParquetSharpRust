@@ -1,6 +1,5 @@
 using System;
 using System.Buffers.Binary;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using TextEncoding = System.Text.Encoding;
 
@@ -248,62 +247,171 @@ public static unsafe class LogicalWrite
         where TTPhysical : struct =>
         (Func<TTLogical?, TTPhysical?>)ConvertNullableNativeValue<TTLogical, TTPhysical>;
 
-    internal static TPhysical ConvertValue<TLogical, TPhysical>(object value, ColumnDescriptor descriptor, ByteBuffer byteBuffer)
+    internal static TPhysical ConvertValue<TLogical, TPhysical>(TLogical value, ColumnDescriptor descriptor, ByteBuffer byteBuffer)
+    {
+        if (typeof(TLogical) == typeof(DateTimeNanos) && typeof(TPhysical) == typeof(long))
+        {
+            var ticks = Unsafe.As<TLogical, DateTimeNanos>(ref value).Ticks;
+            return Unsafe.As<long, TPhysical>(ref ticks);
+        }
+        if (typeof(TLogical) == typeof(DateTimeNanos?) && typeof(TPhysical) == typeof(long))
+        {
+            var ticks = Unsafe.As<TLogical, DateTimeNanos?>(ref value)!.Value.Ticks;
+            return Unsafe.As<long, TPhysical>(ref ticks);
+        }
+        if (typeof(TLogical) == typeof(TimeSpanNanos) && typeof(TPhysical) == typeof(long))
+        {
+            var ticks = Unsafe.As<TLogical, TimeSpanNanos>(ref value).Ticks;
+            return Unsafe.As<long, TPhysical>(ref ticks);
+        }
+        if (typeof(TLogical) == typeof(TimeSpanNanos?) && typeof(TPhysical) == typeof(long))
+        {
+            var ticks = Unsafe.As<TLogical, TimeSpanNanos?>(ref value)!.Value.Ticks;
+            return Unsafe.As<long, TPhysical>(ref ticks);
+        }
+        if (typeof(TLogical) == typeof(Date) && typeof(TPhysical) == typeof(int))
+        {
+            var days = Unsafe.As<TLogical, Date>(ref value).Days;
+            return Unsafe.As<int, TPhysical>(ref days);
+        }
+        if (typeof(TLogical) == typeof(Date?) && typeof(TPhysical) == typeof(int))
+        {
+            var days = Unsafe.As<TLogical, Date?>(ref value)!.Value.Days;
+            return Unsafe.As<int, TPhysical>(ref days);
+        }
+        if (typeof(TLogical) == typeof(DateOnly) && typeof(TPhysical) == typeof(int))
+        {
+            var days = FromDateOnly(Unsafe.As<TLogical, DateOnly>(ref value));
+            return Unsafe.As<int, TPhysical>(ref days);
+        }
+        if (typeof(TLogical) == typeof(DateOnly?) && typeof(TPhysical) == typeof(int))
+        {
+            var days = FromDateOnly(Unsafe.As<TLogical, DateOnly?>(ref value)!.Value);
+            return Unsafe.As<int, TPhysical>(ref days);
+        }
+        if ((typeof(TLogical) == typeof(DateTime) || typeof(TLogical) == typeof(DateTime?)) && typeof(TPhysical) == typeof(int) && descriptor.Logical == 7)
+        {
+            var dt = typeof(TLogical) == typeof(DateTime)
+                ? Unsafe.As<TLogical, DateTime>(ref value)
+                : Unsafe.As<TLogical, DateTime?>(ref value)!.Value;
+            var days = new Date(dt).Days;
+            return Unsafe.As<int, TPhysical>(ref days);
+        }
+        if ((typeof(TLogical) == typeof(DateTime) || typeof(TLogical) == typeof(DateTime?)) && typeof(TPhysical) == typeof(long))
+        {
+            var dt = typeof(TLogical) == typeof(DateTime)
+                ? Unsafe.As<TLogical, DateTime>(ref value)
+                : Unsafe.As<TLogical, DateTime?>(ref value)!.Value;
+            var encoded = descriptor.Unit == TimeUnit.Millis ? FromDateTimeMillis(dt) : FromDateTimeMicros(dt);
+            return Unsafe.As<long, TPhysical>(ref encoded);
+        }
+        if ((typeof(TLogical) == typeof(TimeOnly) || typeof(TLogical) == typeof(TimeOnly?)) &&
+            typeof(TPhysical) == (descriptor.Unit == TimeUnit.Millis ? typeof(int) : typeof(long)))
+        {
+            var to = typeof(TLogical) == typeof(TimeOnly)
+                ? Unsafe.As<TLogical, TimeOnly>(ref value)
+                : Unsafe.As<TLogical, TimeOnly?>(ref value)!.Value;
+            if (typeof(TPhysical) == typeof(int))
+            {
+                var millis = FromTimeOnlyMillis(to);
+                return Unsafe.As<int, TPhysical>(ref millis);
+            }
+            var micros = FromTimeOnlyMicros(to);
+            return Unsafe.As<long, TPhysical>(ref micros);
+        }
+        if ((typeof(TLogical) == typeof(TimeSpan) || typeof(TLogical) == typeof(TimeSpan?)) &&
+            typeof(TPhysical) == (descriptor.Unit == TimeUnit.Millis ? typeof(int) : typeof(long)))
+        {
+            var ts = typeof(TLogical) == typeof(TimeSpan)
+                ? Unsafe.As<TLogical, TimeSpan>(ref value)
+                : Unsafe.As<TLogical, TimeSpan?>(ref value)!.Value;
+            if (typeof(TPhysical) == typeof(int))
+            {
+                var millis = FromTimeSpanMillis(ts);
+                return Unsafe.As<int, TPhysical>(ref millis);
+            }
+            var micros = FromTimeSpanMicros(ts);
+            return Unsafe.As<long, TPhysical>(ref micros);
+        }
+        if ((typeof(TLogical) == typeof(decimal) || typeof(TLogical) == typeof(decimal?)) &&
+            (typeof(TPhysical) == typeof(int) || typeof(TPhysical) == typeof(long) || typeof(TPhysical) == typeof(FixedLenByteArray)))
+        {
+            var number = typeof(TLogical) == typeof(decimal)
+                ? Unsafe.As<TLogical, decimal>(ref value)
+                : Unsafe.As<TLogical, decimal?>(ref value)!.Value;
+            var multiplier = DecimalMultiplier(descriptor.TypeScale);
+            if (typeof(TPhysical) == typeof(int))
+            {
+                var i32 = checked((int)decimal.Truncate(number * multiplier));
+                return Unsafe.As<int, TPhysical>(ref i32);
+            }
+            if (typeof(TPhysical) == typeof(long))
+            {
+                var i64 = checked((long)decimal.Truncate(number * multiplier));
+                return Unsafe.As<long, TPhysical>(ref i64);
+            }
+            var fba = FromDecimal(number, multiplier, byteBuffer, descriptor.TypeLength);
+            return Unsafe.As<FixedLenByteArray, TPhysical>(ref fba);
+        }
+        if ((typeof(TLogical) == typeof(Guid) || typeof(TLogical) == typeof(Guid?)) && typeof(TPhysical) == typeof(FixedLenByteArray))
+        {
+            var guid = typeof(TLogical) == typeof(Guid)
+                ? Unsafe.As<TLogical, Guid>(ref value)
+                : Unsafe.As<TLogical, Guid?>(ref value)!.Value;
+            var fba = FromUuid(guid, byteBuffer);
+            return Unsafe.As<FixedLenByteArray, TPhysical>(ref fba);
+        }
+        if ((typeof(TLogical) == typeof(Half) || typeof(TLogical) == typeof(Half?)) && typeof(TPhysical) == typeof(FixedLenByteArray))
+        {
+            var half = typeof(TLogical) == typeof(Half)
+                ? Unsafe.As<TLogical, Half>(ref value)
+                : Unsafe.As<TLogical, Half?>(ref value)!.Value;
+            var fba = FromHalf(half, byteBuffer);
+            return Unsafe.As<FixedLenByteArray, TPhysical>(ref fba);
+        }
+        if (typeof(TLogical) == typeof(string) && typeof(TPhysical) == typeof(ByteArray))
+        {
+            var ba = FromString(Unsafe.As<TLogical, string>(ref value), byteBuffer);
+            return Unsafe.As<ByteArray, TPhysical>(ref ba);
+        }
+        if (typeof(TLogical) == typeof(byte[]) && typeof(TPhysical) == typeof(ByteArray))
+        {
+            var ba = FromByteArray(Unsafe.As<TLogical, byte[]>(ref value), byteBuffer);
+            return Unsafe.As<ByteArray, TPhysical>(ref ba);
+        }
+        if (typeof(TLogical) == typeof(byte[]) && typeof(TPhysical) == typeof(FixedLenByteArray))
+        {
+            var allocated = FromByteArray(Unsafe.As<TLogical, byte[]>(ref value), byteBuffer);
+            var fba = new FixedLenByteArray(allocated.Pointer);
+            return Unsafe.As<FixedLenByteArray, TPhysical>(ref fba);
+        }
+        if ((typeof(TLogical) == typeof(uint) || typeof(TLogical) == typeof(uint?)) && typeof(TPhysical) == typeof(int))
+        {
+            var u32 = typeof(TLogical) == typeof(uint)
+                ? Unsafe.As<TLogical, uint>(ref value)
+                : Unsafe.As<TLogical, uint?>(ref value)!.Value;
+            var i32 = unchecked((int)u32);
+            return Unsafe.As<int, TPhysical>(ref i32);
+        }
+        if ((typeof(TLogical) == typeof(ulong) || typeof(TLogical) == typeof(ulong?)) && typeof(TPhysical) == typeof(long))
+        {
+            var u64 = typeof(TLogical) == typeof(ulong)
+                ? Unsafe.As<TLogical, ulong>(ref value)
+                : Unsafe.As<TLogical, ulong?>(ref value)!.Value;
+            var i64 = unchecked((long)u64);
+            return Unsafe.As<long, TPhysical>(ref i64);
+        }
+        if (typeof(TLogical) == typeof(TPhysical))
+            return Unsafe.As<TLogical, TPhysical>(ref value);
+
+        return ConvertValueSlow<TLogical, TPhysical>(value!, descriptor, byteBuffer);
+    }
+
+    private static TPhysical ConvertValueSlow<TLogical, TPhysical>(object value, ColumnDescriptor descriptor, ByteBuffer byteBuffer)
     {
         var logicalType = Nullable.GetUnderlyingType(typeof(TLogical)) ?? typeof(TLogical);
         object converted;
-        if (logicalType == typeof(DateTimeNanos) && typeof(TPhysical) == typeof(long))
-            converted = ((DateTimeNanos)value).Ticks;
-        else if (logicalType == typeof(TimeSpanNanos) && typeof(TPhysical) == typeof(long))
-            converted = ((TimeSpanNanos)value).Ticks;
-        else if (logicalType == typeof(Date) && typeof(TPhysical) == typeof(int))
-            converted = ((Date)value).Days;
-        else if (logicalType == typeof(DateOnly) && typeof(TPhysical) == typeof(int))
-            converted = FromDateOnly((DateOnly)value);
-        else if (logicalType == typeof(DateTime) && typeof(TPhysical) == typeof(int) && descriptor.Logical == 7)
-            converted = new Date((DateTime)value).Days;
-        else if (logicalType == typeof(DateTime) && typeof(TPhysical) == typeof(long))
-            converted = descriptor.Unit == TimeUnit.Millis ? FromDateTimeMillis((DateTime)value) : FromDateTimeMicros((DateTime)value);
-        else if (logicalType == typeof(TimeOnly) &&
-            typeof(TPhysical) == (descriptor.Unit == TimeUnit.Millis ? typeof(int) : typeof(long)))
-            converted = descriptor.Unit == TimeUnit.Millis
-                ? FromTimeOnlyMillis((TimeOnly)value)
-                : FromTimeOnlyMicros((TimeOnly)value);
-        else if (logicalType == typeof(TimeSpan) &&
-            typeof(TPhysical) == (descriptor.Unit == TimeUnit.Millis ? typeof(int) : typeof(long)))
-            converted = descriptor.Unit == TimeUnit.Millis
-                ? FromTimeSpanMillis((TimeSpan)value)
-                : FromTimeSpanMicros((TimeSpan)value);
-        else if (logicalType == typeof(decimal) &&
-            (typeof(TPhysical) == typeof(int) || typeof(TPhysical) == typeof(long) || typeof(TPhysical) == typeof(FixedLenByteArray)))
-        {
-            var number = (decimal)value;
-            var multiplier = DecimalMultiplier(descriptor.TypeScale);
-            converted = typeof(TPhysical) == typeof(int)
-                ? checked((int)decimal.Truncate(number * multiplier))
-                : typeof(TPhysical) == typeof(long)
-                    ? checked((long)decimal.Truncate(number * multiplier))
-                    : FromDecimal(number, multiplier, byteBuffer, descriptor.TypeLength);
-        }
-        else if (logicalType == typeof(Guid) && typeof(TPhysical) == typeof(FixedLenByteArray))
-            converted = FromUuid((Guid)value, byteBuffer);
-        else if (logicalType == typeof(Half) && typeof(TPhysical) == typeof(FixedLenByteArray))
-            converted = FromHalf((Half)value, byteBuffer);
-        else if (logicalType == typeof(string) && typeof(TPhysical) == typeof(ByteArray))
-            converted = FromString((string)value, byteBuffer);
-        else if (logicalType == typeof(byte[]) && typeof(TPhysical) == typeof(ByteArray))
-            converted = FromByteArray((byte[])value, byteBuffer);
-        else if (logicalType == typeof(byte[]) && typeof(TPhysical) == typeof(FixedLenByteArray))
-        {
-            var bytes = (byte[])value;
-            var allocated = FromByteArray(bytes, byteBuffer);
-            converted = new FixedLenByteArray(allocated.Pointer);
-        }
-        else if (logicalType == typeof(uint) && typeof(TPhysical) == typeof(int))
-            converted = unchecked((int)(uint)value);
-        else if (logicalType == typeof(ulong) && typeof(TPhysical) == typeof(long))
-            converted = unchecked((long)(ulong)value);
-        else if (logicalType == typeof(sbyte) || logicalType == typeof(byte) ||
+        if (logicalType == typeof(sbyte) || logicalType == typeof(byte) ||
             logicalType == typeof(short) || logicalType == typeof(ushort))
             converted = System.Convert.ChangeType(value, typeof(TPhysical), System.Globalization.CultureInfo.InvariantCulture);
         else if (value is TPhysical physical)
@@ -317,14 +425,10 @@ public static unsafe class LogicalWrite
     {
         if (typeLength <= 0) throw new ArgumentOutOfRangeException(nameof(typeLength));
         ValidateBuffer(byteBuffer);
-        var scaled = new BigInteger(decimal.Truncate(source * multiplier));
-        var encoded = scaled.ToByteArray(isUnsigned: false, isBigEndian: true);
-        if (encoded.Length > typeLength)
-            throw new OverflowException("Scaled decimal does not fit in the requested fixed-length byte array.");
+        Span<byte> temp = typeLength <= 64 ? stackalloc byte[typeLength] : new byte[typeLength];
+        DecimalConverter.WriteBigEndian(temp, source, multiplier);
         var result = byteBuffer.Allocate(typeLength);
-        var destination = new Span<byte>((void*)result.Pointer, typeLength);
-        destination.Fill(scaled.Sign < 0 ? (byte)0xff : (byte)0);
-        encoded.CopyTo(destination.Slice(typeLength - encoded.Length));
+        temp.CopyTo(new Span<byte>((void*)result.Pointer, typeLength));
         return new FixedLenByteArray(result.Pointer);
     }
 
@@ -333,8 +437,15 @@ public static unsafe class LogicalWrite
         ValidateRequiredBuffers(source.Length, destination.Length);
         if (typeLength <= 0) throw new ArgumentOutOfRangeException(nameof(typeLength));
         ValidateBuffer(byteBuffer);
+        if (source.IsEmpty) return;
+        var block = byteBuffer.Allocate(checked(source.Length * typeLength));
+        var blockSpan = new Span<byte>((void*)block.Pointer, source.Length * typeLength);
         for (var index = 0; index < source.Length; ++index)
-            destination[index] = FromDecimal(source[index], multiplier, byteBuffer, typeLength);
+        {
+            var offset = index * typeLength;
+            DecimalConverter.WriteBigEndian(blockSpan.Slice(offset, typeLength), source[index], multiplier);
+            destination[index] = new FixedLenByteArray(IntPtr.Add(block.Pointer, offset));
+        }
     }
 
     private static void ConvertNullableFixed<TSource>(
@@ -412,7 +523,7 @@ public static unsafe class LogicalWrite
         where TTPhysical : struct =>
         value.HasValue ? ConvertNativeValue<TTLogical, TTPhysical>(value.Value) : null;
 
-    private static decimal DecimalMultiplier(int scale)
+    internal static decimal DecimalMultiplier(int scale)
     {
         if (scale < 0 || scale > 28) throw new ArgumentOutOfRangeException(nameof(scale));
         var multiplier = 1m;

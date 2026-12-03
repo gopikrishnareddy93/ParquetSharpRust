@@ -16,7 +16,7 @@ public sealed class ByteBuffer : IDisposable
         _blockSize = blockSize;
     }
 
-    internal ByteBuffer() : this(4096)
+    internal ByteBuffer() : this(DefaultNativeBlockSize)
     {
     }
 
@@ -36,7 +36,17 @@ public sealed class ByteBuffer : IDisposable
         if (_allocationIndex == allocations.Count)
         {
             var capacity = Math.Max(_blockSize, length);
-            var pointer = Marshal.AllocHGlobal(capacity);
+            IntPtr pointer;
+            if (allocations.Count == 0 && capacity == DefaultNativeBlockSize)
+            {
+                pointer = System.Threading.Interlocked.Exchange(ref _pooledNativeBlock, IntPtr.Zero);
+                if (pointer == IntPtr.Zero)
+                    pointer = Marshal.AllocHGlobal(capacity);
+            }
+            else
+            {
+                pointer = Marshal.AllocHGlobal(capacity);
+            }
             allocations.Add((pointer, capacity));
             _allocationIndex = allocations.Count - 1;
             _allocationOffset = 0;
@@ -108,7 +118,16 @@ public sealed class ByteBuffer : IDisposable
         _length = 0;
         if (_allocations != null)
         {
-            foreach (var allocation in _allocations) Marshal.FreeHGlobal(allocation.Pointer);
+            for (var i = 0; i < _allocations.Count; ++i)
+            {
+                var allocation = _allocations[i];
+                if (i == 0 && allocation.Capacity == DefaultNativeBlockSize &&
+                    System.Threading.Interlocked.CompareExchange(ref _pooledNativeBlock, allocation.Pointer, IntPtr.Zero) == IntPtr.Zero)
+                {
+                    continue;
+                }
+                Marshal.FreeHGlobal(allocation.Pointer);
+            }
             _allocations.Clear();
         }
         _disposed = true;
@@ -124,6 +143,8 @@ public sealed class ByteBuffer : IDisposable
         if (_bytes.Length != 0) ArrayPool<byte>.Shared.Return(_bytes, clearArray: false);
     }
 
+    private const int DefaultNativeBlockSize = 131072;
+    private static IntPtr _pooledNativeBlock;
     private byte[] _bytes = Array.Empty<byte>();
     private int _length;
     private readonly int _blockSize;

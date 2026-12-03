@@ -10,7 +10,7 @@ public sealed class RowGroupReader : IDisposable
         JsonElement metadata,
         SchemaDescriptor schema,
         int rowGroupIndex,
-        Func<int, int, JsonDocument> readColumn,
+        Func<int, int, ColumnDescriptor, LogicalTypeFactory, LogicalReadConverterFactory, Func<ColumnChunkMetaData>, ColumnReader> readColumn,
         Func<int, int, VariantValue?[]> readVariant,
         Func<int, int, byte[]>? readBloomFilter = null,
         LogicalTypeFactory? logicalTypeFactory = null,
@@ -46,10 +46,15 @@ public sealed class RowGroupReader : IDisposable
     public ColumnReader Column(int i)
     {
         if ((uint)i >= (uint)_schema.NumColumns) throw new ArgumentOutOfRangeException(nameof(i));
-        _schema.Column(i).EnsureSupportedNesting();
-        using var data = _readColumn(_rowGroupIndex, i);
-        return ColumnReader.Create(
-            data.RootElement, _schema.Column(i), i, _logicalTypeFactory, _logicalReadConverterFactory, _fileReader, _rowGroupIndex);
+        var descriptor = _schema.Column(i);
+        descriptor.EnsureSupportedNesting();
+        return _readColumn(
+            _rowGroupIndex,
+            i,
+            descriptor,
+            _logicalTypeFactory,
+            _logicalReadConverterFactory,
+            () => MetaData.GetColumnChunkMetaData(i));
     }
 
     public VariantValue?[] ReadVariant(string name)
@@ -152,7 +157,7 @@ public sealed class RowGroupReader : IDisposable
     private readonly JsonElement _metadata;
     private readonly SchemaDescriptor _schema;
     private readonly int _rowGroupIndex;
-    private readonly Func<int, int, JsonDocument> _readColumn;
+    private readonly Func<int, int, ColumnDescriptor, LogicalTypeFactory, LogicalReadConverterFactory, Func<ColumnChunkMetaData>, ColumnReader> _readColumn;
     private readonly Func<int, int, VariantValue?[]> _readVariant;
     private readonly Func<int, int, byte[]>? _readBloomFilter;
     private readonly LogicalTypeFactory _logicalTypeFactory;
