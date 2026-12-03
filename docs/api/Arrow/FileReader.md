@@ -19,6 +19,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.FileReader` | `void Dispose()` | ✓ | ✓ |
 | `Arrow.FileReader` | `ParquetSharp.ReaderMetricsSnapshot GetMetricsSnapshot()` | ✗ | ✓ |
 | `Arrow.FileReader` | `Apache.Arrow.Ipc.IArrowArrayStream GetRecordBatchReader(int[] rowGroups, int[] columns)` | ✓ | ✓ |
+| `Arrow.FileReader` | `Apache.Arrow.Ipc.IArrowArrayStream GetRecordBatchReader(ReadOnlySpan<int> rowGroups, ReadOnlySpan<int> columns)` | ✗ | ✓ |
 | `Arrow.FileReader` | `property int NumRowGroups { get; }` | ✓ | ✓ |
 | `Arrow.FileReader` | `property ParquetSharp.ParquetFileReader ParquetReader { get; }` | ✓ | ✓ |
 | `Arrow.FileReader` | `property Apache.Arrow.Schema Schema { get; }` | ✓ | ✓ |

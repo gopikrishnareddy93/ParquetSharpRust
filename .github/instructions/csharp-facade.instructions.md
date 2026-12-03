@@ -27,7 +27,7 @@ These instructions apply whenever inspecting or modifying the managed C# library
 
 ## 3. Project Settings & Multi-Targeting
 
-- **Multi-targeting:** `csharp/ParquetSharpRust.csproj` targets `net8.0;net10.0;net11.0` with `LangVersion` `11.0`. Avoid APIs unavailable on `net8.0` unless guarded by target-framework preprocessor symbols.
+- **Multi-targeting:** `csharp/ParquetSharpRust.csproj` targets `net8.0;net10.0;net11.0` with `LangVersion` `latest` (C# 14), `IsTrimmable` `true`, and `IsAotCompatible` `true`. Avoid APIs unavailable on `net8.0` unless guarded by target-framework preprocessor symbols.
 - **Compiler settings:**
   - `Nullable` is `enable` — maintain accurate nullable reference type annotations without introducing warnings.
   - `ImplicitUsings` is `disable` — include explicit `using` directives at the top of every `.cs` file.

@@ -134,7 +134,7 @@ case "$action" in
             dotnet run --project csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework "$framework"
         done
         if [[ "$(uname -s)" == "Linux" ]]; then
-            dotnet publish csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework net8.0 -r linux-x64 -p:PublishAot=true -p:RestorePackagesWithLockFile=false
+            dotnet publish csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework net8.0 -r linux-x64 -p:PublishAot=true
             "$root_dir/csharp.smoketest/bin/Release/net8.0/linux-x64/publish/ParquetSharpRust.SmokeTest"
         fi
         ;;

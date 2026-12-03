@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an enhancement, API addition, or performance improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What problem or workload would this feature address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / API Shape
+      description: Describe the desired C# API, Parquet specification feature, or behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Links to Apache Parquet specification sections, ParquetSharp API equivalents, or benchmarks.
+    validations:
+      required: false

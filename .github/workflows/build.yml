@@ -57,7 +57,7 @@ jobs:
             "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
             return
           }
-          $docOnlyPattern = '^(docs/|README\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.github/(?!workflows/))'
+          $docOnlyPattern = '^(docs/|README(\.NuGet)?\.md$|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$|CODE_OF_CONDUCT\.md$|SECURITY\.md$|LICENSE(\.txt)?$|THIRD-PARTY-NOTICES\.txt$|\.github/(?!workflows/))'
           $nonDoc = @($changed | Where-Object { $_ -notmatch $docOnlyPattern })
           if ($nonDoc.Count -eq 0) {
             Write-Host "Docs-only PR detected ($($changed -join ', ')); skipping native and managed build."
@@ -246,7 +246,7 @@ jobs:
             "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
             return
           }
-          $docOnlyPattern = '^(docs/|README\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|NOTICE$|\.github/(?!workflows/))'
+          $docOnlyPattern = '^(docs/|README(\.NuGet)?\.md$|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$|CODE_OF_CONDUCT\.md$|SECURITY\.md$|LICENSE(\.txt)?$|THIRD-PARTY-NOTICES\.txt$|\.github/(?!workflows/))'
           $nonDoc = @($changed | Where-Object { $_ -notmatch $docOnlyPattern })
           if ($nonDoc.Count -eq 0) {
             Write-Host "Docs-only PR detected ($($changed -join ', ')); skipping Miri FFI safety check."
@@ -331,17 +331,21 @@ jobs:
           }
           $version | Set-Content artifacts/packages/version.txt -Encoding utf8
           $notes = ([string](Get-Content docs/release-notes.md -Raw)).Replace("`r`n", "`n")
-          $headings = [regex]::Matches($notes, '(?m)^# (?<version>[^\r\n]+)$')
-          if ($headings.Count -eq 0 -or $headings[0].Index -ne 0) {
-            throw "Release notes must start with a '# $version' heading."
+          if (-not $notes.StartsWith("# Changelog`n")) {
+            throw "Release notes must start with a '# Changelog' heading."
+          }
+          $headings = [regex]::Matches($notes, '(?m)^## \[(?<version>[^\]\r\n]+)\]\([^\r\n]+\) - \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$')
+          if ($headings.Count -eq 0) {
+            throw "Release notes must contain a '## [$version](...) - (YYYY-MM-DD)' version heading."
           }
           if ($headings[0].Groups["version"].Value.Trim() -cne $version) {
             throw "The first release-notes version must match the validated package version $version."
           }
-          $start = $headings[0].Length
+          $start = $headings[0].Index
           $end = if ($headings.Count -gt 1) { $headings[1].Index } else { $notes.Length }
-          $body = $notes.Substring($start, $end - $start).Trim()
-          if ([string]::IsNullOrWhiteSpace($body)) { throw "Release notes for $version are empty." }
+          $section = $notes.Substring($start, $end - $start).Trim()
+          if ([string]::IsNullOrWhiteSpace($section)) { throw "Release notes for $version are empty." }
+          $body = "# Changelog`n`n$section"
           $body | Set-Content artifacts/packages/release-notes.md -Encoding utf8
       - uses: actions/upload-artifact@v7
         with:

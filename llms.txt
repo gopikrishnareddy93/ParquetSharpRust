@@ -6,10 +6,10 @@
 
 - **Embedded Agent Skill:** Read [`skills/parquetsharprust/SKILL.md`](skills/parquetsharprust/SKILL.md) (also packed inside the NuGet package at `skills/parquetsharprust/SKILL.md`) for the API selection decision matrix, closed-loop performance tuning workflow (`PSR_TUNE_001`–`PSR_TUNE_007`), and lifecycle/FFI rules.
 - **Choose the Right API Layer:**
-  - **Analytics / DataFrames / `Apache.Arrow`:** Use `ParquetSharpRust.Arrow.FileWriter` and `ParquetSharpRust.Arrow.FileReader` (`RecordBatch` / `Table` streaming).
-  - **High-speed typed C# arrays / spans:** Use `ParquetFileWriter` and `ParquetFileReader` with `LogicalColumnWriter<T>` and `LogicalColumnReader<T>`.
-  - **Low-level physical buffers & Dremel levels:** Use `ColumnWriter<TValue>` and `ColumnReader<TValue>`.
-  - **POCOs, structs (`[MapToColumn]`), and `ValueTuple`s:** Use `ParquetSharpRust.RowOriented.ParquetFile.CreateRowWriter<T>` and `CreateRowReader<T>`.
+  - **Analytics / DataFrames / `Apache.Arrow`:** Use `ParquetSharpRust.Arrow.FileWriter` and `ParquetSharpRust.Arrow.FileReader` (`RecordBatch` / `Table` streaming). Fully Native AOT and trimming compatible.
+  - **High-speed typed C# arrays / spans:** Use `ParquetFileWriter` and `ParquetFileReader` with `LogicalColumnWriter<T>` and `LogicalColumnReader<T>`. Fully Native AOT and trimming compatible across all scalar and `Nullable<T>` column types; only arbitrary depth `Nested<T>` hierarchy dispatch requires dynamic code.
+  - **Low-level physical buffers & Dremel levels:** Use `ColumnWriter<TValue>` and `ColumnReader<TValue>`. Fully Native AOT and trimming compatible.
+  - **POCOs, structs (`[MapToColumn]`), and `ValueTuple`s:** Use `ParquetSharpRust.RowOriented.ParquetFile.CreateRowWriter<T>` and `CreateRowReader<T>` (annotated with `[RequiresDynamicCode]` / `[DynamicallyAccessedMembers]` because row mappers compile `System.Linq.Expressions` trees at runtime; prefer `ParquetFileWriter` / `LogicalColumnWriter<T>` or `Arrow.FileWriter` in `PublishAot=true` builds).
 - **Closed-Loop Tuning & Diagnostics:**
   - Inspect files or streams with `ParquetInspector.Inspect(...)` (`ParquetFileInspectionReport`).
   - Generate and apply workload-specific recommendations (`TuningGoal.Balanced`, `MaxWriteThroughput`, `MinFileSize`, `FastSelectiveReads`, `LowMemory`) with `ParquetTuningAdvisor.Analyze(...)` or `ParquetTuningAdvisor.AnalyzeSample(recordBatch, goal)`, then call `report.ApplyTo(writerPropertiesBuilder)`, `report.ApplyTo(readerProperties)`, or `report.ToCSharpBuilderCode()`.

@@ -15,6 +15,7 @@ Inherited members: [ParquetSharp.Schema.Node](Node.md).
 | `Schema.GroupNode` | Type declaration (class) | ✓ | ✓ |
 | `Schema.GroupNode` | `GroupNode(string name, ParquetSharp.Repetition repetition, IReadOnlyList<ParquetSharp.Schema.Node> fields, ParquetSharp.LogicalType logicalType)` | ✓ | ✓ |
 | `Schema.GroupNode` | `GroupNode(string name, ParquetSharp.Repetition repetition, IReadOnlyList<ParquetSharp.Schema.Node> fields, ParquetSharp.LogicalType logicalType, int fieldId)` | ✓ | ✓ |
+| `Schema.GroupNode` | `GroupNode(string name, ParquetSharp.Repetition repetition, ReadOnlySpan<ParquetSharp.Schema.Node> fields, ParquetSharp.LogicalType logicalType, int fieldId)` | ✗ | ✓ |
 | `Schema.GroupNode` | `ParquetSharp.Schema.Node DeepClone()` | ✓ | ✓ |
 | `Schema.GroupNode` | `bool Equals(ParquetSharp.Schema.Node other)` | ✗ | ✓ |
 | `Schema.GroupNode` | `int FieldIndex(ParquetSharp.Schema.Node node)` | ✓ | ✓ |
