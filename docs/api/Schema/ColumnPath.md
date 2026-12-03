@@ -14,6 +14,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `Schema.ColumnPath` | `ColumnPath(ParquetSharp.Schema.Node node)` | ✓ | ✓ |
 | `Schema.ColumnPath` | `ColumnPath(string dotString)` | ✓ | ✓ |
 | `Schema.ColumnPath` | `ColumnPath(string[] dotVector)` | ✓ | ✓ |
+| `Schema.ColumnPath` | `ColumnPath(ReadOnlySpan<string> dotVector)` | ✗ | ✓ |
 | `Schema.ColumnPath` | `void Dispose()` | ✓ | ✓ |
 | `Schema.ColumnPath` | `ParquetSharp.Schema.ColumnPath Extend(string nodeName)` | ✓ | ✓ |
 | `Schema.ColumnPath` | `string ToDotString()` | ✓ | ✓ |

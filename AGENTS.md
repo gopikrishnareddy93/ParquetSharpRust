@@ -26,10 +26,10 @@ Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy
 ## Toolchain & Repository Configuration
 
 - **.NET SDK (`global.json`):** `11.0.100` (`rollForward: "latestPatch"`, `allowPrerelease: false`).
-- **Managed Target Frameworks (`csharp/*.csproj`):** `net8.0;net10.0;net11.0` with `LangVersion` `11.0`, `Nullable` `enable`, `ImplicitUsings` `disable`, `AllowUnsafeBlocks` `true` (in `csharp/ParquetSharpRust.csproj`), and `TreatWarningsAsErrors` `true`.
+- **Managed Target Frameworks (`csharp/*.csproj`):** `net8.0;net10.0;net11.0` with `LangVersion` `latest` (C# 14), `Nullable` `enable`, `ImplicitUsings` `disable`, `AllowUnsafeBlocks` `true`, `IsTrimmable` `true`, `IsAotCompatible` `true`, `EnableTrimAnalyzer` `true`, `EnableAotAnalyzer` `true`, `TrimmerSingleWarn` `false` (in `csharp/ParquetSharpRust.csproj`), and `TreatWarningsAsErrors` `true`.
 - **MSBuild Lockfiles (`Directory.Build.props`):** `RestorePackagesWithLockFile=true` (`packages.lock.json` in each C# project) and `ContinuousIntegrationBuild` enabled when `CI=true`.
-- **Rust Toolchain (`rust-toolchain.toml`):** Pinned channel `1.99.1` (`minimal` profile, target `x86_64-pc-windows-msvc` on Windows and `x86_64-unknown-linux-gnu` on Linux; Rust 2024 edition / `1.91.1`+ toolchain baseline). Windows links the CRT statically via `.cargo/config.toml` (`-C target-feature=+crt-static`).
-- **Binding Generators:** `cbindgen` `0.29.4` and `ClangSharpPInvokeGenerator` `23.1.5` (`.config/dotnet-tools.json`).
+- **Rust Toolchain (`rust-toolchain.toml`):** Pinned channel `1.99.1` (`minimal` profile, target `x86_64-pc-windows-msvc` on Windows and `x86_64-unknown-linux-gnu` on Linux; Rust 2024 edition / `1.91.1`+ toolchain baseline). Windows links the CRT statically and enables CET Shadow Stack (`CETCOMPAT`), Control Flow Guard (`ControlFlowGuard`), `HIGHENTROPYVA`, `DYNAMICBASE`, and `NXCOMPAT` via `.cargo/config.toml`; Linux enables full RELRO (`-C link-arg=-Wl,-z,relro,-z,now`).
+- **Binding Generators:** `cbindgen` `0.29.4` and `ClangSharpPInvokeGenerator` `23.1.5` (`.config/dotnet-tools.json`, configured with `library-import` and `[SuppressGCTransition]` in `csharp/Interop/Generation/generate.rsp`).
 
 ---
 

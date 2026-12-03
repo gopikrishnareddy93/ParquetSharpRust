@@ -19,6 +19,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `RowOriented.ParquetRowWriter<TTuple>` | `void WriteRowSpan(ReadOnlySpan<TTuple> rows)` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `void WriteRow(TTuple row)` | ✓ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `void WriteRows(IEnumerable<TTuple> rows)` | ✓ | ✓ |
+| `RowOriented.ParquetRowWriter<TTuple>` | `void WriteRows(ReadOnlySpan<TTuple> rows)` | ✗ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `property long EstimatedInProgressBytes { get; }` | ✗ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `property long EstimatedMemoryBytes { get; }` | ✗ | ✓ |
 | `RowOriented.ParquetRowWriter<TTuple>` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |

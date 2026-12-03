@@ -70,6 +70,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SetMaxStatisticsSize(ulong maxStatisticsSize)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SetSizeStatisticsLevel(ParquetSharp.SizeStatisticsLevel level)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SortingColumns(ParquetSharp.WriterProperties.SortingColumn[] sortingColumns)` | ✓ | ✓ |
+| `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder SortingColumns(ReadOnlySpan<ParquetSharp.WriterProperties.SortingColumn> sortingColumns)` | ✗ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder Version(ParquetSharp.ParquetVersion version)` | ✓ | ✓ |
 | `WriterPropertiesBuilder` | `ParquetSharp.WriterPropertiesBuilder WriteBatchSize(long writeBatchSize)` | ✓ | ✓ |
 

@@ -251,7 +251,7 @@ try {
             foreach ($framework in @("net8.0", "net10.0", "net11.0")) {
                 Invoke-Checked $script:Dotnet @("run", "--project", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release", "--framework", $framework, "--no-build")
             }
-            Invoke-Checked $script:Dotnet @("publish", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release", "--framework", "net8.0", "-r", "win-x64", "-p:PublishAot=true", "-p:RestorePackagesWithLockFile=false")
+            Invoke-Checked $script:Dotnet @("publish", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release", "--framework", "net8.0", "-r", "win-x64", "-p:PublishAot=true")
             & (Join-Path $Root "csharp.smoketest\bin\Release\net8.0\win-x64\publish\ParquetSharpRust.SmokeTest.exe")
             if ($LASTEXITCODE -ne 0) {
                 throw "Native AOT smoke test failed with exit code $LASTEXITCODE."

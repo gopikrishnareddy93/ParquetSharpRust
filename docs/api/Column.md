@@ -17,6 +17,8 @@ Framework base: `object` (framework-inherited members excluded).
 | `Column` | `ParquetSharp.Schema.Node CreateSchemaNode()` | ✓ | ✓ |
 | `Column` | `static ParquetSharp.Schema.GroupNode CreateSchemaNode(ParquetSharp.Column[] columns, ParquetSharp.LogicalTypeFactory logicalTypeFactory, string nodeName)` | ✓ | ✓ |
 | `Column` | `static ParquetSharp.Schema.GroupNode CreateSchemaNode(ParquetSharp.Column[] columns, string nodeName)` | ✓ | ✓ |
+| `Column` | `static ParquetSharp.Schema.GroupNode CreateSchemaNode(ReadOnlySpan<ParquetSharp.Column> columns, ParquetSharp.LogicalTypeFactory logicalTypeFactory, string nodeName)` | ✗ | ✓ |
+| `Column` | `static ParquetSharp.Schema.GroupNode CreateSchemaNode(ReadOnlySpan<ParquetSharp.Column> columns, string nodeName)` | ✗ | ✓ |
 | `Column` | `ParquetSharp.Schema.Node CreateSchemaNode(ParquetSharp.LogicalTypeFactory typeFactory)` | ✓ | ✓ |
 | `Column` | `readonly int FieldId` | ✓ | ✓ |
 | `Column` | `readonly int Length` | ✓ | ✓ |
