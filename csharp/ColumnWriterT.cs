@@ -1,4 +1,8 @@
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace ParquetSharpRust;
 
@@ -34,9 +38,7 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
     public void WriteBatch(ReadOnlySpan<TValue> values)
     {
         ThrowIfDisposed();
-        var nullable = ColumnDescriptor.MaxDefinitionLevel > 0;
-        var levels = nullable ? new short[values.Length] : Array.Empty<short>();
-        WriteBatchCore(values.Length, default, default, values, default, 0, spaced: false, levels);
+        WriteBatchCore(values.Length, default, default, values, default, 0, spaced: false);
     }
 
     public void WriteBatch(
@@ -46,7 +48,7 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         ReadOnlySpan<TValue> values)
     {
         ThrowIfDisposed();
-        WriteBatchCore(numValues, defLevels, repLevels, values, default, 0, spaced: false, default);
+        WriteBatchCore(numValues, defLevels, repLevels, values, default, 0, spaced: false);
     }
 
     public void WriteBatchSpaced(
@@ -58,18 +60,17 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         ReadOnlySpan<TValue> values)
     {
         ThrowIfDisposed();
-        WriteBatchCore(numValues, defLevels, repLevels, values, validBits, validBitsOffset, spaced: true, default);
+        WriteBatchCore(numValues, defLevels, repLevels, values, validBits, validBitsOffset, spaced: true);
     }
 
-    private void WriteBatchCore(
+    private unsafe void WriteBatchCore(
         int numValues,
         ReadOnlySpan<short> defLevels,
         ReadOnlySpan<short> repLevels,
         ReadOnlySpan<TValue> values,
         ReadOnlySpan<byte> validBits,
         long validBitsOffset,
-        bool spaced,
-        short[]? generatedLevels)
+        bool spaced)
     {
         if (numValues < 0) throw new ArgumentOutOfRangeException(nameof(numValues));
         var descriptor = ColumnDescriptor;
@@ -125,39 +126,77 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
             CountDefined(defLevels, maxDefinitionLevel) != levelCount)
             throw new ArgumentException("Definition levels and valid bits disagree.", nameof(defLevels));
 
-        short[]? levels = null;
+        short[]? rentedLevels = null;
         var writeLevels = defLevels;
-        if (maxDefinitionLevel != 0 && defLevels.IsEmpty)
+        if (maxDefinitionLevel != 0 && defLevels.IsEmpty && numValues != 0)
         {
-            levels = generatedLevels != null && generatedLevels.Length == numValues
-                ? generatedLevels
-                : new short[numValues];
-            for (var index = 0; index < numValues; ++index)
+            rentedLevels = ArrayPool<short>.Shared.Rent(numValues);
+            var span = rentedLevels.AsSpan(0, numValues);
+            if (!spaced)
             {
-                var defined = spaced
-                    ? IsValid(validBits, validBitsOffset + index)
-                    : true;
-                levels[index] = defined ? maxDefinitionLevel : (short)0;
+                span.Fill(maxDefinitionLevel);
             }
-            writeLevels = levels;
+            else
+            {
+                for (var index = 0; index < numValues; ++index)
+                {
+                    span[index] = IsValid(validBits, validBitsOffset + index) ? maxDefinitionLevel : (short)0;
+                }
+            }
+            writeLevels = span;
         }
 
         BeginWrite();
         try
         {
-            using var buffer = new ByteBuffer();
+            if (!spaced && (typeof(TValue) == typeof(int) || typeof(TValue) == typeof(long)
+                || typeof(TValue) == typeof(float) || typeof(TValue) == typeof(double)
+                || typeof(TValue) == typeof(Int96)) && BitConverter.IsLittleEndian)
+            {
+                if (levelCount == 0)
+                {
+                    WriteBatch(default, 0, writeLevels,
+                        descriptor.MaxRepetitionLevel == 0 ? default : repLevels);
+                    return;
+                }
+                var elemWidth = typeof(TValue) == typeof(int) || typeof(TValue) == typeof(float) ? 4
+                    : typeof(TValue) == typeof(long) || typeof(TValue) == typeof(double) ? 8 : 12;
+                fixed (byte* pointer = &Unsafe.As<TValue, byte>(ref MemoryMarshal.GetReference(values)))
+                {
+                    WriteBatch(new ReadOnlySpan<byte>(pointer, checked(levelCount * elemWidth)), levelCount, writeLevels,
+                        descriptor.MaxRepetitionLevel == 0 ? default : repLevels);
+                }
+                return;
+            }
+            var buffer = _stagingBuffer ??= new ByteBuffer();
+            buffer.Clear();
             var valueIndex = 0;
             var physicalCount = 0;
-            for (var index = 0; index < numValues; ++index)
+            if (!spaced && typeof(TValue) == typeof(FixedLenByteArray) && descriptor.Length > 0)
             {
-                var defined = spaced
-                    ? IsValid(validBits, validBitsOffset + index)
-                    : defLevels.IsEmpty || defLevels[index] == maxDefinitionLevel;
-                if (!defined) continue;
-                var value = values[spaced ? index : valueIndex++];
-                if (!LogicalWrite<TValue>.Value(buffer, value, descriptor))
-                    throw new ArgumentException("Null values must be represented by definition levels.");
-                ++physicalCount;
+                var fixedLen = descriptor.Length;
+                var destination = buffer.Append(checked(levelCount * fixedLen));
+                for (var index = 0; index < levelCount; ++index)
+                {
+                    var val = values[index];
+                    var fba = Unsafe.As<TValue, FixedLenByteArray>(ref val);
+                    new ReadOnlySpan<byte>((void*)fba.Pointer, fixedLen).CopyTo(destination.Slice(index * fixedLen, fixedLen));
+                }
+                physicalCount = levelCount;
+            }
+            else
+            {
+                for (var index = 0; index < numValues; ++index)
+                {
+                    var defined = spaced
+                        ? IsValid(validBits, validBitsOffset + index)
+                        : defLevels.IsEmpty || defLevels[index] == maxDefinitionLevel;
+                    if (!defined) continue;
+                    var value = values[spaced ? index : valueIndex++];
+                    if (!LogicalWrite<TValue>.Value(buffer, value, descriptor))
+                        throw new ArgumentException("Null values must be represented by definition levels.");
+                    ++physicalCount;
+                }
             }
             WriteBatch(buffer.WrittenSpan, physicalCount, writeLevels,
                 descriptor.MaxRepetitionLevel == 0 ? default : repLevels);
@@ -169,9 +208,20 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         }
         finally
         {
+            if (rentedLevels != null)
+                ArrayPool<short>.Shared.Return(rentedLevels, clearArray: false);
             EndWrite();
         }
     }
+
+    public override void Dispose()
+    {
+        _stagingBuffer?.Dispose();
+        _stagingBuffer = null;
+        base.Dispose();
+    }
+
+    private ByteBuffer? _stagingBuffer;
 
     private static int CountDefined(ReadOnlySpan<short> definitionLevels, short maxDefinitionLevel)
     {
