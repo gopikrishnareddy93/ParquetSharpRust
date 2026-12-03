@@ -176,15 +176,18 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                 }
                 return;
             }
-            var batchCapacity = Math.Min(values.Length, BufferLength);
-            using var buffer = new ByteBuffer(Math.Max(4096, batchCapacity * 16));
+            var chunkLimit = typeof(TElement) == typeof(decimal) || typeof(TElement) == typeof(decimal?)
+                ? Math.Max(BufferLength, 65536)
+                : BufferLength;
+            var batchCapacity = Math.Min(values.Length, chunkLimit);
+            var buffer = _stagingBuffer ??= new ByteBuffer(Math.Max(4096, batchCapacity * 16));
             var levels = descriptor.Nullable && batchCapacity != 0
                 ? ArrayPool<short>.Shared.Rent(batchCapacity) : Array.Empty<short>();
             try
             {
                 do
                 {
-                    var count = Math.Min(values.Length, BufferLength);
+                    var count = Math.Min(values.Length, chunkLimit);
                     buffer.Clear();
                     var physicalCount = 0;
                     if (typeof(TElement) == typeof(DateTime) && descriptor.Logical != 7)
@@ -289,12 +292,16 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                     }
                     else if (typeof(TElement) == typeof(decimal))
                     {
-                        var elemWidth = descriptor.Physical == 1 ? 4 : descriptor.Physical == 2 ? 8 : descriptor.Length;
+                        var physical = descriptor.Physical;
+                        var precision = descriptor.Precision;
+                        var targetScale = descriptor.Scale;
+                        var elemWidth = physical == 1 ? 4 : physical == 2 ? 8 : descriptor.Length;
                         var destination = buffer.Append(checked(count * elemWidth));
                         for (var index = 0; index < count; ++index)
                         {
                             var value = values[index];
-                            DecimalConverter.Write(destination.Slice(index * elemWidth, elemWidth), Unsafe.As<TElement, decimal>(ref value), descriptor);
+                            DecimalConverter.Write(destination.Slice(index * elemWidth, elemWidth),
+                                Unsafe.As<TElement, decimal>(ref value), physical, precision, targetScale);
                         }
                         if (descriptor.Nullable) levels.AsSpan(0, count).Fill(1);
                         physicalCount = count;
@@ -521,6 +528,32 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                         }
                         buffer.Advance(physicalCount * 8);
                     }
+                    else if (typeof(TElement) == typeof(decimal?))
+                    {
+                        var physical = descriptor.Physical;
+                        var precision = descriptor.Precision;
+                        var targetScale = descriptor.Scale;
+                        var elemWidth = physical == 1 ? 4 : physical == 2 ? 8 : descriptor.Length;
+                        var destination = buffer.ReserveSpan(checked(count * elemWidth));
+                        for (var index = 0; index < count; ++index)
+                        {
+                            var value = values[index];
+                            var item = Unsafe.As<TElement, decimal?>(ref value);
+                            if (item.HasValue)
+                            {
+                                if (descriptor.Nullable) levels[index] = 1;
+                                DecimalConverter.Write(destination.Slice(physicalCount * elemWidth, elemWidth),
+                                    item.GetValueOrDefault(), physical, precision, targetScale);
+                                ++physicalCount;
+                            }
+                            else
+                            {
+                                if (!descriptor.Nullable) throw new ArgumentException("Null supplied for a required column.");
+                                levels[index] = 0;
+                            }
+                        }
+                        buffer.Advance(physicalCount * elemWidth);
+                    }
                     else
                     {
                         for (var index = 0; index < count; ++index)
@@ -604,12 +637,12 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
         }
     }
 
-    private void WriteBatchConverted<TPhysical>(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor)
+    private unsafe void WriteBatchConverted<TPhysical>(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor)
         where TPhysical : unmanaged
     {
         var converter = (LogicalWrite<TElement, TPhysical>.Converter)_converterDelegate!;
         var converterBuffer = _converterByteBuffer!;
-        using var buffer = new ByteBuffer();
+        var buffer = _stagingBuffer ??= new ByteBuffer();
         var batchSize = Math.Max(1, Math.Min(values.Length, BufferLength));
         var physicalValues = ArrayPool<TPhysical>.Shared.Rent(batchSize);
         var levels = descriptor.Nullable && values.Length != 0
@@ -638,18 +671,87 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                             ++physicalCount;
                     }
                 }
-                for (var index = 0; index < physicalCount; ++index)
+                if (typeof(TPhysical) == typeof(int) || typeof(TPhysical) == typeof(float)
+                    || typeof(TPhysical) == typeof(long) || typeof(TPhysical) == typeof(double)
+                    || typeof(TPhysical) == typeof(Int96))
                 {
-                    LogicalWrite<TPhysical>.Value(buffer, physicalValues[index], descriptor);
+                    var byteSlice = MemoryMarshal.AsBytes(physicalValues.AsSpan(0, physicalCount));
+                    Source.WriteBatch(byteSlice, physicalCount, defLevels);
                 }
-                Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                else if (typeof(TPhysical) == typeof(bool))
+                {
+                    var destination = buffer.Append(physicalCount);
+                    for (var index = 0; index < physicalCount; ++index)
+                    {
+                        var val = physicalValues[index];
+                        destination[index] = Unsafe.As<TPhysical, bool>(ref val) ? (byte)1 : (byte)0;
+                    }
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                }
+                else if (typeof(TPhysical) == typeof(ByteArray))
+                {
+                    var isFixed = descriptor.Physical == 6;
+                    var fixedLen = descriptor.Length;
+                    var totalBytes = 0;
+                    for (var index = 0; index < physicalCount; ++index)
+                    {
+                        var val = physicalValues[index];
+                        var ba = Unsafe.As<TPhysical, ByteArray>(ref val);
+                        if (isFixed && ba.Length != fixedLen)
+                            throw new ArgumentException($"Fixed-length byte array column '{descriptor.Name}' requires {fixedLen} bytes, got {ba.Length}.");
+                        totalBytes = checked(totalBytes + 4 + ba.Length);
+                    }
+                    var destination = buffer.Append(totalBytes);
+                    var offset = 0;
+                    for (var index = 0; index < physicalCount; ++index)
+                    {
+                        var val = physicalValues[index];
+                        var ba = Unsafe.As<TPhysical, ByteArray>(ref val);
+                        BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(offset, 4), ba.Length);
+                        offset += 4;
+                        if (ba.Length > 0)
+                        {
+                            new ReadOnlySpan<byte>((void*)ba.Pointer, ba.Length).CopyTo(destination.Slice(offset, ba.Length));
+                            offset += ba.Length;
+                        }
+                    }
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                }
+                else if (typeof(TPhysical) == typeof(FixedLenByteArray))
+                {
+                    var fixedLen = descriptor.Length;
+                    if (fixedLen > 0)
+                    {
+                        var destination = buffer.Append(checked(physicalCount * fixedLen));
+                        for (var index = 0; index < physicalCount; ++index)
+                        {
+                            var val = physicalValues[index];
+                            var fba = Unsafe.As<TPhysical, FixedLenByteArray>(ref val);
+                            new ReadOnlySpan<byte>((void*)fba.Pointer, fixedLen).CopyTo(destination.Slice(index * fixedLen, fixedLen));
+                        }
+                    }
+                    else
+                    {
+                        var destination = buffer.Append(checked(physicalCount * 4));
+                        destination.Clear();
+                    }
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                }
+                else
+                {
+                    for (var index = 0; index < physicalCount; ++index)
+                    {
+                        LogicalWrite<TPhysical>.Value(buffer, physicalValues[index], descriptor);
+                    }
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                }
                 values = values.Slice(count);
             }
             while (!values.IsEmpty);
         }
         finally
         {
-            ArrayPool<TPhysical>.Shared.Return(physicalValues, clearArray: true);
+            ArrayPool<TPhysical>.Shared.Return(physicalValues, clearArray: false);
             if (levels.Length != 0) ArrayPool<short>.Shared.Return(levels, clearArray: false);
             converterBuffer.Clear();
         }
@@ -657,6 +759,8 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
 
     public override void Dispose()
     {
+        _stagingBuffer?.Dispose();
+        _stagingBuffer = null;
         _converterByteBuffer?.Dispose();
         _converterByteBuffer = null;
         _converterDelegate = null;
@@ -664,6 +768,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
     }
 
     private readonly NestedValue? _nested;
+    private ByteBuffer? _stagingBuffer;
     private ByteBuffer? _converterByteBuffer;
     private Delegate? _converterDelegate;
 }
