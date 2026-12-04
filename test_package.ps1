@@ -52,6 +52,14 @@ try {
         if ([string]::IsNullOrWhiteSpace([string]$manifest.package.metadata.tags)) {
             throw "Package must declare NuGet search tags."
         }
+        $icon = [string]$manifest.package.metadata.icon
+        if ($icon -ne "icon.png") {
+            throw "Package must declare icon.png as its PackageIcon."
+        }
+        $iconEntry = $archive.GetEntry("icon.png")
+        if (-not $iconEntry -or $iconEntry.Length -le 0) {
+            throw "Package is missing a non-empty icon.png."
+        }
         if (-not $archive.GetEntry("LICENSE.txt")) {
             throw "Package is missing LICENSE.txt."
         }

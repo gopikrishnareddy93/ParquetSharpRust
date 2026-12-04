@@ -16,7 +16,7 @@
     <AssemblyName>ParquetSharpRust</AssemblyName>
     <RootNamespace>ParquetSharpRust</RootNamespace>
     <PackageId>ParquetSharpRust</PackageId>
-    <VersionPrefix>0.11.0</VersionPrefix>
+    <VersionPrefix>0.11.1</VersionPrefix>
     <Authors>gopikrishnareddy93</Authors>
     <Description>Rust-backed Apache Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
     <PackageTags>parquet;apache-parquet;arrow;apache-arrow;rust;columnar;analytics;data;dotnet;aot;nativeaot</PackageTags>
@@ -25,6 +25,7 @@
     <RepositoryUrl>https://github.com/gopikrishnareddy93/ParquetSharpRust.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.NuGet.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <IncludeSymbols>true</IncludeSymbols>
@@ -39,6 +40,7 @@
     <PackageReference Include="Apache.Arrow" Version="23.0.0" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\docs\images\icon.png" Pack="true" PackagePath="\" />
     <None Include="..\README.NuGet.md" Pack="true" PackagePath="\" />
     <None Include="..\LICENSE.txt" Pack="true" PackagePath="\" />
     <None Include="..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" />

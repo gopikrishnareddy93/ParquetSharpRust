@@ -1,7 +1,7 @@
 ---
 name: parquetsharprust
 description: Guide for reading, writing, inspecting, and performance-tuning Apache Parquet files in .NET with ParquetSharpRust (backed by the Rust parquet crate). Use when selecting between Arrow, logical/physical column, and row-oriented APIs, configuring encodings/compression/encryption, avoiding FFI/disposal pitfalls, or running closed-loop tuning with ParquetInspector, ParquetTuningAdvisor, and live writer/reader telemetry.
-version: 0.11.0
+version: 0.11.1
 ---
 
 # ParquetSharpRust Agent Skill
