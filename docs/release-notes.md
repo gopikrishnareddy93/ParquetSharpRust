@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.1](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.11.1) - (2026-12-04)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.11.0...0.11.1)
+
+### Documentation updates
+
+* docs: add project logo (`docs/images/logo.png`) to `README.md`, embed `icon.png` (`docs/images/icon.png`) as the NuGet `<PackageIcon>`, and verify package icon metadata in `test_package.ps1`
+
 ## [0.11.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.11.0) - (2026-12-03)
 
 [Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.10.0...0.11.0)
