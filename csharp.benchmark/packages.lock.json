@@ -35,9 +35,9 @@
       },
       "ParquetSharp": {
         "type": "Direct",
-        "requested": "[25.0.1.2, )",
-        "resolved": "25.0.1.2",
-        "contentHash": "dw7Cm0/3InxXpmKxVmZUr2ifAStPKAHpXL86c8tJRpxbVqcdB7JkhkfRx0P/6qu4Zvhm3r0g7aQSYAw5jYdPgg==",
+        "requested": "[26.0.0, )",
+        "resolved": "26.0.0",
+        "contentHash": "zxmqxYV6F0+HXSIsaiWz3ruvxc6y6SgMJ66NS1syxylVuMyBd5ok+uBf+AHtSTb85d3/KDDPKDBo67ZgW/F8Kg==",
         "dependencies": {
           "Apache.Arrow": "18.0.0"
         }
@@ -267,9 +267,9 @@
       },
       "ParquetSharp": {
         "type": "Direct",
-        "requested": "[25.0.1.2, )",
-        "resolved": "25.0.1.2",
-        "contentHash": "dw7Cm0/3InxXpmKxVmZUr2ifAStPKAHpXL86c8tJRpxbVqcdB7JkhkfRx0P/6qu4Zvhm3r0g7aQSYAw5jYdPgg==",
+        "requested": "[26.0.0, )",
+        "resolved": "26.0.0",
+        "contentHash": "zxmqxYV6F0+HXSIsaiWz3ruvxc6y6SgMJ66NS1syxylVuMyBd5ok+uBf+AHtSTb85d3/KDDPKDBo67ZgW/F8Kg==",
         "dependencies": {
           "Apache.Arrow": "18.0.0"
         }
@@ -500,9 +500,9 @@
       },
       "ParquetSharp": {
         "type": "Direct",
-        "requested": "[25.0.1.2, )",
-        "resolved": "25.0.1.2",
-        "contentHash": "dw7Cm0/3InxXpmKxVmZUr2ifAStPKAHpXL86c8tJRpxbVqcdB7JkhkfRx0P/6qu4Zvhm3r0g7aQSYAw5jYdPgg==",
+        "requested": "[26.0.0, )",
+        "resolved": "26.0.0",
+        "contentHash": "zxmqxYV6F0+HXSIsaiWz3ruvxc6y6SgMJ66NS1syxylVuMyBd5ok+uBf+AHtSTb85d3/KDDPKDBo67ZgW/F8Kg==",
         "dependencies": {
           "Apache.Arrow": "18.0.0"
         }
