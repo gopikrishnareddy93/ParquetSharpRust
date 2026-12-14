@@ -7,7 +7,10 @@ on:
       - "rust-toolchain.toml"
       - ".cargo/config.toml"
       - "rust/Cargo.lock"
-      - "**/packages.lock.json"
+      - "**/*.csproj"
+      - "**/*.props"
+      - "**/*.targets"
+      - "global.json"
   pull_request:
   workflow_dispatch:
     inputs:
@@ -88,7 +91,11 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: "**/packages.lock.json"
+          cache-dependency-path: |
+            **/*.csproj
+            **/*.props
+            **/*.targets
+            global.json
       - name: Ensure .NET 8 and .NET 10 runtimes
         if: steps.changes.outputs.skip_build != 'true'
         shell: pwsh
@@ -187,8 +194,8 @@ jobs:
         if: steps.changes.outputs.skip_build != 'true'
         shell: pwsh
         run: |
-          dotnet restore ParquetSharpRust.sln --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw "Locked restore failed." }
+          dotnet restore ParquetSharpRust.sln
+          if ($LASTEXITCODE -ne 0) { throw "Managed restore failed." }
           dotnet build ParquetSharpRust.sln -c Release --no-restore
           if ($LASTEXITCODE -ne 0) { throw "Managed build failed." }
           if ($env:GITHUB_EVENT_NAME -eq "pull_request") {
@@ -278,7 +285,11 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: "**/packages.lock.json"
+          cache-dependency-path: |
+            **/*.csproj
+            **/*.props
+            **/*.targets
+            global.json
       - name: Configure pinned Rust for dependency metadata
         shell: pwsh
         run: |
@@ -381,7 +392,11 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: "**/packages.lock.json"
+          cache-dependency-path: |
+            **/*.csproj
+            **/*.props
+            **/*.targets
+            global.json
       - name: Ensure .NET 8 and .NET 10 runtimes
         shell: pwsh
         run: |

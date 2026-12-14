@@ -74,7 +74,7 @@ public sealed class TestWriterInspection
             writer.Close();
             using var metadata = writer.FileMetaData;
             Assert.NotNull(metadata);
-            Assert.Equal(0, metadata.Size);
+            Assert.Equal(0, metadata.MetadataSize);
             Assert.Equal(2, metadata.NumRows);
             Assert.Equal("id", metadata.Schema.Column(0).Name);
             writer.Dispose();

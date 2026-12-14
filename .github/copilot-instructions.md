@@ -16,7 +16,7 @@
 ## Toolchain & Build Environment
 
 - **.NET SDK (`global.json`):** `11.0.100` (`latestPatch` roll-forward); targets `net8.0;net10.0;net11.0`.
-- **MSBuild (`Directory.Build.props`):** `RestorePackagesWithLockFile=true` (`packages.lock.json`) and `ContinuousIntegrationBuild` when `CI=true`.
+- **MSBuild (`Directory.Build.props`):** NuGet lockfiles are not used; `ContinuousIntegrationBuild` is enabled when `CI=true`.
 - **Rust (`rust-toolchain.toml`):** Pinned channel `1.99.1` (`minimal` profile, target `x86_64-pc-windows-msvc` / `x86_64-unknown-linux-gnu`; Rust 2024 edition / `1.91.1`+ baseline).
 
 ## Exact Build & Test Commands

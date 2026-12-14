@@ -42,7 +42,7 @@ public sealed class TestParquetFileReader
         Assert.Equal(PhysicalType.Int32, metadata.Schema.Column(0).PhysicalType);
         Assert.IsType<IntLogicalType>(metadata.Schema.Column(0).LogicalType);
         Assert.Equal((int)referenceMetadata.Version, (int)metadata.Version);
-        Assert.Equal(referenceMetadata.Size, metadata.Size);
+        Assert.Equal(referenceMetadata.MetadataSize, metadata.Size);
         Assert.Equal(referenceMetadata.WriterVersion.Application, metadata.WriterVersion.Application);
         Assert.Equal(referenceMetadata.WriterVersion.Major, metadata.WriterVersion.Major);
         Assert.Equal(referenceMetadata.WriterVersion.Minor, metadata.WriterVersion.Minor);

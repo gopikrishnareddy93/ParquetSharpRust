@@ -32,7 +32,7 @@ These instructions apply whenever inspecting or modifying the managed C# library
   - `Nullable` is `enable` — maintain accurate nullable reference type annotations without introducing warnings.
   - `ImplicitUsings` is `disable` — include explicit `using` directives at the top of every `.cs` file.
   - `TreatWarningsAsErrors` is `true` — all builds must complete with zero warnings across all three target frameworks.
-  - `RestorePackagesWithLockFile` is `true` (`Directory.Build.props`) — do not add NuGet dependencies without updating `packages.lock.json`.
+  - NuGet lockfiles are not used; restore dependencies after changing project references.
 
 ## 4. Documentation & Verification
 

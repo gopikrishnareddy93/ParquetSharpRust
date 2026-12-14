@@ -85,7 +85,11 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: "**/packages.lock.json"
+          cache-dependency-path: |
+            **/*.csproj
+            **/*.props
+            **/*.targets
+            global.json
       - name: Ensure requested .NET runtime
         if: env.BENCHMARK_FRAMEWORK != 'net11.0'
         shell: pwsh
@@ -159,8 +163,8 @@ jobs:
       - name: Build benchmark project
         shell: pwsh
         run: |
-          dotnet restore csharp.benchmark/ParquetSharpRust.Benchmark.csproj --locked-mode
-          if ($LASTEXITCODE -ne 0) { throw "Locked benchmark restore failed." }
+          dotnet restore csharp.benchmark/ParquetSharpRust.Benchmark.csproj
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark restore failed." }
           dotnet build csharp.benchmark/ParquetSharpRust.Benchmark.csproj -c Release -f "$env:BENCHMARK_FRAMEWORK" --no-restore
           if ($LASTEXITCODE -ne 0) { throw "Benchmark build failed." }
       - name: Run BenchmarkDotNet suite
