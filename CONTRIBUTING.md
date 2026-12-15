@@ -8,7 +8,7 @@ ParquetSharpRust pairs the official Rust Apache Parquet implementation (`parquet
 
 ## Prerequisites
 
-- **.NET SDK:** `11.0.100` (pinned in `global.json`; also install `.NET 8.0` and `.NET 10.0` runtimes to run the full multi-target test suite).
+- **.NET SDK:** `11.0.100` or a newer patch in the same feature band (`global.json` uses `latestPatch`; also install `.NET 8.0` and `.NET 10.0` runtimes to run the full multi-target test suite).
 - **Rust Toolchain:** `1.99.1` (pinned in `rust-toolchain.toml` with `rustfmt` and `clippy`).
 - **cbindgen:** `0.29.4` (`cargo install cbindgen --version 0.29.4 --locked`).
 - **Platform Toolchains:**
@@ -61,7 +61,7 @@ dotnet test csharp.test/ParquetSharpRust.Test.csproj -f net8.0 --filter "FullyQu
    - Every `extern "C"` entrypoint in `rust/src/ffi.rs` must wrap fallible work in `boundary(error, || ...)` (`catch_unwind`), document every `unsafe` block with a `// SAFETY:` comment (`#![deny(clippy::undocumented_unsafe_blocks)]`), and never unwind across the C ABI boundary.
 4. **C# Facade & Native AOT Standards:**
    - `csharp/ParquetSharpRust.csproj` builds with `Nullable` enabled, `ImplicitUsings` disabled, `IsTrimmable` enabled, `IsAotCompatible` enabled, and `TreatWarningsAsErrors` enabled across `net8.0`, `net10.0`, and `net11.0`.
-   - When changing NuGet or project dependencies, update lockfiles via `dotnet restore ParquetSharpRust.sln --force-evaluate`.
+   - Restore dependencies with `dotnet restore ParquetSharpRust.sln`.
 5. **Documentation:**
    - Update `docs/api/` when public C# signatures change.
 

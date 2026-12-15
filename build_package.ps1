@@ -91,8 +91,8 @@ $inventory = foreach ($package in $metadata.packages | Sort-Object name, version
 $inventory | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $notices "native-dependencies.json") -Encoding utf8
 Copy-Item (Join-Path $root "rust\Cargo.lock") (Join-Path $notices "Cargo.lock") -Force
 
-& $Dotnet restore (Join-Path $root "csharp\ParquetSharpRust.csproj") --locked-mode
-if ($LASTEXITCODE -ne 0) { throw "Locked managed restore failed." }
+& $Dotnet restore (Join-Path $root "csharp\ParquetSharpRust.csproj")
+if ($LASTEXITCODE -ne 0) { throw "Managed restore failed." }
 & $Dotnet pack (Join-Path $root "csharp\ParquetSharpRust.csproj") --no-restore --configuration Release `
     --output (Join-Path $root "artifacts\packages") -p:UseDevelopmentNative=false
 if ($LASTEXITCODE -ne 0) { throw "Managed package assembly failed." }

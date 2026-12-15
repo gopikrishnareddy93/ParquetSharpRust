@@ -40,7 +40,10 @@ public sealed class TestKmsEncryption
             Assert.Equal("https://test-kms", c.KmsInstanceUrl);
             return kms;
         });
-        using var referenceConnection = new Reference.KmsConnectionConfig();
+        using var referenceConnection = new Reference.KmsConnectionConfig
+        {
+            KmsInstanceUrl = "https://test-kms"
+        };
         using var referenceReadConfig = new Reference.DecryptionConfiguration();
         using var referenceDecryption = referenceFactory.GetFileDecryptionProperties(referenceConnection, referenceReadConfig);
         ReadReference(bytes, referenceDecryption);
