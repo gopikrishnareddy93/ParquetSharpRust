@@ -4,7 +4,7 @@
 
 [![Build and package](https://github.com/gopikrishnareddy93/ParquetSharpRust/actions/workflows/build.yml/badge.svg)](https://github.com/gopikrishnareddy93/ParquetSharpRust/actions/workflows/build.yml)
 
-**ParquetSharpRust** is a high-performance, memory-safe Apache Parquet library for .NET powered by the official Apache Parquet Rust engine ([`parquet`](https://crates.io/crates/parquet) crate `60.2.0`) behind an ergonomic C# API compatible with [ParquetSharp](https://github.com/G-Research/ParquetSharp), delivering **near-100% Apache Parquet specification coverage (`v2.14.0+`)** in a self-contained NuGet package with zero C++ toolchain dependencies.
+**ParquetSharpRust** is a high-performance, memory-safe Apache Parquet library for .NET powered by the official Apache Parquet Rust engine ([`parquet`](https://crates.io/crates/parquet) crate `60.3.0`) behind an ergonomic C# API compatible with [ParquetSharp](https://github.com/G-Research/ParquetSharp), delivering **near-100% Apache Parquet specification coverage (`v2.14.0+`)** in a self-contained NuGet package with zero C++ toolchain dependencies.
 
 ### Platform Support
 
@@ -130,7 +130,7 @@ Console.WriteLine($"Read {metrics.TotalRowsRead} rows across {metrics.FfiReadCal
 
 ## Performance
 
-Measured with the [Benchmarks workflow](.github/workflows/benchmarks.yml) configuration (`Job=InProcess`, `IterationTime=250ms`, `MinWarmupCount=3`, `MaxWarmupCount=6`, `MinIterationCount=10`, `MaxIterationCount=20`, `.NET 11.0.0`) on **Windows x64 (`win-x64`)** and **Linux x64 (`linux-x64`)** using `parquet 60.2.0`, `ParquetSharp 25.0.1.2`, `Parquet.Net 6.1.0`, and `Apache.Arrow 23.0.0`. Lower values are better.
+Measured with the [Benchmarks workflow](.github/workflows/benchmarks.yml) configuration (`Job=InProcess`, `IterationTime=250ms`, `MinWarmupCount=3`, `MaxWarmupCount=6`, `MinIterationCount=10`, `MaxIterationCount=20`, `.NET 11.0.0`) on **Windows x64 (`win-x64`)** and **Linux x64 (`linux-x64`)** using `parquet 60.3.0`, `ParquetSharp 25.0.1.2`, `Parquet.Net 6.1.0`, and `Apache.Arrow 23.0.0`. Lower values are better.
 
 | Workload (100k rows, Snappy) | ParquetSharpRust (Win / Linux) | ParquetSharp C++ (Win / Linux) | Parquet.Net (Win / Linux) | Rust GC `Allocated` | Rust `NativePeak` (vs C++) |
 | :--- | ---: | ---: | ---: | ---: | ---: |

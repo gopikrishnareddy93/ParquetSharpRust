@@ -14,12 +14,12 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bytes = "=1.12.2"
-parquet = { version = "=60.2.0", default-features = false, features = ["arrow", "brotli", "encryption", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
-parquet-variant = { version = "=60.2.0", default-features = false }
-parquet-variant-compute = { version = "=60.2.0", default-features = false }
-parquet-variant-json = { version = "=60.2.0", default-features = false }
-arrow-array = { version = "=60.2.0", default-features = false, features = ["ffi"] }
-arrow-cast = { version = "=60.2.0", default-features = false }
+parquet = { version = "=60.3.0", default-features = false, features = ["arrow", "brotli", "encryption", "flate2-zlib-rs", "lz4", "snap", "zstd"] }
+parquet-variant = { version = "=60.3.0", default-features = false }
+parquet-variant-compute = { version = "=60.3.0", default-features = false }
+parquet-variant-json = { version = "=60.3.0", default-features = false }
+arrow-array = { version = "=60.3.0", default-features = false, features = ["ffi"] }
+arrow-cast = { version = "=60.3.0", default-features = false }
 arrow-schema = { version = "=60.3.0", default-features = false, features = ["ffi"] }
 tempfile = "=3.27.0"
 serde = { version = "=1.0.230", features = ["derive"] }
