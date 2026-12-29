@@ -3,8 +3,8 @@
 [Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
-Declared public members only; optional defaults and nullable-reference annotations are omitted.
-Ticks compare signatures, not behavior, supported values, or full generic constraints.
+Public members only; shared calls are shown without ParquetSharpRust-only optional parameters. Optional defaults and nullable-reference annotations are omitted.
+Ticks compare API availability, not binary compatibility, behavior, supported values, or full generic constraints.
 
 Framework base: `object` (framework-inherited members excluded).
 
@@ -26,3 +26,5 @@ Framework base: `object` (framework-inherited members excluded).
 | `ParquetFileReader` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |
 | `ParquetFileReader` | `property ParquetSharp.LogicalReadConverterFactory LogicalReadConverterFactory { get; set; }` | ✓ | ✓ |
 | `ParquetFileReader` | `property ParquetSharp.LogicalTypeFactory LogicalTypeFactory { get; set; }` | ✓ | ✓ |
+
+In ParquetSharpRust, the constructors accept an optional `CancellationToken` to cancel metadata loading. To cancel a data scan, pass the token to [`RowGroupReader.Column`](RowGroupReader.md).

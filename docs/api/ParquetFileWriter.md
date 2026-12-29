@@ -3,8 +3,8 @@
 [Scope and compatibility](../../README.md#major-differences-from-parquetsharp)
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
-Declared public members only; optional defaults and nullable-reference annotations are omitted.
-Ticks compare signatures, not behavior, supported values, or full generic constraints.
+Public members only; shared calls are shown without ParquetSharpRust-only optional parameters. Optional defaults and nullable-reference annotations are omitted.
+Ticks compare API availability, not binary compatibility, behavior, supported values, or full generic constraints.
 
 Framework base: `object` (framework-inherited members excluded).
 
@@ -53,3 +53,5 @@ Framework base: `object` (framework-inherited members excluded).
 `GroupNode` constructors support required and optional groups, `LIST` and `MAP` logical containers, 12-byte `INTERVAL` leaves, `INT96` physical leaves, and unshredded or shredded `VARIANT` groups in addition to required and optional primitive leaves. Sequential row groups (`AppendRowGroup()`) write columns in depth-first leaf order via `NextColumn()`; buffered row groups (`AppendBufferedRowGroup()`) set `RowGroupWriter.Buffered = true` and allow opening and writing columns in any order via `RowGroupWriter.Column(int i)`. See [Major differences from ParquetSharp](../../README.md#major-differences-from-parquetsharp).
 
 `FileMetaData` is null until `Close()` successfully finalizes the file and flushes the managed output. Each subsequent access returns an independent snapshot of the metadata returned by the native writer, including its actual schema, row groups, creator and key/value metadata. This works for paths, write-only nonseekable streams, and encrypted output without reopening or rereading the output. As with the reference writer-created metadata, `Size` is zero (it is not a deserialized footer). Unlike the reference's writer-owned metadata handle, obtained snapshots safely survive writer disposal; querying a disposed or faulted writer throws. Failed finalization never publishes a snapshot.
+
+In ParquetSharpRust, `Close` accepts an optional `CancellationToken`. Native writes observe cancellation between page flushes and column chunks, not during compression of a single page. A token canceled before the call leaves the writer open. If cancellation interrupts a write or finalization, discard the writer and any partial output.

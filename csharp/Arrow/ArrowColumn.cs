@@ -6,6 +6,7 @@ using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Apache.Arrow;
 using Apache.Arrow.Arrays;
 using Apache.Arrow.Types;
@@ -100,7 +101,8 @@ internal abstract class ArrowColumn
     }
     internal abstract void Validate(IArrowArray array, int offset, int length);
     internal virtual void ValidateRead(IArrowArray array) { }
-    internal abstract void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length);
+    internal abstract void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+        CancellationToken cancellationToken = default);
     internal abstract IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length);
     internal abstract void AppendRow(ReadOnlySpan<LeafWriteBuffer> buffers, IArrowArray array, int rowIndex,
         short defLevel, short repLevel, short firstRepLevel);
@@ -125,7 +127,8 @@ internal abstract class ArrowColumn
         }
     }
 
-    protected void WriteNested(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length)
+    protected void WriteNested(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+        CancellationToken cancellationToken)
     {
         var buffers = new LeafWriteBuffer[LeafCount];
         for (var i = 0; i < buffers.Length; ++i)
@@ -143,7 +146,8 @@ internal abstract class ArrowColumn
                 {
                     writer.WriteBatch(buffer.Buffer.WrittenSpan, buffer.PhysicalCount,
                         writer.ColumnDescriptor.MaxDefinitionLevel == 0 ? default : CollectionsMarshal.AsSpan(buffer.DefLevels),
-                        writer.ColumnDescriptor.MaxRepetitionLevel == 0 ? default : CollectionsMarshal.AsSpan(buffer.RepLevels));
+                        writer.ColumnDescriptor.MaxRepetitionLevel == 0 ? default : CollectionsMarshal.AsSpan(buffer.RepLevels),
+                        cancellationToken);
                 }
                 catch { writer.Fault(); throw; }
                 finally { writer.EndWrite(); }
@@ -964,8 +968,8 @@ internal abstract class ArrowColumn
             _inner.ValidateDictionaryEntry((DictionaryArray)array, rowIndex);
         }
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length) =>
-            _inner.Write(writers, array, offset, length);
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken) => _inner.Write(writers, array, offset, length, cancellationToken);
 
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             _inner.EncodeDictionary(_dictType, _inner.Read(readers, length));
@@ -1069,7 +1073,8 @@ internal abstract class ArrowColumn
         internal override void ValidateDictionaryEntry(DictionaryArray array, int rowIndex) =>
             ValidateRow(array, rowIndex);
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length)
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken)
         {
             var writer = writers[0];
             if (!_requiresElementValidation
@@ -1079,77 +1084,77 @@ internal abstract class ArrowColumn
             {
                 if (typeof(T) == typeof(bool) && array is BooleanArray b8)
                 {
-                    WriteBooleanSpanDirect(writer, b8, offset, length);
+                    WriteBooleanSpanDirect(writer, b8, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(sbyte) && array is Int8Array i8)
                 {
-                    WriteWidenedInt32SpanDirect(writer, i8, offset, length, static v => v);
+                    WriteWidenedInt32SpanDirect(writer, i8, offset, length, static v => v, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(byte) && array is UInt8Array u8)
                 {
-                    WriteWidenedInt32SpanDirect(writer, u8, offset, length, static v => v);
+                    WriteWidenedInt32SpanDirect(writer, u8, offset, length, static v => v, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(short) && array is Int16Array i16)
                 {
-                    WriteWidenedInt32SpanDirect(writer, i16, offset, length, static v => v);
+                    WriteWidenedInt32SpanDirect(writer, i16, offset, length, static v => v, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(ushort) && array is UInt16Array u16)
                 {
-                    WriteWidenedInt32SpanDirect(writer, u16, offset, length, static v => v);
+                    WriteWidenedInt32SpanDirect(writer, u16, offset, length, static v => v, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(int) && array is Int32Array i32)
                 {
-                    WritePrimitiveSpanDirect(writer, i32, offset, length);
+                    WritePrimitiveSpanDirect(writer, i32, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(uint) && array is UInt32Array u32)
                 {
-                    WritePrimitiveSpanDirect(writer, u32, offset, length);
+                    WritePrimitiveSpanDirect(writer, u32, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(long) && array is Int64Array i64)
                 {
-                    WritePrimitiveSpanDirect(writer, i64, offset, length);
+                    WritePrimitiveSpanDirect(writer, i64, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(ulong) && array is UInt64Array u64)
                 {
-                    WritePrimitiveSpanDirect(writer, u64, offset, length);
+                    WritePrimitiveSpanDirect(writer, u64, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(Half) && array is HalfFloatArray f16)
                 {
-                    WritePrimitiveSpanDirect(writer, f16, offset, length);
+                    WritePrimitiveSpanDirect(writer, f16, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(float) && array is FloatArray f32)
                 {
-                    WritePrimitiveSpanDirect(writer, f32, offset, length);
+                    WritePrimitiveSpanDirect(writer, f32, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(double) && array is DoubleArray f64)
                 {
-                    WritePrimitiveSpanDirect(writer, f64, offset, length);
+                    WritePrimitiveSpanDirect(writer, f64, offset, length, cancellationToken);
                     return;
                 }
                 if ((typeof(T) == typeof(DateTime) || typeof(T) == typeof(DateTimeNanos)) && array is TimestampArray ts)
                 {
-                    WritePrimitiveSpanDirect(writer, ts, offset, length);
+                    WritePrimitiveSpanDirect(writer, ts, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(DateOnly) && array is Date32Array d32)
                 {
-                    WritePrimitiveSpanDirect(writer, d32, offset, length);
+                    WritePrimitiveSpanDirect(writer, d32, offset, length, cancellationToken);
                     return;
                 }
                 if (typeof(T) == typeof(long) && array is DurationArray dur)
                 {
-                    WritePrimitiveSpanDirect(writer, dur, offset, length);
+                    WritePrimitiveSpanDirect(writer, dur, offset, length, cancellationToken);
                     return;
                 }
             }
@@ -1166,7 +1171,7 @@ internal abstract class ArrowColumn
                     {
                         var chunk = Math.Min(length - pos, BatchSize);
                         for (var i = 0; i < chunk; ++i) values[i] = _get(array, offset + pos + i);
-                        logical.WriteBatch(values.AsSpan(0, chunk));
+                        logical.WriteBatch(values.AsSpan(0, chunk), cancellationToken);
                         pos += chunk;
                     } while (pos < length);
                 }
@@ -1186,7 +1191,7 @@ internal abstract class ArrowColumn
                     {
                         var chunk = Math.Min(length - pos, BatchSize);
                         for (var i = 0; i < chunk; ++i) values[i] = _get(array, offset + pos + i)!.Value;
-                        logical.WriteBatch(values.AsSpan(0, chunk));
+                        logical.WriteBatch(values.AsSpan(0, chunk), cancellationToken);
                         pos += chunk;
                     } while (pos < length);
                 }
@@ -1198,7 +1203,7 @@ internal abstract class ArrowColumn
         }
 
         private void WritePrimitiveSpanDirect<TValue>(
-            ColumnWriter writer, PrimitiveArray<TValue> array, int offset, int length)
+            ColumnWriter writer, PrimitiveArray<TValue> array, int offset, int length, CancellationToken cancellationToken)
             where TValue : unmanaged, IEquatable<TValue>
         {
             const int BatchSize = 4096;
@@ -1207,13 +1212,13 @@ internal abstract class ArrowColumn
             {
                 if (length == 0)
                 {
-                    writer.WriteBatch(default, 0, default);
+                    writer.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var src = array.Values.Slice(offset, length);
                 if (!Field.IsNullable)
                 {
-                    writer.WriteBatch(MemoryMarshal.AsBytes(src), length, default);
+                    writer.WriteBatch(MemoryMarshal.AsBytes(src), length, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var batchLength = Math.Min(length, BatchSize);
@@ -1230,7 +1235,7 @@ internal abstract class ArrowColumn
                             writer.WriteBatch(
                                 MemoryMarshal.AsBytes(src.Slice(pos, chunk)),
                                 chunk,
-                                levels.AsSpan(0, chunk));
+                                levels.AsSpan(0, chunk), cancellationToken: cancellationToken);
                         }
                         return;
                     }
@@ -1260,7 +1265,7 @@ internal abstract class ArrowColumn
                             writer.WriteBatch(
                                 MemoryMarshal.AsBytes(packed.AsSpan(0, physicalCount)),
                                 physicalCount,
-                                levelSpan);
+                                levelSpan, cancellationToken: cancellationToken);
                         }
                     }
                     finally
@@ -1284,7 +1289,7 @@ internal abstract class ArrowColumn
             }
         }
 
-        private void WriteBooleanSpanDirect(ColumnWriter writer, BooleanArray array, int offset, int length)
+        private void WriteBooleanSpanDirect(ColumnWriter writer, BooleanArray array, int offset, int length, CancellationToken cancellationToken)
         {
             const int BatchSize = 4096;
             writer.BeginWrite();
@@ -1292,7 +1297,7 @@ internal abstract class ArrowColumn
             {
                 if (length == 0)
                 {
-                    writer.WriteBatch(default, 0, default);
+                    writer.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var batchLength = Math.Min(length, BatchSize);
@@ -1339,7 +1344,7 @@ internal abstract class ArrowColumn
                         writer.WriteBatch(
                             packed.AsSpan(0, physicalCount),
                             physicalCount,
-                            Field.IsNullable ? levels.AsSpan(0, chunk) : default);
+                            Field.IsNullable ? levels.AsSpan(0, chunk) : default, cancellationToken: cancellationToken);
                     }
                 }
                 finally
@@ -1361,7 +1366,8 @@ internal abstract class ArrowColumn
         }
 
         private void WriteWidenedInt32SpanDirect<TSource>(
-            ColumnWriter writer, PrimitiveArray<TSource> array, int offset, int length, Func<TSource, int> widen)
+            ColumnWriter writer, PrimitiveArray<TSource> array, int offset, int length, Func<TSource, int> widen,
+            CancellationToken cancellationToken)
             where TSource : unmanaged, IEquatable<TSource>
         {
             const int BatchSize = 4096;
@@ -1370,7 +1376,7 @@ internal abstract class ArrowColumn
             {
                 if (length == 0)
                 {
-                    writer.WriteBatch(default, 0, default);
+                    writer.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var src = array.Values.Slice(offset, length);
@@ -1414,7 +1420,7 @@ internal abstract class ArrowColumn
                         writer.WriteBatch(
                             MemoryMarshal.AsBytes(packed.AsSpan(0, physicalCount)),
                             physicalCount,
-                            Field.IsNullable ? levels.AsSpan(0, chunk) : default);
+                            Field.IsNullable ? levels.AsSpan(0, chunk) : default, cancellationToken: cancellationToken);
                     }
                 }
                 finally
@@ -1567,7 +1573,8 @@ internal abstract class ArrowColumn
         internal override void ValidateDictionaryEntry(DictionaryArray array, int rowIndex) =>
             ValidateRow(array, rowIndex);
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length)
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken)
         {
             var writer = writers[0];
             var descriptor = writer.ColumnDescriptor;
@@ -1576,22 +1583,22 @@ internal abstract class ArrowColumn
             {
                 if (array is BinaryArray binaryArray && descriptor.Physical != 6)
                 {
-                    WriteBinaryArrayDirect(writer, descriptor, binaryArray, offset, length);
+                    WriteBinaryArrayDirect(writer, descriptor, binaryArray, offset, length, cancellationToken);
                     return;
                 }
                 if (array is LargeBinaryArray largeBinaryArray && descriptor.Physical != 6)
                 {
-                    WriteLargeBinaryArrayDirect(writer, descriptor, largeBinaryArray, offset, length);
+                    WriteLargeBinaryArrayDirect(writer, descriptor, largeBinaryArray, offset, length, cancellationToken);
                     return;
                 }
                 if (array is BinaryViewArray binaryViewArray && descriptor.Physical != 6)
                 {
-                    WriteBinaryViewArrayDirect(writer, descriptor, binaryViewArray, offset, length);
+                    WriteBinaryViewArrayDirect(writer, descriptor, binaryViewArray, offset, length, cancellationToken);
                     return;
                 }
                 if (array is FixedSizeBinaryArray fixedBinaryArray && descriptor.Physical == 6)
                 {
-                    WriteFixedSizeBinaryArrayDirect(writer, descriptor, fixedBinaryArray, offset, length);
+                    WriteFixedSizeBinaryArrayDirect(writer, descriptor, fixedBinaryArray, offset, length, cancellationToken);
                     return;
                 }
             }
@@ -1606,7 +1613,7 @@ internal abstract class ArrowColumn
                 {
                     var chunk = Math.Min(length - pos, BatchSize);
                     for (var i = 0; i < chunk; ++i) values[i] = _get(array, offset + pos + i);
-                    logical.WriteBatch(values.AsSpan(0, chunk));
+                    logical.WriteBatch(values.AsSpan(0, chunk), cancellationToken);
                     pos += chunk;
                 } while (pos < length);
             }
@@ -1617,7 +1624,7 @@ internal abstract class ArrowColumn
         }
 
         private static void WriteBinaryArrayDirect(
-            ColumnWriter writer, ColumnDescriptor descriptor, BinaryArray array, int offset, int length)
+            ColumnWriter writer, ColumnDescriptor descriptor, BinaryArray array, int offset, int length, CancellationToken cancellationToken)
         {
             const int BatchSize = 4096;
             writer.BeginWrite();
@@ -1625,7 +1632,7 @@ internal abstract class ArrowColumn
             {
                 if (length == 0)
                 {
-                    writer.WriteBatch(default, 0, default);
+                    writer.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var offsets = array.ValueOffsets;
@@ -1693,7 +1700,7 @@ internal abstract class ArrowColumn
                         }
                         buffer.Advance(writePos);
                         writer.WriteBatch(buffer.WrittenSpan, physicalCount,
-                            nullable ? levels.AsSpan(0, count) : default);
+                            nullable ? levels.AsSpan(0, count) : default, cancellationToken: cancellationToken);
                         currentOffset += count;
                         remaining -= count;
                     }
@@ -1716,7 +1723,7 @@ internal abstract class ArrowColumn
         }
 
         private static void WriteLargeBinaryArrayDirect(
-            ColumnWriter writer, ColumnDescriptor descriptor, LargeBinaryArray array, int offset, int length)
+            ColumnWriter writer, ColumnDescriptor descriptor, LargeBinaryArray array, int offset, int length, CancellationToken cancellationToken)
         {
             const int BatchSize = 4096;
             writer.BeginWrite();
@@ -1724,7 +1731,7 @@ internal abstract class ArrowColumn
             {
                 if (length == 0)
                 {
-                    writer.WriteBatch(default, 0, default);
+                    writer.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var offsets = array.ValueOffsets;
@@ -1788,7 +1795,7 @@ internal abstract class ArrowColumn
                         }
                         buffer.Advance(writePos);
                         writer.WriteBatch(buffer.WrittenSpan, physicalCount,
-                            nullable ? levels.AsSpan(0, count) : default);
+                            nullable ? levels.AsSpan(0, count) : default, cancellationToken: cancellationToken);
                         currentOffset += count;
                         remaining -= count;
                     }
@@ -1811,7 +1818,7 @@ internal abstract class ArrowColumn
         }
 
         private static void WriteBinaryViewArrayDirect(
-            ColumnWriter writer, ColumnDescriptor descriptor, BinaryViewArray array, int offset, int length)
+            ColumnWriter writer, ColumnDescriptor descriptor, BinaryViewArray array, int offset, int length, CancellationToken cancellationToken)
         {
             const int BatchSize = 4096;
             writer.BeginWrite();
@@ -1819,7 +1826,7 @@ internal abstract class ArrowColumn
             {
                 if (length == 0)
                 {
-                    writer.WriteBatch(default, 0, default);
+                    writer.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var bitmap = array.NullBitmapBuffer.Span;
@@ -1875,7 +1882,7 @@ internal abstract class ArrowColumn
                             }
                         }
                         writer.WriteBatch(buffer.WrittenSpan, physicalCount,
-                            nullable ? levels.AsSpan(0, count) : default);
+                            nullable ? levels.AsSpan(0, count) : default, cancellationToken: cancellationToken);
                         currentOffset += count;
                         remaining -= count;
                     }
@@ -1898,7 +1905,7 @@ internal abstract class ArrowColumn
         }
 
         private static void WriteFixedSizeBinaryArrayDirect(
-            ColumnWriter writer, ColumnDescriptor descriptor, FixedSizeBinaryArray array, int offset, int length)
+            ColumnWriter writer, ColumnDescriptor descriptor, FixedSizeBinaryArray array, int offset, int length, CancellationToken cancellationToken)
         {
             const int BatchSize = 4096;
             writer.BeginWrite();
@@ -1906,7 +1913,7 @@ internal abstract class ArrowColumn
             {
                 if (length == 0)
                 {
-                    writer.WriteBatch(default, 0, default);
+                    writer.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var width = descriptor.TypeLength;
@@ -1916,7 +1923,7 @@ internal abstract class ArrowColumn
                 var nullable = descriptor.Nullable;
                 if (!nullable)
                 {
-                    writer.WriteBatch(src, length, default);
+                    writer.WriteBatch(src, length, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var batchLength = Math.Min(length, BatchSize);
@@ -1933,7 +1940,7 @@ internal abstract class ArrowColumn
                             writer.WriteBatch(
                                 src.Slice(pos * width, chunk * width),
                                 chunk,
-                                levels.AsSpan(0, chunk));
+                                levels.AsSpan(0, chunk), cancellationToken: cancellationToken);
                         }
                         return;
                     }
@@ -1965,7 +1972,7 @@ internal abstract class ArrowColumn
                             writer.WriteBatch(
                                 packed.AsSpan(0, physicalCount * width),
                                 physicalCount,
-                                levelSpan);
+                                levelSpan, cancellationToken: cancellationToken);
                         }
                     }
                     finally
@@ -2127,18 +2134,19 @@ internal abstract class ArrowColumn
         internal override IArrowArray EncodeDictionary(DictionaryType dictType, IArrowArray valuesArray) =>
             throw new NotSupportedException("Null dictionary values are not supported.");
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length)
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken)
         {
             var writer = writers[0];
             if (Field.IsNullable)
             {
                 using var logical = writer.LogicalWriter<int?>();
-                logical.WriteBatch(new int?[length]);
+                logical.WriteBatch(new int?[length], cancellationToken);
             }
             else
             {
                 using var logical = writer.LogicalWriter<int>();
-                logical.WriteBatch(System.Array.Empty<int>());
+                logical.WriteBatch(System.Array.Empty<int>(), cancellationToken);
             }
         }
 
@@ -2227,8 +2235,8 @@ internal abstract class ArrowColumn
                 _itemColumn.ValidateRow(list.Values, start + i);
         }
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length) =>
-            WriteNested(writers, array, offset, length);
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken) => WriteNested(writers, array, offset, length, cancellationToken);
 
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             ReadNested(readers, length);
@@ -2379,8 +2387,8 @@ internal abstract class ArrowColumn
                 _itemColumn.ValidateRow(list.Values, start + i);
         }
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length) =>
-            WriteNested(writers, array, offset, length);
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken) => WriteNested(writers, array, offset, length, cancellationToken);
 
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             ReadNested(readers, length);
@@ -2530,8 +2538,8 @@ internal abstract class ArrowColumn
                 _itemColumn.ValidateRow(fsl.Values, start + i);
         }
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length) =>
-            WriteNested(writers, array, offset, length);
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken) => WriteNested(writers, array, offset, length, cancellationToken);
 
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             ReadNested(readers, length);
@@ -2720,8 +2728,8 @@ internal abstract class ArrowColumn
             }
         }
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length) =>
-            WriteNested(writers, array, offset, length);
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken) => WriteNested(writers, array, offset, length, cancellationToken);
 
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             ReadNested(readers, length);
@@ -2906,8 +2914,8 @@ internal abstract class ArrowColumn
             }
         }
 
-        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length) =>
-            WriteNested(writers, array, offset, length);
+        internal override void Write(ReadOnlySpan<ColumnWriter> writers, IArrowArray array, int offset, int length,
+            CancellationToken cancellationToken) => WriteNested(writers, array, offset, length, cancellationToken);
 
         internal override IArrowArray Read(ReadOnlySpan<ColumnReader> readers, int length) =>
             ReadNested(readers, length);

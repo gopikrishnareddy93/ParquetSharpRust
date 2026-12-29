@@ -310,6 +310,7 @@ impl Drop for SpillingPageStore {
 
 impl PageStore for SpillingPageStore {
     fn put(&mut self, value: Bytes) -> parquet::errors::Result<PageKey> {
+        crate::cancellation::check()?;
         self.staged_bytes
             .fetch_add(value.len() as u64, Ordering::Relaxed);
         match &mut self.state {
@@ -375,6 +376,7 @@ impl PageStore for SpillingPageStore {
     }
 
     fn take(&mut self, key: PageKey) -> parquet::errors::Result<Bytes> {
+        crate::cancellation::check()?;
         match &mut self.state {
             SpillingPageStoreState::Memory { pages, .. } => {
                 let bytes = pages
@@ -1452,6 +1454,7 @@ impl ParquetFileWriter {
             }
         }
         for (offset, leaf) in leaves.into_iter().enumerate() {
+            crate::cancellation::check()?;
             let active = self.active_arrow_column_mut(expected_start + offset)?;
             active.writer.write(&leaf)?;
             active.rows += batch_rows;
@@ -1510,6 +1513,7 @@ impl ParquetFileWriter {
             return Err(Error::State("row group is missing columns".into()));
         }
         for index in 0..self.slots.len() {
+            crate::cancellation::check()?;
             if matches!(
                 self.slots[index],
                 ColumnSlot::Active(_) | ColumnSlot::ActiveArrow(_)
@@ -1545,6 +1549,7 @@ impl ParquetFileWriter {
             OutputBackend::Serialized(file) => {
                 let mut group = file.next_row_group()?;
                 for chunk in chunks {
+                    crate::cancellation::check()?;
                     match chunk {
                         FinishedChunk::Encoded(chunk) => match chunk.data {
                             EncodedColumnData::File(staged) => {
@@ -1578,6 +1583,7 @@ impl ParquetFileWriter {
                 )?;
                 let mut scratch_group = scratch_writer.next_row_group()?;
                 for chunk in chunks {
+                    crate::cancellation::check()?;
                     match chunk {
                         FinishedChunk::Encoded(chunk) => match chunk.data {
                             EncodedColumnData::File(file) => {
@@ -1605,6 +1611,7 @@ impl ParquetFileWriter {
                 )?
                 .build()?;
                 for batch in batches {
+                    crate::cancellation::check()?;
                     let batch = batch.map_err(|error| Error::Parquet(error.into()))?;
                     let arrays = batch
                         .columns()
@@ -1722,6 +1729,7 @@ impl ParquetFileWriter {
 
     fn finish(&mut self) -> Result<ParquetMetaData> {
         self.finish_row_group()?;
+        crate::cancellation::check()?;
         let file = self
             .file
             .as_mut()

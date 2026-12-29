@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace ParquetSharpRust;
 
@@ -134,19 +135,20 @@ public sealed class RowGroupWriter : IDisposable
         int length,
         Apache.Arrow.Field field,
         byte[]? cdiFormatBytes = null,
-        byte[]? cdiNameBytes = null)
+        byte[]? cdiNameBytes = null,
+        CancellationToken cancellationToken = default)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
         if (_closed) throw new InvalidOperationException("The row group writer is closed.");
         ParquetFileWriter.WriteArrowColumn(
-            _generation, firstColumnIndex, array, offset, length, field, cdiFormatBytes, cdiNameBytes);
+            _generation, firstColumnIndex, array, offset, length, field, cdiFormatBytes, cdiNameBytes, cancellationToken);
     }
 
-    public void Close()
+    public void Close(CancellationToken cancellationToken = default)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
         if (_closed) return;
-        ParquetFileWriter.CloseRowGroup(_generation);
+        ParquetFileWriter.CloseRowGroup(_generation, cancellationToken);
         _closed = true;
     }
 

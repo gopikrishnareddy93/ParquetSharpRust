@@ -215,6 +215,7 @@ impl StagedPageWriter {
 
 impl PageWriter for StagedPageWriter {
     fn write_page(&mut self, page: CompressedPage) -> Result<PageWriteSpec> {
+        crate::cancellation::check()?;
         let mut storage = self.lock_storage()?;
         let file = storage
             .file

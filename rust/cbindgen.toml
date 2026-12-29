@@ -2,6 +2,11 @@ language = "C"
 include_guard = "PARQUET_SHARP_RUST_FFI_H"
 cpp_compat = true
 usize_is_size_t = true
+after_includes = """
+/* A cancellation_flag may be NULL or point to one atomic byte, initially zero.
+ * Set it to a nonzero value atomically to request cancellation, and keep it alive
+ * until the synchronous call returns. Status 5 reports observed cancellation. */
+"""
 
 [export]
 include = ["PsrColumn", "WriteCallback", "PsrType", "PsrOptions"]

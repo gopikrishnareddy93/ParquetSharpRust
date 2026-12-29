@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+/* A cancellation_flag may be NULL or point to one atomic byte, initially zero.
+ * Set it to a nonzero value atomically to request cancellation, and keep it alive
+ * until the synchronous call returns. Status 5 reports observed cancellation. */
+
 
 typedef struct PsrType {
   uint32_t physical;
@@ -251,6 +255,7 @@ int32_t psr_writer_write_arrow_column(void *handle,
                                       void *c_schema,
                                       uint32_t *out_leaf_count,
                                       uint64_t *out_bytes_written,
+                                      const uint8_t *cancellation_flag,
                                       char **error);
 
 void psr_arrow_release(void *c_array, void *c_schema);
@@ -264,6 +269,7 @@ int32_t psr_reader_read_arrow_batch(void *reader,
                                     void *c_target_schema,
                                     void *out_array,
                                     void *out_schema,
+                                    const uint8_t *cancellation_flag,
                                     char **error);
 
 int32_t psr_writer_append_row_group(void *handle, uint64_t *generation, char **error);
@@ -301,9 +307,13 @@ int32_t psr_writer_close_column(void *handle,
                                 uint64_t generation,
                                 uint32_t index,
                                 uint64_t *bytes_written,
+                                const uint8_t *cancellation_flag,
                                 char **error);
 
-int32_t psr_writer_close_row_group(void *handle, uint64_t generation, char **error);
+int32_t psr_writer_close_row_group(void *handle,
+                                   uint64_t generation,
+                                   const uint8_t *cancellation_flag,
+                                   char **error);
 
 int32_t psr_writer_write_batch(void *handle,
                                uint64_t generation,
@@ -313,6 +323,7 @@ int32_t psr_writer_write_batch(void *handle,
                                size_t count,
                                const int16_t *levels,
                                size_t level_count,
+                               const uint8_t *cancellation_flag,
                                char **error);
 
 int32_t psr_writer_write_batch_levels(void *handle,
@@ -324,6 +335,7 @@ int32_t psr_writer_write_batch_levels(void *handle,
                                       const int16_t *definitions,
                                       const int16_t *repetitions,
                                       size_t level_count,
+                                      const uint8_t *cancellation_flag,
                                       char **error);
 
 int32_t psr_writer_metadata(void *handle,
@@ -333,11 +345,12 @@ int32_t psr_writer_metadata(void *handle,
                             size_t value_length,
                             char **error);
 
-int32_t psr_writer_close(void *handle, char **error);
+int32_t psr_writer_close(void *handle, const uint8_t *cancellation_flag, char **error);
 
 int32_t psr_writer_close_with_metadata(void *handle,
                                        uint8_t **result,
                                        size_t *result_length,
+                                       const uint8_t *cancellation_flag,
                                        char **error);
 
 void psr_writer_free(void *handle);
@@ -350,6 +363,7 @@ int32_t psr_reader_create_from_path(const uint8_t *path,
                                     void **out_reader,
                                     uint8_t **out_metadata_ptr,
                                     size_t *out_metadata_len,
+                                    const uint8_t *cancellation_flag,
                                     char **error);
 
 int32_t psr_reader_create_from_bytes(const uint8_t *data,
@@ -358,6 +372,7 @@ int32_t psr_reader_create_from_bytes(const uint8_t *data,
                                      void **out_reader,
                                      uint8_t **out_metadata_ptr,
                                      size_t *out_metadata_len,
+                                     const uint8_t *cancellation_flag,
                                      char **error);
 
 int32_t psr_reader_create_from_callbacks(void *context,
@@ -367,6 +382,7 @@ int32_t psr_reader_create_from_callbacks(void *context,
                                          void **out_reader,
                                          uint8_t **out_metadata_ptr,
                                          size_t *out_metadata_len,
+                                         const uint8_t *cancellation_flag,
                                          char **error);
 
 void psr_reader_free(void *reader);
@@ -387,6 +403,7 @@ int32_t psr_reader_handle_column_binary(void *reader,
                                         size_t column_index,
                                         uint8_t **result,
                                         size_t *result_length,
+                                        const uint8_t *cancellation_flag,
                                         char **error);
 
 int32_t psr_reader_handle_variant(void *reader,

@@ -4,6 +4,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicI64, Ordering};
 
+mod cancellation;
 mod column_writer;
 mod error;
 mod ffi;
@@ -99,7 +100,7 @@ static ALLOCATOR: TrackingAllocator = TrackingAllocator;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn psr_abi_version() -> u32 {
-    10
+    11
 }
 
 #[unsafe(no_mangle)]

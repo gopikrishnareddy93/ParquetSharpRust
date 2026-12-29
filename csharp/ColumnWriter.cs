@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Reflection;
 
 namespace ParquetSharpRust;
@@ -180,16 +181,16 @@ public class ColumnWriter : IDisposable
     }
 
     internal void WriteBatch(ReadOnlySpan<byte> values, int physicalCount, ReadOnlySpan<short> levels,
-        ReadOnlySpan<short> repetitions = default)
+        ReadOnlySpan<short> repetitions = default, CancellationToken cancellationToken = default)
     {
         if (_delegateSource != null)
         {
-            _delegateSource.WriteBatch(values, physicalCount, levels, repetitions);
+            _delegateSource.WriteBatch(values, physicalCount, levels, repetitions, cancellationToken);
             return;
         }
         if (_disposed) throw new ObjectDisposedException(nameof(ColumnWriter));
         if (_closed) throw new InvalidOperationException("The column writer is closed.");
-        _fileWriter.WriteBatch(_generation, ColumnIndex, values, physicalCount, levels, repetitions);
+        _fileWriter.WriteBatch(_generation, ColumnIndex, values, physicalCount, levels, repetitions, cancellationToken);
         var rows = levels.IsEmpty ? physicalCount : levels.Length;
         if (!repetitions.IsEmpty)
         {
@@ -199,12 +200,12 @@ public class ColumnWriter : IDisposable
         _rowWritten = checked(_rowWritten + rows);
     }
 
-    public virtual long Close()
+    public virtual long Close(CancellationToken cancellationToken = default)
     {
-        if (_delegateSource != null) return _delegateSource.Close();
+        if (_delegateSource != null) return _delegateSource.Close(cancellationToken);
         if (_disposed) throw new ObjectDisposedException(nameof(ColumnWriter));
         if (_closed) return _closeResult;
-        _closeResult = _fileWriter.CloseColumn(_generation, ColumnIndex);
+        _closeResult = _fileWriter.CloseColumn(_generation, ColumnIndex, cancellationToken);
         _closed = true;
         return _closeResult;
     }

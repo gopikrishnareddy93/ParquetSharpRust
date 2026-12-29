@@ -318,7 +318,7 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                     sbyte* error = null;
                     ++_ffiWriteCalls;
                     ParquetSharpRustTelemetry.RecordFfiCall();
-                    var status = Methods.psr_writer_close_with_metadata(Pointer, &result, &resultLength, &error);
+                    var status = Methods.psr_writer_close_with_metadata(Pointer, &result, &resultLength, null, &error);
                     try
                     {
                         Check(status, error, "Read file metadata");
@@ -616,8 +616,11 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         int length,
         Apache.Arrow.Field field,
         byte[]? cdiFormatBytes = null,
-        byte[]? cdiNameBytes = null)
+        byte[]? cdiNameBytes = null,
+        CancellationToken cancellationToken = default)
     {
+        byte flag = 0;
+        using var cancellation = new NativeCancellation(cancellationToken, &flag);
         Enter();
         try
         {
@@ -706,8 +709,9 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                         &stackSchema,
                         &leafCount,
                         &bytesWritten,
+                        cancellation.Flag,
                         &error);
-                    Check(status, error, "Write Arrow column");
+                    Check(status, error, "Write Arrow column", cancellationToken);
                     var count = checked((int)leafCount);
                     for (var i = 0; i < count; ++i)
                     {
@@ -752,8 +756,9 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                     &cSchema,
                     &leafCount,
                     &bytesWritten,
+                    cancellation.Flag,
                     &error);
-                Check(status, error, "Write Arrow column");
+                Check(status, error, "Write Arrow column", cancellationToken);
                 var count = checked((int)leafCount);
                 var rowCount = array.Length;
                 for (var i = 0; i < count; ++i)
@@ -783,8 +788,10 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    internal long CloseColumn(ulong generation, int index)
+    internal long CloseColumn(ulong generation, int index, CancellationToken cancellationToken = default)
     {
+        byte flag = 0;
+        using var cancellation = new NativeCancellation(cancellationToken, &flag);
         Enter();
         try
         {
@@ -793,8 +800,8 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             sbyte* error = null;
             ++_ffiWriteCalls;
             ParquetSharpRustTelemetry.RecordFfiCall();
-            var status = Methods.psr_writer_close_column(Pointer, generation, (uint)index, &bytesWritten, &error);
-            Check(status, error, "Close column");
+            var status = Methods.psr_writer_close_column(Pointer, generation, (uint)index, &bytesWritten, cancellation.Flag, &error);
+            Check(status, error, "Close column", cancellationToken);
             try
             {
                 return checked((long)bytesWritten);
@@ -811,14 +818,15 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    internal void CloseRowGroup(ulong generation)
+    internal void CloseRowGroup(ulong generation, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Enter();
         try
         {
             CheckGeneration(generation);
             if (!_rowGroupOpen) return;
-            FlushActiveRowGroup();
+            FlushActiveRowGroup(cancellationToken);
         }
         finally
         {
@@ -826,14 +834,16 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    private void FlushActiveRowGroup()
+    private void FlushActiveRowGroup(CancellationToken cancellationToken = default)
     {
+        byte flag = 0;
+        using var cancellation = new NativeCancellation(cancellationToken, &flag);
         var startTimestamp = Stopwatch.GetTimestamp();
         sbyte* error = null;
         ++_ffiWriteCalls;
         ParquetSharpRustTelemetry.RecordFfiCall();
-        var status = Methods.psr_writer_close_row_group(Pointer, _generation, &error);
-        Check(status, error, "Close row group");
+        var status = Methods.psr_writer_close_row_group(Pointer, _generation, cancellation.Flag, &error);
+        Check(status, error, "Close row group", cancellationToken);
         var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
         _totalFlushDuration += elapsed;
         _rowGroupOpen = false;
@@ -1038,8 +1048,10 @@ public sealed unsafe class ParquetFileWriter : IDisposable
     internal void Fault() { _faulted = true; }
 
     internal void WriteBatch(ulong generation, int index, ReadOnlySpan<byte> values, int physicalCount,
-        ReadOnlySpan<short> levels, ReadOnlySpan<short> repetitions = default)
+        ReadOnlySpan<short> levels, ReadOnlySpan<short> repetitions = default, CancellationToken cancellationToken = default)
     {
+        byte flag = 0;
+        using var cancellation = new NativeCancellation(cancellationToken, &flag);
         fixed (byte* valuePointer = values)
         fixed (short* levelPointer = levels)
         fixed (short* repetitionPointer = repetitions)
@@ -1049,11 +1061,11 @@ public sealed unsafe class ParquetFileWriter : IDisposable
             ParquetSharpRustTelemetry.RecordFfiCall();
             var status = repetitions.IsEmpty ? Methods.psr_writer_write_batch(
                 Pointer, generation, (uint)index, valuePointer, (nuint)values.Length, (nuint)physicalCount,
-                levelPointer, (nuint)levels.Length, &error)
+                levelPointer, (nuint)levels.Length, cancellation.Flag, &error)
                 : Methods.psr_writer_write_batch_levels(
                     Pointer, generation, (uint)index, valuePointer, (nuint)values.Length, (nuint)physicalCount,
-                    levelPointer, repetitionPointer, (nuint)levels.Length, &error);
-            Check(status, error, "Write batch");
+                    levelPointer, repetitionPointer, (nuint)levels.Length, cancellation.Flag, &error);
+            Check(status, error, "Write batch", cancellationToken);
             var stagedBytes = (long)values.Length + ((long)levels.Length + repetitions.Length) * sizeof(short);
             _handle.RecordRowGroupBytes(stagedBytes);
             var rows = levels.IsEmpty ? physicalCount : levels.Length;
@@ -1072,13 +1084,14 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    public void Close()
+    public void Close(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Enter(allowClosed: true);
         try
         {
             if (_closed) return;
-            CloseCore();
+            CloseCore(cancellationToken);
         }
         finally
         {
@@ -1086,13 +1099,13 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    private void CloseCore()
+    private void CloseCore(CancellationToken cancellationToken = default)
     {
         try
         {
             if (_rowGroupOpen)
             {
-                FlushActiveRowGroup();
+                FlushActiveRowGroup(cancellationToken);
             }
             if (_metadata != null)
             {
@@ -1113,10 +1126,12 @@ public sealed unsafe class ParquetFileWriter : IDisposable
                 }
             }
             sbyte* error = null;
+            byte flag = 0;
+            using var cancellation = new NativeCancellation(cancellationToken, &flag);
             ++_ffiWriteCalls;
             ParquetSharpRustTelemetry.RecordFfiCall();
-            var status = Methods.psr_writer_close(Pointer, &error);
-            Check(status, error, "Close file");
+            var status = Methods.psr_writer_close(Pointer, cancellation.Flag, &error);
+            Check(status, error, "Close file", cancellationToken);
             _handle.ReleaseMemoryPressure();
             _output.Flush();
             _output.Dispose();
@@ -1299,10 +1314,10 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    private void Check(int status, sbyte* error, string operation)
+    private void Check(int status, sbyte* error, string operation, CancellationToken cancellationToken = default)
     {
         if (status != 0) _faulted = true;
-        NativeException.Check(status, error, _output, operation);
+        NativeException.Check(status, error, _output, operation, cancellationToken);
     }
 
     private static Column[] Validate(Column[] columns, Compression compression, bool nested = false)

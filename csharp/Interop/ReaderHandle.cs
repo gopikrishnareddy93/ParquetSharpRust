@@ -219,7 +219,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         bool pageChecksumVerification,
         bool deletePathOnClose,
         out JsonDocument metadata,
-        out long footerSize)
+        out long footerSize,
+        CancellationToken cancellationToken = default)
     {
         NativeAbi.Verify();
         var decryptionScope = decryptionProperties == null ? null : new EncryptionInterop(decryptionProperties);
@@ -235,6 +236,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
             byte* metadataPtr = null;
             nuint metadataLen = 0;
             sbyte* error = null;
+            byte flag = 0;
+            using var cancellation = new NativeCancellation(cancellationToken, &flag);
             fixed (byte* pathPtr = pathBytes)
             {
                 var decryptionOptions = decryptionScope?.Decryption ?? default;
@@ -246,11 +249,13 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                     &nativeReader,
                     &metadataPtr,
                     &metadataLen,
+                    cancellation.Flag,
                     &error);
                 ParquetSharpRustTelemetry.RecordFfiCall();
                 try
                 {
-                    CheckStatus(status, error, decryptionScope, source: null, "Read Parquet metadata");
+                    CheckStatus(status, error, decryptionScope, source: null, "Read Parquet metadata", cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                     readerHandle.SetHandle((IntPtr)nativeReader);
                     nativeReader = null;
                     readerHandle.ConfigureHandle(pageChecksumVerification, out footerSize);
@@ -277,7 +282,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         FileDecryptionProperties? decryptionProperties,
         bool pageChecksumVerification,
         out JsonDocument metadata,
-        out long footerSize)
+        out long footerSize,
+        CancellationToken cancellationToken = default)
     {
         NativeAbi.Verify();
         var decryptionScope = decryptionProperties == null ? null : new EncryptionInterop(decryptionProperties);
@@ -292,6 +298,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
             byte* metadataPtr = null;
             nuint metadataLen = 0;
             sbyte* error = null;
+            byte flag = 0;
+            using var cancellation = new NativeCancellation(cancellationToken, &flag);
             fixed (byte* dataPtr = data)
             {
                 var decryptionOptions = decryptionScope?.Decryption ?? default;
@@ -303,11 +311,13 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                     &nativeReader,
                     &metadataPtr,
                     &metadataLen,
+                    cancellation.Flag,
                     &error);
                 ParquetSharpRustTelemetry.RecordFfiCall();
                 try
                 {
-                    CheckStatus(status, error, decryptionScope, source: null, "Read Parquet metadata");
+                    CheckStatus(status, error, decryptionScope, source: null, "Read Parquet metadata", cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                     readerHandle.SetHandle((IntPtr)nativeReader);
                     nativeReader = null;
                     if (readerHandle._memoryPressureBytes > 0)
@@ -339,7 +349,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         FileDecryptionProperties? decryptionProperties,
         bool pageChecksumVerification,
         out JsonDocument metadata,
-        out long footerSize)
+        out long footerSize,
+        CancellationToken cancellationToken = default)
     {
         NativeAbi.Verify();
         var decryptionScope = decryptionProperties == null ? null : new EncryptionInterop(decryptionProperties);
@@ -358,6 +369,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
             var optionsPtr = decryptionScope == null ? null : &decryptionOptions;
             var callbackPtr = (delegate* unmanaged[Cdecl]<void*, ulong, byte*, nuint, nuint*, int>)
                 Marshal.GetFunctionPointerForDelegate(source.Callback);
+            byte flag = 0;
+            using var cancellation = new NativeCancellation(cancellationToken, &flag);
             var status = Methods.psr_reader_create_from_callbacks(
                 null,
                 callbackPtr,
@@ -366,11 +379,13 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                 &nativeReader,
                 &metadataPtr,
                 &metadataLen,
+                cancellation.Flag,
                 &error);
             ParquetSharpRustTelemetry.RecordFfiCall();
             try
             {
-                CheckStatus(status, error, decryptionScope, source, "Read Parquet metadata");
+                CheckStatus(status, error, decryptionScope, source, "Read Parquet metadata", cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 readerHandle.SetHandle((IntPtr)nativeReader);
                 nativeReader = null;
                 readerHandle.ConfigureHandle(pageChecksumVerification, out footerSize);
@@ -399,7 +414,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         LogicalTypeFactory? logicalTypeFactory,
         LogicalReadConverterFactory? logicalReadConverterFactory,
         ParquetFileReader? fileReader,
-        Func<ColumnChunkMetaData>? columnChunkMetaDataFactory)
+        Func<ColumnChunkMetaData>? columnChunkMetaDataFactory,
+        CancellationToken cancellationToken = default)
     {
         var addedRef = false;
         try
@@ -408,17 +424,21 @@ internal sealed unsafe class ReaderHandle : SafeHandle
             byte* result = null;
             nuint resultLength = 0;
             sbyte* error = null;
+            byte flag = 0;
+            using var cancellation = new NativeCancellation(cancellationToken, &flag);
             var status = Methods.psr_reader_handle_column_binary(
                 (void*)DangerousGetHandle(),
                 (nuint)rowGroupIndex,
                 (nuint)columnIndex,
                 &result,
                 &resultLength,
+                cancellation.Flag,
                 &error);
             ParquetSharpRustTelemetry.RecordFfiCall();
             try
             {
-                CheckStatus(status, error, _decryption, _source, "Read Parquet column");
+                CheckStatus(status, error, _decryption, _source, "Read Parquet column", cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (result == null)
                     throw new ParquetException("Native reader returned no column data.");
                 if (resultLength > int.MaxValue)
@@ -533,12 +553,15 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         int rowOffset,
         int maxRows,
         ReadOnlySpan<nuint> leafIndices,
-        Apache.Arrow.Schema? targetSchema)
+        Apache.Arrow.Schema? targetSchema,
+        CancellationToken cancellationToken = default)
     {
         var addedRef = false;
         try
         {
             DangerousAddRef(ref addedRef);
+            byte flag = 0;
+            using var cancellation = new NativeCancellation(cancellationToken, &flag);
             Apache.Arrow.C.CArrowSchema cTargetSchema = default;
             Apache.Arrow.C.CArrowArray cOutArray = default;
             Apache.Arrow.C.CArrowSchema cOutSchema = default;
@@ -564,9 +587,11 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                         targetSchemaPtr,
                         &cOutArray,
                         &cOutSchema,
+                        cancellation.Flag,
                         &error);
                     ParquetSharpRustTelemetry.RecordFfiCall();
-                    CheckStatus(status, error, _decryption, _source, "Read Parquet Arrow batch");
+                    CheckStatus(status, error, _decryption, _source, "Read Parquet Arrow batch", cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
 
                 var importedSchema = Apache.Arrow.C.CArrowSchemaImporter.ImportSchema(&cOutSchema);
@@ -628,7 +653,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         sbyte* error,
         EncryptionInterop? decryption,
         NativeRandomAccessSource? source,
-        string operation)
+        string operation,
+        CancellationToken cancellationToken = default)
     {
         try
         {
@@ -642,11 +668,11 @@ internal sealed unsafe class ReaderHandle : SafeHandle
 
         if (decryption != null)
         {
-            decryption.Check(status, error, operation);
+            decryption.Check(status, error, operation, cancellationToken);
         }
         else
         {
-            NativeException.Check(status, error, operation);
+            NativeException.Check(status, error, operation, cancellationToken);
         }
     }
 

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
 using ParquetSharpRust.Schema;
@@ -236,32 +237,34 @@ public sealed class FileWriter : IDisposable
         return new GroupNode("schema", Repetition.Required, nodes, LogicalType.None());
     }
 
-    public void NewRowGroup() => NewRowGroup(long.MaxValue);
-    public void NewRowGroup(long chunkSize)
+    public void NewRowGroup(long chunkSize = long.MaxValue, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Check();
         if (chunkSize <= 0) throw new ArgumentOutOfRangeException(nameof(chunkSize));
-        FinishGroup();
+        FinishGroup(cancellationToken);
         Mutate(() => _group = _writer.AppendBufferedRowGroup());
         _chunkSize = chunkSize;
         _leafIndex = 0;
     }
 
-    public void NewBufferedRowGroup()
+    public void NewBufferedRowGroup(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Check();
-        FinishGroup();
+        FinishGroup(cancellationToken);
         _buffered = true;
     }
 
-    public void WriteColumnChunk(IArrowArray array)
+    public void WriteColumnChunk(IArrowArray array, CancellationToken cancellationToken = default)
     {
         if (array == null) throw new ArgumentNullException(nameof(array));
-        WriteColumnChunk(new ChunkedArray(new[] { array }));
+        WriteColumnChunk(new ChunkedArray(new[] { array }), cancellationToken);
     }
 
-    public void WriteColumnChunk(ChunkedArray array)
+    public void WriteColumnChunk(ChunkedArray array, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Check();
         if (array == null) throw new ArgumentNullException(nameof(array));
         if (_buffered || _group == null) throw new InvalidOperationException("Call NewRowGroup before writing column chunks.");
@@ -270,21 +273,30 @@ public sealed class FileWriter : IDisposable
         if (_columnIndex > 0 && array.Length != _groupRows) throw new ArgumentException("Column row counts must match.", nameof(array));
         var adapter = _columns[_columnIndex];
         ValidateChunkedArray(adapter, array);
-        Mutate(() =>
+        try
         {
-            WriteChunkedColumn(_group, _columnIndex, array, 0, array.Length, closeColumns: true);
+            WriteChunkedColumn(_group, _columnIndex, array, 0, array.Length, closeColumns: true, cancellationToken);
             _leafIndex += adapter.LeafCount;
             _groupRows = array.Length;
             ++_columnIndex;
-        });
+        }
+        catch (Exception exception)
+        {
+            Fault(exception);
+            throw;
+        }
     }
 
-    public void WriteRecordBatch(RecordBatch recordBatch, long chunkSize = 1024 * 1024)
+    public void WriteRecordBatch(
+        RecordBatch recordBatch,
+        long chunkSize = 1024 * 1024,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Check();
         ValidateBatch(recordBatch);
         if (chunkSize <= 0) throw new ArgumentOutOfRangeException(nameof(chunkSize));
-        FinishGroup();
+        FinishGroup(cancellationToken);
         try
         {
             for (var offset = 0; offset < recordBatch.Length;)
@@ -304,31 +316,33 @@ public sealed class FileWriter : IDisposable
                             count,
                             adapter.CdiField,
                             adapter.CdiFormatBytes,
-                            adapter.CdiNameBytes);
+                            adapter.CdiNameBytes,
+                            cancellationToken);
                     }
-                    _writer.CloseRowGroup(generation);
+                    _writer.CloseRowGroup(generation, cancellationToken);
                 }
                 else
                 {
                     using var group = _writer.AppendBufferedRowGroup();
                     for (var index = 0; index < _columns.Length; ++index)
                     {
-                        WriteColumnSlice(group, index, recordBatch.Column(index), offset, count, closeColumns: true);
+                        WriteColumnSlice(group, index, recordBatch.Column(index), offset, count, closeColumns: true, cancellationToken);
                     }
-                    group.Close();
+                    group.Close(cancellationToken);
                 }
                 offset += count;
             }
         }
-        catch
+        catch (Exception exception)
         {
-            _faulted = true;
+            Fault(exception);
             throw;
         }
     }
 
-    public void WriteBufferedRecordBatch(RecordBatch recordBatch)
+    public void WriteBufferedRecordBatch(RecordBatch recordBatch, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Check();
         if (!_buffered) throw new InvalidOperationException("Call NewBufferedRowGroup before writing buffered batches.");
         ValidateBatch(recordBatch);
@@ -337,18 +351,19 @@ public sealed class FileWriter : IDisposable
             _bufferedGroup ??= _writer.AppendBufferedRowGroup();
             for (var index = 0; index < _columns.Length; ++index)
             {
-                WriteColumnSlice(_bufferedGroup, index, recordBatch.Column(index), 0, recordBatch.Length, closeColumns: false);
+                WriteColumnSlice(_bufferedGroup, index, recordBatch.Column(index), 0, recordBatch.Length, closeColumns: false, cancellationToken);
             }
         }
-        catch
+        catch (Exception exception)
         {
-            _faulted = true;
+            Fault(exception);
             throw;
         }
     }
 
-    public void WriteTable(Table table, long chunkSize = 1024 * 1024)
+    public void WriteTable(Table table, long chunkSize = 1024 * 1024, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Check();
         if (table == null) throw new ArgumentNullException(nameof(table));
         if (chunkSize <= 0) throw new ArgumentOutOfRangeException(nameof(chunkSize));
@@ -360,7 +375,7 @@ public sealed class FileWriter : IDisposable
             if (column.Length != table.RowCount) throw new ArgumentException("Table column row counts must match.", nameof(table));
             ValidateChunkedArray(_columns[index], column.Data);
         }
-        FinishGroup();
+        FinishGroup(cancellationToken);
         try
         {
             for (long offset = 0; offset < table.RowCount;)
@@ -369,20 +384,27 @@ public sealed class FileWriter : IDisposable
                 using var group = _writer.AppendBufferedRowGroup();
                 for (var index = 0; index < _columns.Length; ++index)
                 {
-                    WriteChunkedColumn(group, index, table.Column(index).Data, offset, count, closeColumns: true);
+                    WriteChunkedColumn(group, index, table.Column(index).Data, offset, count, closeColumns: true, cancellationToken);
                 }
-                group.Close();
+                group.Close(cancellationToken);
                 offset += count;
             }
         }
-        catch
+        catch (Exception exception)
         {
-            _faulted = true;
+            Fault(exception);
             throw;
         }
     }
 
-    private void WriteColumnSlice(RowGroupWriter group, int index, IArrowArray array, int offset, int count, bool closeColumns)
+    private void WriteColumnSlice(
+        RowGroupWriter group,
+        int index,
+        IArrowArray array,
+        int offset,
+        int count,
+        bool closeColumns,
+        CancellationToken cancellationToken)
     {
         var adapter = _columns[index];
         var leafOffset = _leafOffsets[index];
@@ -395,7 +417,8 @@ public sealed class FileWriter : IDisposable
                 count,
                 adapter.CdiField,
                 adapter.CdiFormatBytes,
-                adapter.CdiNameBytes);
+                adapter.CdiNameBytes,
+                cancellationToken);
             return;
         }
 
@@ -405,11 +428,11 @@ public sealed class FileWriter : IDisposable
         {
             for (var k = 0; k < writers.Length; ++k)
                 writers[k] = group.Column(leafOffset + k);
-            adapter.Write(writers, array, offset, count);
+            adapter.Write(writers, array, offset, count, cancellationToken);
             if (closeColumns)
             {
                 for (var k = 0; k < writers.Length; ++k)
-                    writers[k].Close();
+                    writers[k].Close(cancellationToken);
             }
         }
         finally
@@ -422,7 +445,14 @@ public sealed class FileWriter : IDisposable
         }
     }
 
-    private void WriteChunkedColumn(RowGroupWriter group, int index, ChunkedArray array, long offset, long length, bool closeColumns)
+    private void WriteChunkedColumn(
+        RowGroupWriter group,
+        int index,
+        ChunkedArray array,
+        long offset,
+        long length,
+        bool closeColumns,
+        CancellationToken cancellationToken)
     {
         var adapter = _columns[index];
         var leafOffset = _leafOffsets[index];
@@ -440,7 +470,8 @@ public sealed class FileWriter : IDisposable
                     count,
                     adapter.CdiField,
                     adapter.CdiFormatBytes,
-                    adapter.CdiNameBytes);
+                    adapter.CdiNameBytes,
+                    cancellationToken);
                 length -= count;
                 offset = 0;
             }
@@ -454,11 +485,11 @@ public sealed class FileWriter : IDisposable
         {
             for (var k = 0; k < writers.Length; ++k)
                 writers[k] = group.Column(leafOffset + k);
-            WriteRange(writers, adapter, array, offset, length);
+            WriteRange(writers, adapter, array, offset, length, cancellationToken);
             if (closeColumns)
             {
                 for (var k = 0; k < writers.Length; ++k)
-                    writers[k].Close();
+                    writers[k].Close(cancellationToken);
             }
         }
         finally
@@ -471,28 +502,42 @@ public sealed class FileWriter : IDisposable
         }
     }
 
-    private static void WriteRange(ReadOnlySpan<ColumnWriter> writers, ArrowColumn adapter, ChunkedArray array, long offset, long length)
+    private static void WriteRange(
+        ReadOnlySpan<ColumnWriter> writers,
+        ArrowColumn adapter,
+        ChunkedArray array,
+        long offset,
+        long length,
+        CancellationToken cancellationToken)
     {
         for (var chunk = 0; chunk < array.ArrayCount && length > 0; ++chunk)
         {
             var data = array.ArrowArray(chunk);
             if (offset >= data.Length) { offset -= data.Length; continue; }
             var count = (int)Math.Min(length, data.Length - offset);
-            adapter.Write(writers, data, (int)offset, count);
+            adapter.Write(writers, data, (int)offset, count, cancellationToken);
             length -= count;
             offset = 0;
         }
         if (length != 0) throw new ArgumentException("Chunked array ended before the requested row count.");
     }
 
-    public void Close()
+    public void Close(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (_disposed) throw new ObjectDisposedException(nameof(FileWriter));
         if (_closed) return;
         Check();
-        FinishGroup();
-        try { _writer.Close(); }
-        catch { _faulted = true; throw; }
+        FinishGroup(cancellationToken);
+        try
+        {
+            _writer.Close(cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            Fault(exception);
+            throw;
+        }
         _closed = true;
     }
 
@@ -542,14 +587,13 @@ public sealed class FileWriter : IDisposable
         }
     }
 
-    private void FinishGroup()
+    private void FinishGroup(CancellationToken cancellationToken)
     {
         if (_buffered)
         {
             if (_bufferedGroup != null)
             {
-                try { _bufferedGroup.Close(); }
-                catch { _faulted = true; throw; }
+                CloseGroup(_bufferedGroup, cancellationToken);
                 _bufferedGroup.Dispose();
                 _bufferedGroup = null;
             }
@@ -558,12 +602,24 @@ public sealed class FileWriter : IDisposable
         if (_group != null)
         {
             if (_columnIndex != _columns.Length) throw new InvalidOperationException("Write every column before closing the row group.");
-            try { _group.Close(); }
-            catch { _faulted = true; throw; }
+            CloseGroup(_group, cancellationToken);
             _group.Dispose();
             _group = null;
             _columnIndex = 0;
             _leafIndex = 0;
+        }
+    }
+
+    private void CloseGroup(RowGroupWriter group, CancellationToken cancellationToken)
+    {
+        try
+        {
+            group.Close(cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            Fault(exception);
+            throw;
         }
     }
 
@@ -580,6 +636,12 @@ public sealed class FileWriter : IDisposable
     {
         try { action(); }
         catch { _faulted = true; throw; }
+    }
+
+    private void Fault(Exception exception)
+    {
+        _faulted = true;
+        if (exception is OperationCanceledException) _writer.Fault();
     }
 
     private void Check()

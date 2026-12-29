@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using TextEncoding = System.Text.Encoding;
 using ParquetSharpRust.IO;
 using ParquetSharpRust.Interop.Generated;
@@ -9,11 +10,14 @@ namespace ParquetSharpRust.Interop;
 
 internal static unsafe class NativeException
 {
-    internal static void Check(int status, sbyte* error, string operation)
+    private const int CanceledStatus = 5;
+
+    internal static void Check(int status, sbyte* error, string operation, CancellationToken cancellationToken = default)
     {
         try
         {
             if (status == 0) return;
+            if (status == CanceledStatus) throw new OperationCanceledException(cancellationToken);
             var length = 0;
             if (error != null)
             {
@@ -35,11 +39,13 @@ internal static unsafe class NativeException
         }
     }
 
-    internal static void Check(int status, sbyte* error, NativeManagedOutputStream output, string operation)
+    internal static void Check(int status, sbyte* error, NativeManagedOutputStream output, string operation,
+        CancellationToken cancellationToken = default)
     {
         try
         {
             output.ThrowIfFailed();
+            if (status == CanceledStatus) throw new OperationCanceledException(cancellationToken);
             if (status == 0)
             {
                 return;

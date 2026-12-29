@@ -2,7 +2,7 @@
 
 `ParquetSharpRust.Arrow` provides a managed Apache.Arrow bridge over the Rust-backed reader and writer.
 
-The API matrices in this directory document **signature availability** and implementation status. Supported data mappings and execution behavior are described below.
+The API matrices in this directory document **call availability** and implementation status. Supported data mappings and execution behavior are described below.
 
 ## Supported data
 
@@ -61,8 +61,8 @@ writer.Close();
 at most `chunkSize` rows (default 1,048,576). An empty batch/table adds no row group.
 `NewRowGroup` starts sequential, complete-column writing through
 `WriteColumnChunk`; all columns must have equal row counts and be supplied before
-another group or `Close`. The `NewRowGroup(long)` overload sets an upper row-count
-limit for the column chunks in that group.
+another group or `Close`. The optional `chunkSize` parameter sets an upper
+row-count limit for the column chunks in that group.
 
 `NewBufferedRowGroup` and `WriteBufferedRecordBatch` accumulate deep-cloned batches
 until another group, a non-buffered write, or `Close`. The batches become one
@@ -97,8 +97,10 @@ the supplied index arrays, and accepts empty selections. Null selections mean al
 It returns an `IArrowArrayStream`; each returned batch belongs to the caller.
 `ArrowReaderProperties.BatchSize` controls the maximum rows per returned batch
 (default 65,536; valid range 1 through `int.MaxValue`). Batches do not cross row-group
-boundaries. Cancellation is checked before each synchronous read. Streams depend on
-the parent reader's lifetime, but disposing a batch stream does not dispose its parent.
+boundaries. `ReadNextRecordBatchAsync` checks cancellation before reading and
+passes the token to native decoding. Canceling a read does not consume the batch.
+Streams depend on the parent reader's lifetime, but disposing a batch stream does
+not dispose its parent.
 
 `ArrowReaderProperties` supports `BatchSize`, `UseThreads`, `PreBuffer`,
 `ArrowExtensionEnabled`, `BinaryType` (`Binary`, `LargeBinary`, `BinaryView`,

@@ -198,6 +198,15 @@ unsafe fn text(pointer: *const u8, length: usize) -> Result<String> {
 }
 
 unsafe fn boundary(error: *mut *mut c_char, operation: impl FnOnce() -> Result<()>) -> i32 {
+    // SAFETY: The error pointer is from the caller; a null flag does not borrow storage.
+    unsafe { cancellation_boundary(error, std::ptr::null(), operation) }
+}
+
+unsafe fn cancellation_boundary(
+    error: *mut *mut c_char,
+    cancellation_flag: *const u8,
+    operation: impl FnOnce() -> Result<()>,
+) -> i32 {
     if error.is_null() {
         return 1;
     }
@@ -206,13 +215,18 @@ unsafe fn boundary(error: *mut *mut c_char, operation: impl FnOnce() -> Result<(
     unsafe {
         *error = std::ptr::null_mut();
     }
-    let (status, message) = match catch_unwind(AssertUnwindSafe(operation)) {
+    // SAFETY: A non-null flag is caller-owned atomic storage valid for this synchronous call.
+    let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
+        crate::cancellation::scoped(cancellation_flag, operation)
+    }));
+    let (status, message) = match outcome {
         Ok(Ok(())) => return 0,
         Ok(Err(error)) => {
             let status = match error {
                 Error::Argument(_) => 1,
                 Error::State(_) => 2,
                 Error::Parquet(_) => 3,
+                Error::Canceled => return 5,
             };
             (status, error.to_string())
         }
@@ -666,12 +680,13 @@ pub unsafe extern "C" fn psr_writer_write_arrow_column(
     c_schema: *mut c_void,
     out_leaf_count: *mut u32,
     out_bytes_written: *mut u64,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: All raw pointers (`handle`, `c_array`, `c_schema`, `out_leaf_count`, `out_bytes_written`, `error`)
     // are checked for null before dereferencing and move/zero semantics follow the Arrow C Data Interface contract.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             let ffi_array = if c_array.is_null() {
                 None
             } else {
@@ -769,12 +784,13 @@ pub unsafe extern "C" fn psr_reader_read_arrow_batch(
     c_target_schema: *mut c_void,
     out_array: *mut c_void,
     out_schema: *mut c_void,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: All raw pointers (`reader`, `leaf_indices`, `c_target_schema`, `out_array`, `out_schema`, `error`)
     // are validated for null/length before dereferencing, and Arrow C Data Interface structs are moved/written safely.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             let owned_target_schema = if c_target_schema.is_null() {
                 None
             } else {
@@ -998,12 +1014,13 @@ pub unsafe extern "C" fn psr_writer_close_column(
     generation: u64,
     index: u32,
     bytes_written: *mut u64,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, `bytes_written` is verified non-null before writing,
     // and `with_writer` validates `handle` and acquires exclusive access via `try_lock`.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             if bytes_written.is_null() {
                 return Err(Error::Argument("bytes-written output is null".into()));
             }
@@ -1017,12 +1034,13 @@ pub unsafe extern "C" fn psr_writer_close_column(
 pub unsafe extern "C" fn psr_writer_close_row_group(
     handle: *mut c_void,
     generation: u64,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, and `with_writer` validates `handle` and acquires
     // exclusive access via `try_lock`.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             with_writer(handle, |writer| writer.close_row_group(generation))
         })
     }
@@ -1038,12 +1056,13 @@ pub unsafe extern "C" fn psr_writer_write_batch(
     count: usize,
     levels: *const i16,
     level_count: usize,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, `slice` validates `bytes` and `levels` for nullity,
     // alignment (`i16`), and length bounds, and `with_writer` validates `handle`.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             let bytes = slice(bytes, byte_count)?;
             let levels = slice(levels, level_count)?;
             with_writer(handle, |writer| {
@@ -1064,12 +1083,13 @@ pub unsafe extern "C" fn psr_writer_write_batch_levels(
     definitions: *const i16,
     repetitions: *const i16,
     level_count: usize,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, `slice` validates `bytes`, `definitions`, and `repetitions`
     // for nullity, alignment (`i16`), and length bounds, and `with_writer` validates `handle`.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             let bytes = slice(bytes, byte_count)?;
             let definitions = slice(definitions, level_count)?;
             let repetitions = slice(repetitions, level_count)?;
@@ -1108,9 +1128,17 @@ pub unsafe extern "C" fn psr_writer_metadata(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn psr_writer_close(handle: *mut c_void, error: *mut *mut c_char) -> i32 {
+pub unsafe extern "C" fn psr_writer_close(
+    handle: *mut c_void,
+    cancellation_flag: *const u8,
+    error: *mut *mut c_char,
+) -> i32 {
     // SAFETY: `boundary` checks `error`, and `with_writer` validates `handle` and locks the writer.
-    unsafe { boundary(error, || with_writer(handle, ParquetFileWriter::close)) }
+    unsafe {
+        cancellation_boundary(error, cancellation_flag, || {
+            with_writer(handle, ParquetFileWriter::close)
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1118,12 +1146,13 @@ pub unsafe extern "C" fn psr_writer_close_with_metadata(
     handle: *mut c_void,
     result: *mut *mut u8,
     result_length: *mut usize,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, `write_output_buffer` validates `result` and `result_length`,
     // and `with_writer_or_closed` validates `handle` and locks the writer mutex.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             write_output_buffer(result, result_length, || {
                 with_writer_or_closed(handle, ParquetFileWriter::close_with_metadata)
             })
@@ -1202,13 +1231,14 @@ pub unsafe extern "C" fn psr_reader_create_from_path(
     out_reader: *mut *mut c_void,
     out_metadata_ptr: *mut *mut u8,
     out_metadata_len: *mut usize,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, nullable output pointers are guarded with `is_null()`
     // before zeroing, `text` validates `path`/`path_length`, and `create_reader_handle` validates
     // `decryption` and all output pointers.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             if !out_reader.is_null() {
                 *out_reader = std::ptr::null_mut();
             }
@@ -1240,12 +1270,13 @@ pub unsafe extern "C" fn psr_reader_create_from_bytes(
     out_reader: *mut *mut c_void,
     out_metadata_ptr: *mut *mut u8,
     out_metadata_len: *mut usize,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, output pointers are guarded with `is_null()`, `slice`
     // validates `data`/`data_length`, and `create_reader_handle` validates `decryption` and outputs.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             if !out_reader.is_null() {
                 *out_reader = std::ptr::null_mut();
             }
@@ -1280,12 +1311,13 @@ pub unsafe extern "C" fn psr_reader_create_from_callbacks(
     out_reader: *mut *mut c_void,
     out_metadata_ptr: *mut *mut u8,
     out_metadata_len: *mut usize,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, output pointers are guarded with `is_null()`, `read_at`
     // is verified non-null, and `create_reader_handle` validates `decryption` and output pointers.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             if !out_reader.is_null() {
                 *out_reader = std::ptr::null_mut();
             }
@@ -1384,12 +1416,13 @@ pub unsafe extern "C" fn psr_reader_handle_column_binary(
     column_index: usize,
     result: *mut *mut u8,
     result_length: *mut usize,
+    cancellation_flag: *const u8,
     error: *mut *mut c_char,
 ) -> i32 {
     // SAFETY: `boundary` checks `error`, `write_output_buffer` validates `result` and
     // `result_length`, and `inspect_reader` validates `reader`.
     unsafe {
-        boundary(error, || {
+        cancellation_boundary(error, cancellation_flag, || {
             write_output_buffer(result, result_length, || {
                 inspect_reader(reader, |state| {
                     state.column_binary(row_group_index, column_index)
@@ -2356,6 +2389,7 @@ mod tests {
                 1,
                 std::ptr::null(),
                 0,
+                std::ptr::null(),
                 &mut error,
             );
             assert_eq!(status, 1);
@@ -2649,6 +2683,7 @@ mod tests {
                                     1,
                                     def_levels.as_ptr(),
                                     1,
+                                    std::ptr::null(),
                                     &mut error,
                                 ),
                                 3,
@@ -2671,6 +2706,7 @@ mod tests {
                                     def_levels.as_ptr(),
                                     rep_levels.as_ptr(),
                                     2,
+                                    std::ptr::null(),
                                     &mut error,
                                 ),
                                 1,
@@ -2693,6 +2729,7 @@ mod tests {
                                     2,
                                     std::ptr::null(),
                                     0,
+                                    std::ptr::null(),
                                     &mut error,
                                 ),
                                 3,
@@ -2701,7 +2738,11 @@ mod tests {
                         }
                     }
                     // Subsequent operation on faulted writer returns State error (2).
-                    assert_err(psr_writer_close(temp_handle, &mut error), 2, &mut error);
+                    assert_err(
+                        psr_writer_close(temp_handle, std::ptr::null(), &mut error),
+                        2,
+                        &mut error,
+                    );
                     psr_writer_free(temp_handle);
                 }
 
@@ -2772,6 +2813,7 @@ mod tests {
                         1,
                         unaligned_levels,
                         2,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     1,
@@ -2789,6 +2831,7 @@ mod tests {
                         1,
                         def_levels.as_ptr(),
                         2,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     0
@@ -2857,13 +2900,21 @@ mod tests {
                         generation,
                         0,
                         std::ptr::null_mut(),
+                        std::ptr::null(),
                         &mut error,
                     ),
                     1,
                     &mut error,
                 );
                 assert_eq!(
-                    psr_writer_close_column(handle, generation, 0, &mut written, &mut error),
+                    psr_writer_close_column(
+                        handle,
+                        generation,
+                        0,
+                        &mut written,
+                        std::ptr::null(),
+                        &mut error
+                    ),
                     0
                 );
 
@@ -2884,16 +2935,24 @@ mod tests {
                         2,
                         std::ptr::null(),
                         0,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     0
                 );
                 assert_eq!(
-                    psr_writer_close_column(handle, generation, 1, &mut written, &mut error),
+                    psr_writer_close_column(
+                        handle,
+                        generation,
+                        1,
+                        &mut written,
+                        std::ptr::null(),
+                        &mut error
+                    ),
                     0
                 );
                 assert_eq!(
-                    psr_writer_close_row_group(handle, generation, &mut error),
+                    psr_writer_close_row_group(handle, generation, std::ptr::null(), &mut error),
                     0
                 );
 
@@ -2910,8 +2969,12 @@ mod tests {
 
                 // Close writer once, verify second psr_writer_close returns State error (2),
                 // and verify psr_writer_close_with_metadata still succeeds on closed writer.
-                assert_eq!(psr_writer_close(handle, &mut error), 0);
-                assert_err(psr_writer_close(handle, &mut error), 2, &mut error);
+                assert_eq!(psr_writer_close(handle, std::ptr::null(), &mut error), 0);
+                assert_err(
+                    psr_writer_close(handle, std::ptr::null(), &mut error),
+                    2,
+                    &mut error,
+                );
 
                 let mut meta_ptr: *mut u8 = std::ptr::null_mut();
                 let mut meta_len: usize = 0;
@@ -2920,6 +2983,7 @@ mod tests {
                         handle,
                         &mut meta_ptr,
                         &mut meta_len,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     0
@@ -2993,6 +3057,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     );
                     assert!(reader.is_null());
@@ -3030,6 +3095,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     1,
@@ -3045,6 +3111,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     1,
@@ -3058,6 +3125,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     1,
@@ -3074,6 +3142,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     1,
@@ -3088,6 +3157,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     3,
@@ -3102,6 +3172,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     3,
@@ -3280,6 +3351,7 @@ mod tests {
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
+                        std::ptr::null(),
                         &mut error,
                     );
                     if status == 0 {
@@ -3397,20 +3469,28 @@ mod tests {
                         values.len(),
                         std::ptr::null(),
                         0,
+                        std::ptr::null(),
                         &mut error,
                     ),
                     0
                 );
                 let mut written = 0u64;
                 assert_eq!(
-                    psr_writer_close_column(writer, generation, col_idx, &mut written, &mut error),
+                    psr_writer_close_column(
+                        writer,
+                        generation,
+                        col_idx,
+                        &mut written,
+                        std::ptr::null(),
+                        &mut error
+                    ),
                     0
                 );
                 assert_eq!(
-                    psr_writer_close_row_group(writer, generation, &mut error),
+                    psr_writer_close_row_group(writer, generation, std::ptr::null(), &mut error),
                     0
                 );
-                assert_eq!(psr_writer_close(writer, &mut error), 0);
+                assert_eq!(psr_writer_close(writer, std::ptr::null(), &mut error), 0);
                 psr_writer_free(writer);
 
                 // Open via both bytes and callbacks, verify column JSON, Bloom filter, checksums,
@@ -3430,6 +3510,7 @@ mod tests {
                             &mut reader,
                             &mut meta_ptr,
                             &mut meta_len,
+                            std::ptr::null(),
                             &mut error,
                         )
                     } else {
@@ -3440,6 +3521,7 @@ mod tests {
                             &mut reader,
                             &mut meta_ptr,
                             &mut meta_len,
+                            std::ptr::null(),
                             &mut error,
                         )
                     };

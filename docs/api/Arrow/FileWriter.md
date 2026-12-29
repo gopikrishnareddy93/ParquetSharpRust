@@ -5,8 +5,8 @@
 Behavior and supported values: [Arrow bridge](README.md).
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
-Declared public members only; optional defaults and nullable-reference annotations are omitted.
-Ticks compare signatures, not behavior, supported values, or full generic constraints.
+Public members only; shared calls are shown without ParquetSharpRust-only optional parameters. Optional defaults and nullable-reference annotations are omitted.
+Ticks compare API availability, not binary compatibility, behavior, supported values, or full generic constraints.
 
 Framework base: `object` (framework-inherited members excluded).
 
@@ -31,3 +31,5 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.FileWriter` | `property long EstimatedMemoryBytes { get; }` | ✗ | ✓ |
 | `Arrow.FileWriter` | `property long InProgressRows { get; }` | ✗ | ✓ |
 | `Arrow.FileWriter` | `property Apache.Arrow.Schema Schema { get; }` | ✓ | ✓ |
+
+In ParquetSharpRust, `Close`, `NewBufferedRowGroup`, `NewRowGroup`, `WriteBufferedRecordBatch`, `WriteColumnChunk`, `WriteRecordBatch`, and `WriteTable` accept an optional `CancellationToken`. Cancellation throws `OperationCanceledException` with the supplied token. If cancellation interrupts a write or row-group flush, discard the writer and any partial output.
