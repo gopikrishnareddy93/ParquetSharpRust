@@ -4,7 +4,7 @@
 
 Reference: ParquetSharp NuGet 25.0.1 (.NET 8 asset). ✓ = public API present; ✗ = absent.
 Public members only; shared calls are shown without ParquetSharpRust-only optional parameters. Optional defaults and nullable-reference annotations are omitted.
-Ticks compare API availability, not binary compatibility, behavior, supported values, or full generic constraints.
+Ticks compare API availability, not behavior, supported values, or full generic constraints.
 
 Framework base: `object` (framework-inherited members excluded).
 

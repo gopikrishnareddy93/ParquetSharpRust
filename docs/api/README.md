@@ -2,7 +2,7 @@
 
 [Major differences from ParquetSharp](../../README.md#major-differences-from-parquetsharp) · [Diagnostics, tuning & telemetry guide](../diagnostics-and-tuning.md) · [Apache Parquet specification compatibility matrix](../parquet-spec-compatibility.md)
 
-The tables show shared C# calls where both libraries support them. ParquetSharpRust-only optional parameters may be documented below the table rather than listed as separate signatures. A shared call does not imply binary compatibility.
+The tables show shared C# calls where both libraries support them. If ParquetSharpRust adds an optional parameter to a shared call, the notes below the table describe it.
 
 ## Namespaces
 
