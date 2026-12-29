@@ -14,5 +14,8 @@ Inherited members: [ParquetSharp.LogicalColumnWriter](LogicalColumnWriter.md).
 | `LogicalColumnWriter<TElement>` | `TReturn Apply<TReturn>(ParquetSharp.ILogicalColumnWriterVisitor<TReturn> visitor)` | ✓ | ✓ |
 | `LogicalColumnWriter<TElement>` | `void Dispose()` | ✓ | ✓ |
 | `LogicalColumnWriter<TElement>` | `void WriteBatch(TElement[] values)` | ✓ | ✓ |
+| `LogicalColumnWriter<TElement>` | `void WriteBatch(TElement[] values, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `LogicalColumnWriter<TElement>` | `void WriteBatch(TElement[] values, int start, int length)` | ✓ | ✓ |
+| `LogicalColumnWriter<TElement>` | `void WriteBatch(TElement[] values, int start, int length, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `LogicalColumnWriter<TElement>` | `void WriteBatch(ReadOnlySpan<TElement> values)` | ✓ | ✓ |
+| `LogicalColumnWriter<TElement>` | `void WriteBatch(ReadOnlySpan<TElement> values, CancellationToken cancellationToken)` | ✗ | ✓ |

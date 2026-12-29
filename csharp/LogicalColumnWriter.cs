@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Runtime.CompilerServices;
 
 namespace ParquetSharpRust;
@@ -105,20 +106,28 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
     internal override void WriteBatchFromArray(Array values) =>
         WriteBatch((TElement[])values);
 
-    public void WriteBatch(TElement[] values)
+    public void WriteBatch(TElement[] values) => WriteBatch(values, CancellationToken.None);
+
+    public void WriteBatch(TElement[] values, CancellationToken cancellationToken)
     {
         if (values == null) throw new ArgumentNullException(nameof(values));
-        WriteBatch(values.AsSpan());
+        WriteBatch(values.AsSpan(), cancellationToken);
     }
 
-    public void WriteBatch(TElement[] values, int start, int length)
+    public void WriteBatch(TElement[] values, int start, int length) =>
+        WriteBatch(values, start, length, CancellationToken.None);
+
+    public void WriteBatch(TElement[] values, int start, int length, CancellationToken cancellationToken)
     {
         if (values == null) throw new ArgumentNullException(nameof(values));
-        WriteBatch(values.AsSpan(start, length));
+        WriteBatch(values.AsSpan(start, length), cancellationToken);
     }
 
-    public unsafe void WriteBatch(ReadOnlySpan<TElement> values)
+    public void WriteBatch(ReadOnlySpan<TElement> values) => WriteBatch(values, CancellationToken.None);
+
+    public unsafe void WriteBatch(ReadOnlySpan<TElement> values, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
         Source.BeginWrite();
         try
@@ -142,7 +151,8 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                         if (level == descriptor.MaxDefinitionLevel) ++defined;
                     Source.WriteBatch(nestedBuffer.WrittenSpan, defined,
                         descriptor.MaxDefinitionLevel == 0 ? default : CollectionsMarshal.AsSpan(nestedLevels),
-                        descriptor.MaxRepetitionLevel == 0 ? default : CollectionsMarshal.AsSpan(repetitions));
+                        descriptor.MaxRepetitionLevel == 0 ? default : CollectionsMarshal.AsSpan(repetitions),
+                        cancellationToken);
                     values = values.Slice(count);
                 }
                 return;
@@ -150,7 +160,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
             if (_converterDelegate != null || Source.LogicalWriteConverterFactory != LogicalWriteConverterFactory.Default)
             {
                 EnsureConverterInitialized(descriptor);
-                WriteBatchWithCustomConverter(values, descriptor);
+                WriteBatchWithCustomConverter(values, descriptor, cancellationToken);
                 return;
             }
             var width = typeof(TElement) == typeof(int) || typeof(TElement) == typeof(uint) || typeof(TElement) == typeof(float) ? 4
@@ -159,7 +169,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
             {
                 if (values.IsEmpty)
                 {
-                    Source.WriteBatch(default, 0, default);
+                    Source.WriteBatch(default, 0, default, cancellationToken: cancellationToken);
                     return;
                 }
                 var maxBatch = int.MaxValue / width;
@@ -170,7 +180,8 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                     while (offset < values.Length)
                     {
                         var count = Math.Min(values.Length - offset, maxBatch);
-                        Source.WriteBatch(new ReadOnlySpan<byte>(pointer + (long)offset * width, count * width), count, default);
+                        Source.WriteBatch(new ReadOnlySpan<byte>(pointer + (long)offset * width, count * width), count, default,
+                            cancellationToken: cancellationToken);
                         offset += count;
                     }
                 }
@@ -565,7 +576,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                         }
                     }
                     Source.WriteBatch(buffer.WrittenSpan, physicalCount,
-                        descriptor.Nullable ? levels.AsSpan(0, count) : default);
+                        descriptor.Nullable ? levels.AsSpan(0, count) : default, cancellationToken: cancellationToken);
                     values = values.Slice(count);
                 }
                 while (!values.IsEmpty);
@@ -604,40 +615,40 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
         };
     }
 
-    private void WriteBatchWithCustomConverter(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor)
+    private void WriteBatchWithCustomConverter(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor, CancellationToken cancellationToken)
     {
         switch (descriptor.PhysicalType)
         {
             case PhysicalType.Boolean:
-                WriteBatchConverted<bool>(values, descriptor);
+                WriteBatchConverted<bool>(values, descriptor, cancellationToken);
                 break;
             case PhysicalType.Int32:
-                WriteBatchConverted<int>(values, descriptor);
+                WriteBatchConverted<int>(values, descriptor, cancellationToken);
                 break;
             case PhysicalType.Int64:
-                WriteBatchConverted<long>(values, descriptor);
+                WriteBatchConverted<long>(values, descriptor, cancellationToken);
                 break;
             case PhysicalType.Int96:
-                WriteBatchConverted<Int96>(values, descriptor);
+                WriteBatchConverted<Int96>(values, descriptor, cancellationToken);
                 break;
             case PhysicalType.Float:
-                WriteBatchConverted<float>(values, descriptor);
+                WriteBatchConverted<float>(values, descriptor, cancellationToken);
                 break;
             case PhysicalType.Double:
-                WriteBatchConverted<double>(values, descriptor);
+                WriteBatchConverted<double>(values, descriptor, cancellationToken);
                 break;
             case PhysicalType.ByteArray:
-                WriteBatchConverted<ByteArray>(values, descriptor);
+                WriteBatchConverted<ByteArray>(values, descriptor, cancellationToken);
                 break;
             case PhysicalType.FixedLenByteArray:
-                WriteBatchConverted<FixedLenByteArray>(values, descriptor);
+                WriteBatchConverted<FixedLenByteArray>(values, descriptor, cancellationToken);
                 break;
             default:
                 throw new NotSupportedException($"Physical type {descriptor.PhysicalType} is not supported.");
         }
     }
 
-    private unsafe void WriteBatchConverted<TPhysical>(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor)
+    private unsafe void WriteBatchConverted<TPhysical>(ReadOnlySpan<TElement> values, ColumnDescriptor descriptor, CancellationToken cancellationToken)
         where TPhysical : unmanaged
     {
         var converter = (LogicalWrite<TElement, TPhysical>.Converter)_converterDelegate!;
@@ -676,7 +687,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                     || typeof(TPhysical) == typeof(Int96))
                 {
                     var byteSlice = MemoryMarshal.AsBytes(physicalValues.AsSpan(0, physicalCount));
-                    Source.WriteBatch(byteSlice, physicalCount, defLevels);
+                    Source.WriteBatch(byteSlice, physicalCount, defLevels, cancellationToken: cancellationToken);
                 }
                 else if (typeof(TPhysical) == typeof(bool))
                 {
@@ -686,7 +697,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                         var val = physicalValues[index];
                         destination[index] = Unsafe.As<TPhysical, bool>(ref val) ? (byte)1 : (byte)0;
                     }
-                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels, cancellationToken: cancellationToken);
                 }
                 else if (typeof(TPhysical) == typeof(ByteArray))
                 {
@@ -715,7 +726,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                             offset += ba.Length;
                         }
                     }
-                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels, cancellationToken: cancellationToken);
                 }
                 else if (typeof(TPhysical) == typeof(FixedLenByteArray))
                 {
@@ -735,7 +746,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                         var destination = buffer.Append(checked(physicalCount * 4));
                         destination.Clear();
                     }
-                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels, cancellationToken: cancellationToken);
                 }
                 else
                 {
@@ -743,7 +754,7 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
                     {
                         LogicalWrite<TPhysical>.Value(buffer, physicalValues[index], descriptor);
                     }
-                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels);
+                    Source.WriteBatch(buffer.WrittenSpan, physicalCount, defLevels, cancellationToken: cancellationToken);
                 }
                 values = values.Slice(count);
             }

@@ -13,6 +13,7 @@ Framework base: `object` (framework-inherited members excluded).
 | `ColumnWriter` | Type declaration (class) | ✓ | ✓ |
 | `ColumnWriter` | `TReturn Apply<TReturn>(ParquetSharp.IColumnWriterVisitor<TReturn> visitor)` | ✓ | ✓ |
 | `ColumnWriter` | `long Close()` | ✓ | ✓ |
+| `ColumnWriter` | `long Close(CancellationToken cancellationToken)` | ✗ | ✓ |
 | `ColumnWriter` | `void Dispose()` | ✓ | ✓ |
 | `ColumnWriter` | `ParquetSharp.LogicalColumnWriter<TElement> LogicalWriterOverride<TElement>(int bufferLength)` | ✓ | ✓ |
 | `ColumnWriter` | `ParquetSharp.LogicalColumnWriter LogicalWriter(int bufferLength)` | ✓ | ✓ |

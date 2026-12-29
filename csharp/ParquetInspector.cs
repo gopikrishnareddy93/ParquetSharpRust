@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -171,31 +172,48 @@ public static class ParquetInspector
     public const long MaxRecommendedRowGroupUncompressedBytes = 512L * 1024 * 1024;
 
     public static ParquetFileInspectionReport Inspect(string filePath, ParquetInspectionOptions? options = null)
+        => Inspect(filePath, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(string filePath, ParquetInspectionOptions? options, CancellationToken cancellationToken)
     {
         if (filePath == null) throw new ArgumentNullException(nameof(filePath));
-        using var reader = new ParquetFileReader(filePath);
-        return Inspect(reader, options);
+        using var reader = new ParquetFileReader(filePath, cancellationToken);
+        return Inspect(reader, options, cancellationToken);
     }
 
     public static ParquetFileInspectionReport Inspect(
         string filePath,
         ReaderProperties readerProperties,
         ParquetInspectionOptions? options = null)
+        => Inspect(filePath, readerProperties, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        string filePath,
+        ReaderProperties readerProperties,
+        ParquetInspectionOptions? options,
+        CancellationToken cancellationToken)
     {
         if (filePath == null) throw new ArgumentNullException(nameof(filePath));
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
-        using var reader = new ParquetFileReader(filePath, readerProperties);
-        return Inspect(reader, options);
+        using var reader = new ParquetFileReader(filePath, readerProperties, cancellationToken);
+        return Inspect(reader, options, cancellationToken);
     }
 
     public static ParquetFileInspectionReport Inspect(
         Stream stream,
         ParquetInspectionOptions? options = null,
         bool leaveOpen = true)
+        => Inspect(stream, options, leaveOpen, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        Stream stream,
+        ParquetInspectionOptions? options,
+        bool leaveOpen,
+        CancellationToken cancellationToken)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
-        using var reader = new ParquetFileReader(stream, leaveOpen: leaveOpen);
-        return Inspect(reader, options);
+        using var reader = new ParquetFileReader(stream, leaveOpen, cancellationToken);
+        return Inspect(reader, options, cancellationToken);
     }
 
     public static ParquetFileInspectionReport Inspect(
@@ -203,26 +221,47 @@ public static class ParquetInspector
         ReaderProperties readerProperties,
         ParquetInspectionOptions? options = null,
         bool leaveOpen = true)
+        => Inspect(stream, readerProperties, options, leaveOpen, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        Stream stream,
+        ReaderProperties readerProperties,
+        ParquetInspectionOptions? options,
+        bool leaveOpen,
+        CancellationToken cancellationToken)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
-        using var reader = new ParquetFileReader(stream, readerProperties, leaveOpen: leaveOpen);
-        return Inspect(reader, options);
+        using var reader = new ParquetFileReader(stream, readerProperties, leaveOpen, cancellationToken);
+        return Inspect(reader, options, cancellationToken);
     }
 
     public static ParquetFileInspectionReport Inspect(
         ParquetFileReader reader,
         ParquetInspectionOptions? options = null)
+        => Inspect(reader, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        ParquetFileReader reader,
+        ParquetInspectionOptions? options,
+        CancellationToken cancellationToken)
     {
         if (reader == null) throw new ArgumentNullException(nameof(reader));
         using var metaData = reader.FileMetaData;
-        return Inspect(metaData, options);
+        return Inspect(metaData, options, cancellationToken);
     }
 
     public static ParquetFileInspectionReport Inspect(
         FileMetaData metaData,
         ParquetInspectionOptions? options = null)
+        => Inspect(metaData, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        FileMetaData metaData,
+        ParquetInspectionOptions? options,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (metaData == null) throw new ArgumentNullException(nameof(metaData));
         var effectiveOptions = options ?? ParquetInspectionOptions.Default;
 
@@ -233,6 +272,7 @@ public static class ParquetInspector
         var rawRowGroups = new RowGroupMetaData[numRowGroups];
         for (var rgIndex = 0; rgIndex < numRowGroups; ++rgIndex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             rawRowGroups[rgIndex] = metaData.RowGroup(rgIndex);
         }
 
@@ -244,6 +284,7 @@ public static class ParquetInspector
 
         for (var rgIndex = 0; rgIndex < numRowGroups; ++rgIndex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var rg = rawRowGroups[rgIndex];
             var rgUncompressed = rg.TotalByteSize;
             var rgCompressed = rg.TotalCompressedSize;
@@ -253,6 +294,7 @@ public static class ParquetInspector
             {
                 for (var colIndex = 0; colIndex < numColumns; ++colIndex)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     using var chunk = rg.GetColumnChunkMetaData(colIndex);
                     rgUncompressed += chunk.TotalUncompressedSize;
                     rgCompressed += chunk.TotalCompressedSize;
@@ -273,6 +315,7 @@ public static class ParquetInspector
         var tooLargeCount = 0;
         for (var rgIndex = 0; rgIndex < numRowGroups; ++rgIndex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var rg = rawRowGroups[rgIndex];
             var rgUncompressed = uncompressedSizes[rgIndex];
             var rgCompressed = compressedSizes[rgIndex];
@@ -343,12 +386,14 @@ public static class ParquetInspector
         var columnSummaries = new ColumnInspectionSummary[numColumns];
         for (var colIndex = 0; colIndex < numColumns; ++colIndex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             columnSummaries[colIndex] = BuildColumnSummary(
                 colIndex,
                 schema.Column(colIndex),
                 rawRowGroups,
                 totalCompressedBytes,
-                effectiveOptions);
+                effectiveOptions,
+                cancellationToken);
         }
 
         var kvMeta = metaData.KeyValueMetadata;
@@ -407,7 +452,8 @@ public static class ParquetInspector
         ColumnDescriptor descriptor,
         RowGroupMetaData[] rowGroups,
         long fileTotalCompressedBytes,
-        ParquetInspectionOptions options)
+        ParquetInspectionOptions options,
+        CancellationToken cancellationToken)
     {
         using var columnPath = descriptor.Path;
         var dotPath = columnPath.ToDotString();
@@ -459,6 +505,7 @@ public static class ParquetInspector
 
         for (var rgIndex = 0; rgIndex < rowGroups.Length; ++rgIndex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             using var chunk = rowGroups[rgIndex].GetColumnChunkMetaData(columnIndex);
             if (rgIndex == 0)
             {

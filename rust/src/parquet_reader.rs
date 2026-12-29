@@ -294,6 +294,7 @@ impl ChunkReader for ReaderSource {
     type T = ReaderSourceCursor;
 
     fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
+        crate::cancellation::check()?;
         if start > self.len() {
             return Err(parquet::errors::ParquetError::EOF(format!(
                 "Expected to read at offset {}, while source has length {}",
@@ -308,6 +309,7 @@ impl ChunkReader for ReaderSource {
     }
 
     fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        crate::cancellation::check()?;
         match self {
             Self::File(file) => file.get_bytes_impl(start, length),
             Self::Bytes(bytes) => bytes.get_bytes_impl(start, length),
@@ -372,6 +374,7 @@ impl ChunkReader for TailCachedSource {
     }
 
     fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
+        crate::cancellation::check()?;
         let end = start.checked_add(length as u64).ok_or_else(|| {
             parquet::errors::ParquetError::General("tail cache offset overflow".into())
         })?;
@@ -443,6 +446,7 @@ impl ParquetFileReaderState {
             .with_decryption_properties(decryption.clone())
             .parse_and_finish(&cached_source)
             .or_else(|_| {
+                crate::cancellation::check()?;
                 ParquetMetaDataReader::new()
                     .with_page_index_policy(PageIndexPolicy::Skip)
                     .with_metadata_options(Some(metadata_options))
@@ -1165,6 +1169,7 @@ fn metadata_snapshot_json_with_column_kv(
     }
     output.push_str("},\"schema\":[");
     for index in 0..schema.num_columns() {
+        crate::cancellation::check()?;
         if index != 0 {
             output.push(',');
         }
@@ -1306,6 +1311,7 @@ fn metadata_snapshot_json_with_column_kv(
         }
         output.push_str("],\"columns\":[");
         for (column_index, chunk) in group.columns().iter().enumerate() {
+            crate::cancellation::check()?;
             if column_index != 0 {
                 output.push(',');
             }
@@ -2522,6 +2528,7 @@ pub(crate) fn verify_column_chunk_page_crcs_from_source<R: ChunkReader>(
     let chunk_bytes = chunk_bytes_buf.as_ref();
     let mut pos = 0usize;
     while pos < chunk_bytes.len() {
+        crate::cancellation::check()?;
         let mut last_field_id = 0i16;
         let mut compressed_page_size: Option<i32> = None;
         let mut crc: Option<i32> = None;

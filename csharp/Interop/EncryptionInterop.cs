@@ -2,6 +2,7 @@ using System;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Threading;
 using ParquetSharpRust.Interop.Generated;
 
 namespace ParquetSharpRust.Interop;
@@ -214,7 +215,7 @@ internal sealed unsafe class EncryptionInterop : IDisposable
     internal PsrEncryptionOptions Encryption { get; }
     internal PsrDecryptionOptions Decryption { get; }
 
-    internal void Check(int status, sbyte* error, string operation)
+    internal void Check(int status, sbyte* error, string operation, CancellationToken cancellationToken = default)
     {
         if (_failure != null)
         {
@@ -223,7 +224,7 @@ internal sealed unsafe class EncryptionInterop : IDisposable
             Methods.psr_error_free(error);
             failure.Throw();
         }
-        NativeException.Check(status, error, operation);
+        NativeException.Check(status, error, operation, cancellationToken);
     }
 
     private byte* CopyBytesToArena(byte* arenaBasePtr, ref int offset, byte[]? bytes)

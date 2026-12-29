@@ -301,7 +301,7 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_writer_write_arrow_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint first_column_index, void* c_array, void* c_schema, [NativeTypeName("uint32_t *")] uint* out_leaf_count, [NativeTypeName("uint64_t *")] ulong* out_bytes_written, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_writer_write_arrow_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint first_column_index, void* c_array, void* c_schema, [NativeTypeName("uint32_t *")] uint* out_leaf_count, [NativeTypeName("uint64_t *")] ulong* out_bytes_written, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
@@ -310,7 +310,7 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_read_arrow_batch(void* reader, [NativeTypeName("size_t")] nuint row_group_index, [NativeTypeName("size_t")] nuint row_offset, [NativeTypeName("size_t")] nuint max_rows, [NativeTypeName("const size_t *")] nuint* leaf_indices, [NativeTypeName("size_t")] nuint leaf_count, void* c_target_schema, void* out_array, void* out_schema, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_read_arrow_batch(void* reader, [NativeTypeName("size_t")] nuint row_group_index, [NativeTypeName("size_t")] nuint row_offset, [NativeTypeName("size_t")] nuint max_rows, [NativeTypeName("const size_t *")] nuint* leaf_indices, [NativeTypeName("size_t")] nuint leaf_count, void* c_target_schema, void* out_array, void* out_schema, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
@@ -347,22 +347,22 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_writer_close_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("uint64_t *")] ulong* bytes_written, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_writer_close_column(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("uint64_t *")] ulong* bytes_written, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_writer_close_row_group(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_writer_close_row_group(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_writer_write_batch(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("const uint8_t *")] byte* bytes, [NativeTypeName("size_t")] nuint byte_count, [NativeTypeName("size_t")] nuint count, [NativeTypeName("const int16_t *")] short* levels, [NativeTypeName("size_t")] nuint level_count, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_writer_write_batch(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("const uint8_t *")] byte* bytes, [NativeTypeName("size_t")] nuint byte_count, [NativeTypeName("size_t")] nuint count, [NativeTypeName("const int16_t *")] short* levels, [NativeTypeName("size_t")] nuint level_count, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_writer_write_batch_levels(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("const uint8_t *")] byte* bytes, [NativeTypeName("size_t")] nuint byte_count, [NativeTypeName("size_t")] nuint count, [NativeTypeName("const int16_t *")] short* definitions, [NativeTypeName("const int16_t *")] short* repetitions, [NativeTypeName("size_t")] nuint level_count, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_writer_write_batch_levels(void* handle, [NativeTypeName("uint64_t")] ulong generation, [NativeTypeName("uint32_t")] uint index, [NativeTypeName("const uint8_t *")] byte* bytes, [NativeTypeName("size_t")] nuint byte_count, [NativeTypeName("size_t")] nuint count, [NativeTypeName("const int16_t *")] short* definitions, [NativeTypeName("const int16_t *")] short* repetitions, [NativeTypeName("size_t")] nuint level_count, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
@@ -372,12 +372,12 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_writer_close(void* handle, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_writer_close(void* handle, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_writer_close_with_metadata(void* handle, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_writer_close_with_metadata(void* handle, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
@@ -390,17 +390,17 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_create_from_path([NativeTypeName("const uint8_t *")] byte* path, [NativeTypeName("size_t")] nuint path_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_create_from_path([NativeTypeName("const uint8_t *")] byte* path, [NativeTypeName("size_t")] nuint path_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_create_from_bytes([NativeTypeName("const uint8_t *")] byte* data, [NativeTypeName("size_t")] nuint data_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_create_from_bytes([NativeTypeName("const uint8_t *")] byte* data, [NativeTypeName("size_t")] nuint data_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_create_from_callbacks(void* context, [NativeTypeName("ReadAtCallback")] delegate* unmanaged[Cdecl]<void*, ulong, byte*, nuint, nuint*, int> read_at, [NativeTypeName("uint64_t")] ulong file_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_create_from_callbacks(void* context, [NativeTypeName("ReadAtCallback")] delegate* unmanaged[Cdecl]<void*, ulong, byte*, nuint, nuint*, int> read_at, [NativeTypeName("uint64_t")] ulong file_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
@@ -424,7 +424,7 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_handle_column_binary(void* reader, [NativeTypeName("size_t")] nuint row_group_index, [NativeTypeName("size_t")] nuint column_index, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_handle_column_binary(void* reader, [NativeTypeName("size_t")] nuint row_group_index, [NativeTypeName("size_t")] nuint column_index, [NativeTypeName("uint8_t **")] byte** result, [NativeTypeName("size_t *")] nuint* result_length, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]

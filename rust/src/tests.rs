@@ -83,7 +83,7 @@ fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(std::mem::offset_of!(PsrOptions, writer_version), 56);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_fpp), 64);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_ndv), 72);
-    assert_eq!(crate::psr_abi_version(), 10);
+    assert_eq!(crate::psr_abi_version(), 11);
     assert_eq!(size_of::<PsrColumn>(), 80);
     assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json), 64);
@@ -129,12 +129,24 @@ fn finalized_metadata_export_owns_snapshot_and_resets_outputs_on_failure() {
     // FFI release functions.
     unsafe {
         assert_ne!(
-            psr_writer_close_with_metadata(handle, std::ptr::null_mut(), &mut length, &mut error),
+            psr_writer_close_with_metadata(
+                handle,
+                std::ptr::null_mut(),
+                &mut length,
+                std::ptr::null(),
+                &mut error
+            ),
             0
         );
         psr_error_free(error);
         assert_eq!(
-            psr_writer_close_with_metadata(handle, &mut result, &mut length, &mut error),
+            psr_writer_close_with_metadata(
+                handle,
+                &mut result,
+                &mut length,
+                std::ptr::null(),
+                &mut error
+            ),
             0
         );
         assert!(error.is_null());
@@ -176,6 +188,7 @@ fn finalized_metadata_export_owns_snapshot_and_resets_outputs_on_failure() {
                 std::ptr::null_mut(),
                 &mut result,
                 &mut length,
+                std::ptr::null(),
                 &mut error
             ),
             0
@@ -328,12 +341,13 @@ fn ffi_required_groups_roundtrip_values_paths_and_schema_tree() {
                     values.len(),
                     levels.as_ptr(),
                     levels.len(),
+                    std::ptr::null(),
                     &mut error,
                 ),
                 0
             );
         }
-        assert_eq!(psr_writer_close(handle, &mut error), 0);
+        assert_eq!(psr_writer_close(handle, std::ptr::null(), &mut error), 0);
         psr_writer_free(handle);
     }
     let bytes = std::fs::read(output.path()).unwrap();
@@ -1634,10 +1648,16 @@ fn close_followed_by_close_with_metadata_returns_cached_snapshot() {
     // SAFETY: `handle` owns a valid `Box<Mutex<ParquetFileWriter>>` freed once by `psr_writer_free`,
     // and `result`/`length` receive a valid buffer freed once by `psr_reader_buffer_free`.
     unsafe {
-        assert_eq!(psr_writer_close(handle, &mut error), 0);
+        assert_eq!(psr_writer_close(handle, std::ptr::null(), &mut error), 0);
         assert!(error.is_null());
         assert_eq!(
-            psr_writer_close_with_metadata(handle, &mut result, &mut length, &mut error),
+            psr_writer_close_with_metadata(
+                handle,
+                &mut result,
+                &mut length,
+                std::ptr::null(),
+                &mut error
+            ),
             0
         );
         assert!(error.is_null());
@@ -2695,6 +2715,7 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
                     &mut handle,
                     &mut meta_ptr,
                     &mut meta_len,
+                    std::ptr::null(),
                     &mut err,
                 ),
                 1 => psr_reader_create_from_bytes(
@@ -2704,6 +2725,7 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
                     &mut handle,
                     &mut meta_ptr,
                     &mut meta_len,
+                    std::ptr::null(),
                     &mut err,
                 ),
                 _ => psr_reader_create_from_callbacks(
@@ -2714,6 +2736,7 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
                     &mut handle,
                     &mut meta_ptr,
                     &mut meta_len,
+                    std::ptr::null(),
                     &mut err,
                 ),
             }

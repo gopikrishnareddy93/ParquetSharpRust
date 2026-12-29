@@ -24,3 +24,5 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.FileReader` | `property ParquetSharp.ParquetFileReader ParquetReader { get; }` | ✓ | ✓ |
 | `Arrow.FileReader` | `property Apache.Arrow.Schema Schema { get; }` | ✓ | ✓ |
 | `Arrow.FileReader` | `property ParquetSharp.Arrow.SchemaManifest SchemaManifest { get; }` | ✓ | ✓ |
+
+The stream returned by `GetRecordBatchReader` passes the `ReadNextRecordBatchAsync` token to native decoding. Canceling a batch does not consume it.

@@ -12,11 +12,17 @@ Framework base: `object` (framework-inherited members excluded).
 |---|---|:---:|:---:|
 | `ParquetFileReader` | Type declaration (class) | ✓ | ✓ |
 | `ParquetFileReader` | `ParquetFileReader(ParquetSharp.IO.RandomAccessFile randomAccessFile)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(ParquetSharp.IO.RandomAccessFile randomAccessFile, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `ParquetFileReader` | `ParquetFileReader(ParquetSharp.IO.RandomAccessFile randomAccessFile, ParquetSharp.ReaderProperties readerProperties)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(ParquetSharp.IO.RandomAccessFile randomAccessFile, ParquetSharp.ReaderProperties readerProperties, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `ParquetFileReader` | `ParquetFileReader(Stream stream, ParquetSharp.ReaderProperties readerProperties, bool leaveOpen)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(Stream stream, ParquetSharp.ReaderProperties readerProperties, bool leaveOpen, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `ParquetFileReader` | `ParquetFileReader(Stream stream, bool leaveOpen)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(Stream stream, bool leaveOpen, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `ParquetFileReader` | `ParquetFileReader(string path)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(string path, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `ParquetFileReader` | `ParquetFileReader(string path, ParquetSharp.ReaderProperties readerProperties)` | ✓ | ✓ |
+| `ParquetFileReader` | `ParquetFileReader(string path, ParquetSharp.ReaderProperties readerProperties, CancellationToken cancellationToken)` | ✗ | ✓ |
 | `ParquetFileReader` | `void Close()` | ✓ | ✓ |
 | `ParquetFileReader` | `void Dispose()` | ✓ | ✓ |
 | `ParquetFileReader` | `ParquetSharp.ColumnIndex? GetColumnIndex(int rowGroupIndex, int columnIndex)` | ✗ | ✓ |
@@ -26,3 +32,5 @@ Framework base: `object` (framework-inherited members excluded).
 | `ParquetFileReader` | `property ParquetSharp.FileMetaData FileMetaData { get; }` | ✓ | ✓ |
 | `ParquetFileReader` | `property ParquetSharp.LogicalReadConverterFactory LogicalReadConverterFactory { get; set; }` | ✓ | ✓ |
 | `ParquetFileReader` | `property ParquetSharp.LogicalTypeFactory LogicalTypeFactory { get; set; }` | ✓ | ✓ |
+
+Constructor tokens cancel metadata loading. To cancel a data scan, use [`RowGroupReader.Column(int, CancellationToken)`](RowGroupReader.md).

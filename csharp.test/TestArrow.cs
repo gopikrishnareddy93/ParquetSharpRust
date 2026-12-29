@@ -46,8 +46,9 @@ public sealed class TestArrow
         using (var writer = new ArrowWriter(output, schema, leaveOpen: true))
         {
             writer.WriteRecordBatch(sliced, chunkSize: 2);
-            writer.Close();
-            writer.Close();
+            Action close = writer.Close;
+            close();
+            close();
         }
         Assert.True(output.CanWrite);
         output.Position = 0;

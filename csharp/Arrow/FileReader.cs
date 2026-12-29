@@ -306,7 +306,8 @@ public sealed class FileReader : IDisposable
                         _rowOffset,
                         count,
                         _cdiLeafIndices,
-                        _owner._cdiTargetSchema!);
+                        _owner._cdiTargetSchema!,
+                        cancellationToken);
                     if (cdiBatch == null)
                     {
                         _remaining = 0;
@@ -333,6 +334,12 @@ public sealed class FileReader : IDisposable
                     }
                     return new ValueTask<RecordBatch>(new RecordBatch(Schema, batchArrays, cdiBatch.Length));
                 }
+                catch (OperationCanceledException exception) when (
+                    exception.CancellationToken == cancellationToken && cancellationToken.IsCancellationRequested)
+                {
+                    // The native read returns no batch and leaves the current offset unchanged.
+                    throw;
+                }
                 catch
                 {
                     _faulted = true;
@@ -347,15 +354,17 @@ public sealed class FileReader : IDisposable
                 {
                     ReleaseGroup();
                     if (_groupIndex == _groups.Length) return new ValueTask<RecordBatch>((RecordBatch)null!);
-                    _group = _owner.ParquetReader.RowGroup(_groups[_groupIndex++]);
-                    _remaining = _group.MetaData.NumRows;
+                    _group = _owner.ParquetReader.RowGroup(_groups[_groupIndex]);
+                    var groupRows = _group.MetaData.NumRows;
                     foreach (var fieldIdx in _selected)
                     {
                         var start = _owner._leafStarts[fieldIdx];
                         var leafCount = _owner._columns[fieldIdx].LeafCount;
                         for (var k = 0; k < leafCount; ++k)
-                            _readers.Add(_group.Column(start + k));
+                            _readers.Add(_group.Column(start + k, cancellationToken));
                     }
+                    ++_groupIndex;
+                    _remaining = groupRows;
                 }
                 var count = (int)Math.Min(_remaining, _owner._batchSize);
                 var readerOffset = 0;
@@ -370,6 +379,12 @@ public sealed class FileReader : IDisposable
                 var batch = new RecordBatch(Schema, arrays, count);
                 _remaining -= count;
                 return new ValueTask<RecordBatch>(batch);
+            }
+            catch (OperationCanceledException exception) when (
+                _remaining == 0 && exception.CancellationToken == cancellationToken && cancellationToken.IsCancellationRequested)
+            {
+                ReleaseGroup();
+                throw;
             }
             catch
             {

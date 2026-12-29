@@ -1,5 +1,6 @@
 using System;
 using System.Text.Json;
+using System.Threading;
 using ParquetSharpRust.Schema;
 
 namespace ParquetSharpRust;
@@ -10,7 +11,7 @@ public sealed class RowGroupReader : IDisposable
         JsonElement metadata,
         SchemaDescriptor schema,
         int rowGroupIndex,
-        Func<int, int, ColumnDescriptor, LogicalTypeFactory, LogicalReadConverterFactory, Func<ColumnChunkMetaData>, ColumnReader> readColumn,
+        Func<int, int, ColumnDescriptor, LogicalTypeFactory, LogicalReadConverterFactory, Func<ColumnChunkMetaData>, CancellationToken, ColumnReader> readColumn,
         Func<int, int, VariantValue?[]> readVariant,
         Func<int, int, byte[]>? readBloomFilter = null,
         LogicalTypeFactory? logicalTypeFactory = null,
@@ -43,8 +44,11 @@ public sealed class RowGroupReader : IDisposable
 
     public OffsetIndex? GetOffsetIndex(int i) => MetaData.GetOffsetIndex(i);
 
-    public ColumnReader Column(int i)
+    public ColumnReader Column(int i) => Column(i, CancellationToken.None);
+
+    public ColumnReader Column(int i, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if ((uint)i >= (uint)_schema.NumColumns) throw new ArgumentOutOfRangeException(nameof(i));
         var descriptor = _schema.Column(i);
         descriptor.EnsureSupportedNesting();
@@ -54,7 +58,8 @@ public sealed class RowGroupReader : IDisposable
             descriptor,
             _logicalTypeFactory,
             _logicalReadConverterFactory,
-            () => MetaData.GetColumnChunkMetaData(i));
+            () => MetaData.GetColumnChunkMetaData(i),
+            cancellationToken);
     }
 
     public VariantValue?[] ReadVariant(string name)
@@ -157,7 +162,7 @@ public sealed class RowGroupReader : IDisposable
     private readonly JsonElement _metadata;
     private readonly SchemaDescriptor _schema;
     private readonly int _rowGroupIndex;
-    private readonly Func<int, int, ColumnDescriptor, LogicalTypeFactory, LogicalReadConverterFactory, Func<ColumnChunkMetaData>, ColumnReader> _readColumn;
+    private readonly Func<int, int, ColumnDescriptor, LogicalTypeFactory, LogicalReadConverterFactory, Func<ColumnChunkMetaData>, CancellationToken, ColumnReader> _readColumn;
     private readonly Func<int, int, VariantValue?[]> _readVariant;
     private readonly Func<int, int, byte[]>? _readBloomFilter;
     private readonly LogicalTypeFactory _logicalTypeFactory;

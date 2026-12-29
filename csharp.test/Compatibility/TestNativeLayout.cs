@@ -45,6 +45,19 @@ public sealed class TestNativeLayout
         Assert.NotNull(methods.GetMethod("psr_reader_handle_bloom_filter", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_writer_write_arrow_column", BindingFlags.Public | BindingFlags.Static));
         Assert.NotNull(methods.GetMethod("psr_reader_read_arrow_batch", BindingFlags.Public | BindingFlags.Static));
+
+        foreach (var name in new[]
+        {
+            "psr_writer_write_arrow_column", "psr_reader_read_arrow_batch", "psr_writer_close_column",
+            "psr_writer_close_row_group", "psr_writer_write_batch", "psr_writer_write_batch_levels",
+            "psr_writer_close", "psr_writer_close_with_metadata", "psr_reader_create_from_path",
+            "psr_reader_create_from_bytes", "psr_reader_create_from_callbacks", "psr_reader_handle_column_binary"
+        })
+        {
+            var parameter = methods.GetMethod(name, BindingFlags.Public | BindingFlags.Static)!.GetParameters()[^2];
+            Assert.Equal("cancellation_flag", parameter.Name);
+            Assert.Equal(typeof(byte).MakePointerType(), parameter.ParameterType);
+        }
     }
 
     private static void AssertLayout(string name, int size, string field, int offset)

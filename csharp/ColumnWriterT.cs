@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace ParquetSharpRust;
 
@@ -35,20 +36,29 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         return visitor.OnColumnWriter(this);
     }
 
-    public void WriteBatch(ReadOnlySpan<TValue> values)
+    public void WriteBatch(ReadOnlySpan<TValue> values) => WriteBatch(values, CancellationToken.None);
+
+    public void WriteBatch(ReadOnlySpan<TValue> values, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
-        WriteBatchCore(values.Length, default, default, values, default, 0, spaced: false);
+        WriteBatchCore(values.Length, default, default, values, default, 0, spaced: false, cancellationToken);
     }
 
     public void WriteBatch(
         int numValues,
         ReadOnlySpan<short> defLevels,
         ReadOnlySpan<short> repLevels,
-        ReadOnlySpan<TValue> values)
+        ReadOnlySpan<TValue> values) => WriteBatch(numValues, defLevels, repLevels, values, CancellationToken.None);
+
+    public void WriteBatch(
+        int numValues,
+        ReadOnlySpan<short> defLevels,
+        ReadOnlySpan<short> repLevels,
+        ReadOnlySpan<TValue> values,
+        CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
-        WriteBatchCore(numValues, defLevels, repLevels, values, default, 0, spaced: false);
+        WriteBatchCore(numValues, defLevels, repLevels, values, default, 0, spaced: false, cancellationToken);
     }
 
     public void WriteBatchSpaced(
@@ -57,10 +67,19 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         ReadOnlySpan<short> repLevels,
         ReadOnlySpan<byte> validBits,
         long validBitsOffset,
-        ReadOnlySpan<TValue> values)
+        ReadOnlySpan<TValue> values) => WriteBatchSpaced(numValues, defLevels, repLevels, validBits, validBitsOffset, values, CancellationToken.None);
+
+    public void WriteBatchSpaced(
+        int numValues,
+        ReadOnlySpan<short> defLevels,
+        ReadOnlySpan<short> repLevels,
+        ReadOnlySpan<byte> validBits,
+        long validBitsOffset,
+        ReadOnlySpan<TValue> values,
+        CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
-        WriteBatchCore(numValues, defLevels, repLevels, values, validBits, validBitsOffset, spaced: true);
+        WriteBatchCore(numValues, defLevels, repLevels, values, validBits, validBitsOffset, spaced: true, cancellationToken);
     }
 
     private unsafe void WriteBatchCore(
@@ -70,8 +89,10 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         ReadOnlySpan<TValue> values,
         ReadOnlySpan<byte> validBits,
         long validBitsOffset,
-        bool spaced)
+        bool spaced,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (numValues < 0) throw new ArgumentOutOfRangeException(nameof(numValues));
         var descriptor = ColumnDescriptor;
         if (descriptor.MaxRepetitionLevel != 0 && spaced)
@@ -156,7 +177,7 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
                 if (levelCount == 0)
                 {
                     WriteBatch(default, 0, writeLevels,
-                        descriptor.MaxRepetitionLevel == 0 ? default : repLevels);
+                        descriptor.MaxRepetitionLevel == 0 ? default : repLevels, cancellationToken);
                     return;
                 }
                 var elemWidth = typeof(TValue) == typeof(int) || typeof(TValue) == typeof(float) ? 4
@@ -164,7 +185,7 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
                 fixed (byte* pointer = &Unsafe.As<TValue, byte>(ref MemoryMarshal.GetReference(values)))
                 {
                     WriteBatch(new ReadOnlySpan<byte>(pointer, checked(levelCount * elemWidth)), levelCount, writeLevels,
-                        descriptor.MaxRepetitionLevel == 0 ? default : repLevels);
+                        descriptor.MaxRepetitionLevel == 0 ? default : repLevels, cancellationToken);
                 }
                 return;
             }
@@ -199,7 +220,7 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
                 }
             }
             WriteBatch(buffer.WrittenSpan, physicalCount, writeLevels,
-                descriptor.MaxRepetitionLevel == 0 ? default : repLevels);
+                descriptor.MaxRepetitionLevel == 0 ? default : repLevels, cancellationToken);
         }
         catch
         {

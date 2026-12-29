@@ -7,6 +7,7 @@ pub(crate) enum Error {
     Argument(String),
     State(String),
     Parquet(ParquetError),
+    Canceled,
 }
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -16,6 +17,7 @@ impl Display for Error {
         match self {
             Self::Argument(message) | Self::State(message) => f.write_str(message),
             Self::Parquet(error) => Display::fmt(error, f),
+            Self::Canceled => f.write_str("operation canceled"),
         }
     }
 }

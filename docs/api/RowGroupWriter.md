@@ -12,6 +12,7 @@ Framework base: `object` (framework-inherited members excluded).
 |---|---|:---:|:---:|
 | `RowGroupWriter` | Type declaration (class) | ✓ | ✓ |
 | `RowGroupWriter` | `void Close()` | ✓ | ✓ |
+| `RowGroupWriter` | `void Close(CancellationToken cancellationToken)` | ✗ | ✓ |
 | `RowGroupWriter` | `ParquetSharp.ColumnWriter Column(int i)` | ✓ | ✓ |
 | `RowGroupWriter` | `void Dispose()` | ✓ | ✓ |
 | `RowGroupWriter` | `ParquetSharp.ColumnWriter NextColumn()` | ✓ | ✓ |
