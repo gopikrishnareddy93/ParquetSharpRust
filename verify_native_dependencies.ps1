@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string] $LibraryPath
+    [Parameter(Mandatory = $true)][string] $LibraryPath,
+    [ValidateSet("win-x64", "win-arm64")][string] $Rid = "win-x64"
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,9 +43,10 @@ $stream = [System.IO.File]::OpenRead((Resolve-Path -LiteralPath $LibraryPath).Pa
 try {
     $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
     try {
-        if ($pe.PEHeaders.CoffHeader.Machine -ne [System.Reflection.PortableExecutable.Machine]::Amd64 `
+        $machine = if ($Rid -eq "win-x64") { "Amd64" } else { "Arm64" }
+        if ($pe.PEHeaders.CoffHeader.Machine -ne $machine `
             -or -not $pe.PEHeaders.IsDll) {
-            throw "Expected a Windows x64 native DLL: $LibraryPath."
+            throw "Expected a $Rid native DLL: $LibraryPath."
         }
         $header = $pe.PEHeaders.PEHeader
         $requiredCharacteristics = @(
@@ -62,7 +64,7 @@ try {
 
         $debugEntries = $pe.ReadDebugDirectory()
         $exCharacteristicsEntries = @($debugEntries | Where-Object { [int]$_.Type -eq 20 })
-        if ($exCharacteristicsEntries.Count -eq 0) {
+        if ($Rid -eq "win-x64" -and $exCharacteristicsEntries.Count -eq 0) {
             throw "Native DLL is missing IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS (type 20) for /CETCOMPAT."
         }
         $cetCompatVerified = $false
@@ -76,7 +78,7 @@ try {
                 }
             }
         }
-        if (-not $cetCompatVerified) {
+        if ($Rid -eq "win-x64" -and -not $cetCompatVerified) {
             throw "Native DLL does not have IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT (0x0001) set in IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS."
         }
 
@@ -88,9 +90,9 @@ try {
             $_ -match '^(vcruntime.*|msvcp.*|msvcr.*|ucrtbased?|api-ms-win-crt-.*|concrt.*|vcomp.*|vccorlib.*)\.dll$'
         })
         if ($runtimeImports.Count -ne 0) {
-            throw "Native DLL depends on external C/C++ runtime libraries: $($runtimeImports -join ', '). Rebuild with the repository's static CRT settings and an explicit --target x86_64-pc-windows-msvc."
+            throw "Native DLL depends on external C/C++ runtime libraries: $($runtimeImports -join ', '). Rebuild with the repository's static CRT settings and an explicit MSVC target."
         }
-        Write-Host "Verified static CRT dependencies and PE hardening (CETCOMPAT, ControlFlowGuard, HighEntropyVA, DynamicBase, NxCompat) for $LibraryPath."
+        Write-Host "Verified static CRT dependencies and $Rid PE hardening for $LibraryPath."
         Write-Host "Imported Windows libraries: $($imports -join ', ')."
     }
     finally { $pe.Dispose() }

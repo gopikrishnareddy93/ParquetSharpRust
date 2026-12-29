@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("generate", "verify", "build", "test", "pack")]
+    [ValidateSet("generate", "verify", "build", "test", "stage", "pack")]
     [string] $Action = "build"
 )
 
@@ -221,8 +221,29 @@ function Invoke-Generate {
 
 Push-Location $Root
 try {
-    $script:Dotnet = Get-DotnetPath
+    if ($Action -ne "stage") { $script:Dotnet = Get-DotnetPath }
     $script:Cargo = Get-CargoPath
+    $rid = [Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
+    $platform = (Import-PowerShellDataFile "$Root\native_targets.psd1")[$rid]
+    if (-not $platform -or $rid -notlike "win-*") { throw "Unsupported Windows RID: $rid" }
+    $target = $platform.Target
+    $release = Join-Path $Root "rust\target\$target\release"
+    if ($Action -eq "test") {
+        Invoke-Checked $script:Cargo @("test", "--locked", "--target", $target, "--manifest-path", "rust\Cargo.toml")
+    }
+    if ($Action -in "build", "test", "stage", "pack") {
+        Invoke-Checked $script:Cargo @("build", "--locked", "--release", "--target", $target, "--manifest-path", "rust\Cargo.toml")
+        & "$Root\verify_native_dependencies.ps1" -LibraryPath "$release\$($platform.Library)" -Rid $rid
+    }
+    if ($Action -in "stage", "pack") {
+        $native = "$Root\artifacts\native\$rid\native"
+        $symbols = "$Root\artifacts\symbols\$rid"
+        New-Item -ItemType Directory -Path $native, $symbols -Force | Out-Null
+        Copy-Item "$release\$($platform.Library)" $native -Force
+        Copy-Item "$release\parquet_sharp_rust_ffi.pdb" $symbols -Force
+        if ($Action -eq "pack") { & "$Root\build_package.ps1" -Dotnet $script:Dotnet }
+        return
+    }
     $script:Cbindgen = $null
     Invoke-Checked $script:Dotnet @("tool", "restore")
     $script:Cbindgen = Get-CbindgenPath
@@ -238,35 +259,19 @@ try {
             Write-Host "Generated native header and managed bindings are current."
         }
         "build" {
-            Invoke-Checked $script:Cargo @("build", "--locked", "--release", "--target", "x86_64-pc-windows-msvc", "--manifest-path", "rust\Cargo.toml")
-            & (Join-Path $Root "verify_native_dependencies.ps1") -LibraryPath (Join-Path $Root "rust\target\x86_64-pc-windows-msvc\release\parquet_sharp_rust_ffi.dll")
             Invoke-Checked $script:Dotnet @("build", "ParquetSharpRust.sln", "--configuration", "Release")
         }
         "test" {
-            Invoke-Checked $script:Cargo @("test", "--locked", "--target", "x86_64-pc-windows-msvc", "--manifest-path", "rust\Cargo.toml")
-            Invoke-Checked $script:Cargo @("build", "--locked", "--release", "--target", "x86_64-pc-windows-msvc", "--manifest-path", "rust\Cargo.toml")
-            & (Join-Path $Root "verify_native_dependencies.ps1") -LibraryPath (Join-Path $Root "rust\target\x86_64-pc-windows-msvc\release\parquet_sharp_rust_ffi.dll")
             Invoke-Checked $script:Dotnet @("test", "csharp.test\ParquetSharpRust.Test.csproj", "--configuration", "Release")
             Invoke-Checked $script:Dotnet @("build", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release")
             foreach ($framework in @("net8.0", "net10.0", "net11.0")) {
                 Invoke-Checked $script:Dotnet @("run", "--project", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release", "--framework", $framework, "--no-build")
             }
-            Invoke-Checked $script:Dotnet @("publish", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release", "--framework", "net8.0", "-r", "win-x64", "-p:PublishAot=true")
-            & (Join-Path $Root "csharp.smoketest\bin\Release\net8.0\win-x64\publish\ParquetSharpRust.SmokeTest.exe")
+            Invoke-Checked $script:Dotnet @("publish", "csharp.smoketest\ParquetSharpRust.SmokeTest.csproj", "--configuration", "Release", "--framework", "net8.0", "-r", $rid, "-p:PublishAot=true")
+            & (Join-Path $Root "csharp.smoketest\bin\Release\net8.0\$rid\publish\ParquetSharpRust.SmokeTest.exe")
             if ($LASTEXITCODE -ne 0) {
                 throw "Native AOT smoke test failed with exit code $LASTEXITCODE."
             }
-        }
-        "pack" {
-            Invoke-Checked $script:Cargo @("build", "--locked", "--release", "--target", "x86_64-pc-windows-msvc", "--manifest-path", "rust\Cargo.toml")
-            $architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant()
-            if ($architecture -ne "x64") { throw "Windows native builds require x64; found $architecture." }
-            $nativeDirectory = Join-Path $Root "artifacts\native\win-$architecture\native"
-            New-Item -ItemType Directory -Path $nativeDirectory -Force | Out-Null
-            Copy-Item (Join-Path $Root "rust\target\x86_64-pc-windows-msvc\release\parquet_sharp_rust_ffi.dll") $nativeDirectory -Force
-            $symbols = Join-Path $Root "rust\target\x86_64-pc-windows-msvc\release\parquet_sharp_rust_ffi.pdb"
-            if (Test-Path $symbols) { Copy-Item $symbols $nativeDirectory -Force }
-            & (Join-Path $Root "build_package.ps1") -Dotnet $script:Dotnet
         }
     }
 }

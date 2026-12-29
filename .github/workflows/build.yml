@@ -212,22 +212,49 @@ jobs:
       - name: Stage native binary and symbols
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh
-        env:
-          RID: ${{ matrix.rid }}
-          LIBRARY: ${{ matrix.library }}
-          NATIVE_TARGET: ${{ matrix.target }}
         run: |
-          $destination = "artifacts/native/$env:RID/native"
-          New-Item -ItemType Directory -Path $destination -Force | Out-Null
-          Copy-Item "rust/target/$env:NATIVE_TARGET/release/$env:LIBRARY" $destination
-          if (Test-Path "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb") {
-            Copy-Item "rust/target/$env:NATIVE_TARGET/release/parquet_sharp_rust_ffi.pdb" $destination
-          }
+          if ($IsWindows) { ./build_windows.ps1 stage } else { bash ./build_unix.sh stage }
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch'
-        with:
+        with: &native-artifact
           name: native-${{ matrix.rid }}
-          path: artifacts/native
+          if-no-files-found: error
+          path: |
+            artifacts/native
+            artifacts/symbols
+
+  native-platforms:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix: &platforms
+        include:
+          - { runner: windows-11-arm, rid: win-arm64 }
+          - { runner: ubuntu-24.04-arm, rid: linux-arm64 }
+          - { runner: ubuntu-22.04, rid: linux-musl-x64 }
+          - { runner: ubuntu-24.04-arm, rid: linux-musl-arm64 }
+          - { runner: macos-15, rid: osx-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Stage native Windows library and PDB
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.99.1-aarch64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "Rust installation failed." }
+          $env:RUSTUP_TOOLCHAIN = "1.99.1-aarch64-pc-windows-msvc"
+          ./build_windows.ps1 stage
+      - name: Stage native ARM64 library and symbols
+        if: runner.os != 'Windows' && !contains(matrix.rid, 'musl')
+        run: bash ./build_unix.sh stage
+      - name: Build and split symbols on Alpine
+        if: contains(matrix.rid, 'musl')
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e RUSTUP_TOOLCHAIN=1.99.1 rust:1.99.1-alpine \
+            sh -ec 'apk add --no-cache bash build-base perl && bash ./build_unix.sh stage'
+      - uses: actions/upload-artifact@v7
+        with: *native-artifact
 
   native-win-x64-skipped:
     name: native (windows-2022, win-x64, x86_64-pc-windows-msvc, parquet_sharp_rust_ffi.dll)
@@ -276,7 +303,7 @@ jobs:
           cargo +nightly miri test --manifest-path rust/Cargo.toml --lib column_writer::tests::
 
   package:
-    needs: [native, miri]
+    needs: [native, native-platforms, miri]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     steps:
@@ -317,11 +344,19 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: native-*
-          path: artifacts/native
+          path: artifacts
           merge-multiple: true
-      - name: Assemble Windows and Linux x64 package
+      - name: Assemble package and detached symbols
         shell: pwsh
         run: ./build_package.ps1
+      - name: Verify size and exact native selection for every RID
+        shell: pwsh
+        run: ./test_package.ps1 -PublishDirectory artifacts/smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: published-smoke
+          path: artifacts/smoke
+          if-no-files-found: error
       - name: Save validated package version and release notes
         shell: pwsh
         run: |
@@ -424,9 +459,35 @@ jobs:
         shell: pwsh
         run: ./test_package.ps1
 
+  platform-smoke:
+    needs: package
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix: *platforms
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: published-smoke
+          path: smoke
+      - uses: actions/setup-dotnet@v6
+        if: ${{ !contains(matrix.rid, 'musl') }}
+        with:
+          global-json-file: global.json
+      - name: Round-trip packaged native library
+        if: ${{ !contains(matrix.rid, 'musl') }}
+        run: dotnet smoke/${{ matrix.rid }}/ParquetSharpRust.SmokeTest.dll
+      - name: Round-trip packaged musl library on Alpine
+        if: contains(matrix.rid, 'musl')
+        run: |
+          docker run --rm -v "$PWD/smoke/${{ matrix.rid }}:/app:ro" -w /app \
+            mcr.microsoft.com/dotnet/runtime:11.0-alpine dotnet ParquetSharpRust.SmokeTest.dll
+
   release:
     name: Release library
-    needs: [package, package-consumption]
+    needs: [package, package-consumption, platform-smoke]
     if: |
       github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
@@ -476,6 +537,9 @@ jobs:
           if (-not (Test-Path ([IO.Path]::ChangeExtension($packagePath, ".snupkg")) -PathType Leaf)) {
             throw "The validated package is missing its companion managed symbol package."
           }
+          if (-not (Test-Path "artifacts/packages/ParquetSharpRust-native-symbols-$env:VERSION.zip" -PathType Leaf)) {
+            throw "The validated package is missing its native symbols."
+          }
           "path=$packagePath" | Add-Content $env:GITHUB_OUTPUT
       - name: Authenticate with NuGet Trusted Publishing
         uses: NuGet/login@v1
@@ -505,3 +569,4 @@ jobs:
           files: |
             artifacts/packages/*.nupkg
             artifacts/packages/*.snupkg
+            artifacts/packages/ParquetSharpRust-native-symbols-${{ env.VERSION }}.zip

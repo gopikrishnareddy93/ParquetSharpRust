@@ -5,30 +5,42 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+# runtime.json alone misses RID-less restores; unconditional satellite dependencies
+# still download every RID. Bundle runtime assets and let publish select one.
 $assets = Join-Path $root "artifacts\native"
-$expected = @{
-    "win-x64" = "parquet_sharp_rust_ffi.dll"
-    "linux-x64" = "libparquet_sharp_rust_ffi.so"
-}
+$expected = Import-PowerShellDataFile "$root\native_targets.psd1"
+$symbols = Join-Path $root "artifacts\symbols"
 $missing = @()
 foreach ($rid in $expected.Keys) {
-    if (-not (Test-Path (Join-Path $assets "$rid\native\$($expected[$rid])"))) { $missing += $rid }
+    $library = $expected[$rid].Library
+    $symbol = switch -Wildcard ($rid) {
+        "win-*" { "parquet_sharp_rust_ffi.pdb" }
+        "linux-*" { "$library.debug" }
+        "osx-*" { "$library.dSYM/Contents/Resources/DWARF/$library" }
+    }
+    foreach ($path in @("$assets/$rid/native/$library", "$symbols/$rid/$symbol")) {
+        if (-not (Test-Path $path -PathType Leaf) -or (Get-Item $path).Length -eq 0) { $missing += $path }
+    }
 }
 if ($missing.Count -gt 0) {
-    throw "Cannot assemble the Windows/Linux x64 package. Missing native assets: $($missing -join ', ')."
+    throw "Missing or empty native assets: $($missing -join ', ')."
 }
 
-& (Join-Path $root "verify_native_dependencies.ps1") -LibraryPath (Join-Path $assets "win-x64\native\parquet_sharp_rust_ffi.dll")
-if ($IsLinux) {
-    & bash (Join-Path $root "verify_linux_dependencies.sh") (Join-Path $assets "linux-x64\native\libparquet_sharp_rust_ffi.so")
-    if ($LASTEXITCODE -ne 0) { throw "Linux native dependency verification failed." }
+foreach ($rid in $expected.Keys) {
+    $path = Join-Path $assets "$rid\native\$($expected[$rid].Library)"
+    if ($rid -like "win-*") {
+        & "$root\verify_native_dependencies.ps1" -LibraryPath $path -Rid $rid
+    } elseif ($IsLinux -and $rid -like "linux-*") {
+        & bash (Join-Path $root "verify_linux_dependencies.sh") $path $rid
+        if ($LASTEXITCODE -ne 0) { throw "Native dependency verification failed for $rid." }
+    }
 }
 
 $metadataJson = & cargo metadata --locked --format-version 1 --manifest-path (Join-Path $root "rust\Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "Cargo dependency metadata failed." }
 $metadata = $metadataJson | ConvertFrom-Json
 $included = [Collections.Generic.HashSet[string]]::new()
-foreach ($target in @("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")) {
+foreach ($target in $expected.Values.Target) {
     $targetJson = & cargo metadata --locked --format-version 1 --manifest-path (Join-Path $root "rust\Cargo.toml") --filter-platform $target
     if ($LASTEXITCODE -ne 0) { throw "Dependency graph failed for $target." }
     foreach ($node in ($targetJson | ConvertFrom-Json).resolve.nodes) { [void]$included.Add($node.id) }
@@ -96,3 +108,8 @@ if ($LASTEXITCODE -ne 0) { throw "Managed restore failed." }
 & $Dotnet pack (Join-Path $root "csharp\ParquetSharpRust.csproj") --no-restore --configuration Release `
     --output (Join-Path $root "artifacts\packages") -p:UseDevelopmentNative=false
 if ($LASTEXITCODE -ne 0) { throw "Managed package assembly failed." }
+
+$version = & $Dotnet msbuild "$root\csharp\ParquetSharpRust.csproj" -nologo -getProperty:PackageVersion
+if ($LASTEXITCODE -ne 0 -or -not $version) { throw "Cannot read package version." }
+$archive = Join-Path $root "artifacts\packages\ParquetSharpRust-native-symbols-$version.zip"
+Compress-Archive -Path "$symbols\*" -DestinationPath $archive -Force

@@ -32,6 +32,8 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
+lto = "thin"
+codegen-units = 1
 debug = "line-tables-only"
 
 [profile.release.package."*"]

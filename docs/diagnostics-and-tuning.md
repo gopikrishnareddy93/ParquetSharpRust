@@ -341,6 +341,17 @@ Console.WriteLine($"Live native Rust heap: {pool.NativeBytesAllocated:N0} B (pea
 
 ---
 
+## 4. Native symbols and mixed-mode traces
+
+Use `ParquetSharpRust-native-symbols-<version>.zip` from the **same release** as the deployed package. Extract the folder for the process RID, including the correct Linux libc. Keep the original deployed library: rebuilding the same sources can produce a different symbol identity. The NuGet `.snupkg` contains only managed portable PDBs.
+
+- **Visual Studio:** Enable native code debugging alongside managed debugging. Add the extracted Windows RID directory under **Tools > Options > Debugging > Symbols**. In **Debug > Windows > Modules**, select `parquet_sharp_rust_ffi.dll`, choose **Load Symbols**, and confirm the matching PDB loaded.
+- **dotnet-trace and PerfView:** Capture `dotnet-trace collect --process-id <pid> --output parquet.nettrace` and open the trace in PerfView. Add the extracted Windows directory to the symbol path and use **Lookup Symbols** on the native module. EventPipe samples may stop at the managed/native transition; symbols cannot reconstruct missing frames. For native CPU stacks, collect with PerfView's Windows CPU sampling (ETW) or `perf` on Linux.
+- **GDB:** Put `libparquet_sharp_rust_ffi.so.debug` next to the deployed `.so` or in its `.debug` subdirectory. GDB checks the embedded `.gnu_debuglink` checksum. Attach with `gdb -p <pid>` and check `info sharedlibrary` before `thread apply all bt`.
+- **LLDB:** Keep the `.dSYM` bundle intact. Attach with `lldb -p <pid>`, then run `target symbols add /path/to/libparquet_sharp_rust_ffi.dylib.dSYM` and `image list -v`. The bundle UUID must match the loaded image.
+
+Release builds retain line tables for the FFI crate, not full local variables. Optimization can inline functions and omit frames.
+
 ## See Also
 
 - [Agent Skill (`skills/parquetsharprust/SKILL.md`)](../skills/parquetsharprust/SKILL.md)

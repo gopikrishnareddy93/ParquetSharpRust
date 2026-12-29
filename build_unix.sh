@@ -22,18 +22,49 @@ export PATH="$HOME/.dotnet:$HOME/.dotnet/tools:$HOME/.cargo/bin:$PATH"
 if [[ -x "$HOME/.dotnet/dotnet" ]]; then
     export DOTNET_ROOT="$HOME/.dotnet"
 fi
-target_arguments=()
-native_directory="$root_dir/rust/target/release"
-if [[ "$(uname -s)" == "Linux" ]]; then
-    if [[ "$(uname -m)" != "x86_64" ]]; then
-        printf 'Linux builds currently support x64 only.\n' >&2
-        exit 1
+target="$(rustc -vV | awk '/^host:/ {print $2}')"
+case "$target" in
+    x86_64-unknown-linux-gnu) rid=linux-x64 ;;
+    aarch64-unknown-linux-gnu) rid=linux-arm64 ;;
+    x86_64-unknown-linux-musl) rid=linux-musl-x64 ;;
+    aarch64-unknown-linux-musl) rid=linux-musl-arm64 ;;
+    aarch64-apple-darwin) rid=osx-arm64 ;;
+    *) echo "Unsupported Rust host: $target" >&2; exit 1 ;;
+esac
+target_arguments=(--target "$target")
+native_directory="$root_dir/rust/target/$target/release"
+
+if [[ "$action" == stage || "$action" == pack ]]; then
+    cargo build --locked --release "${target_arguments[@]}" --manifest-path rust/Cargo.toml
+    destination="$root_dir/artifacts/native/$rid/native"
+    symbols="$root_dir/artifacts/symbols/$rid"
+    mkdir -p "$destination" "$symbols"
+    if [[ "$rid" == osx-arm64 ]]; then
+        library=libparquet_sharp_rust_ffi.dylib
+        # Packed debug info runs dsymutil during linking, before Cargo removes object files.
+        dsym="$native_directory/$library.dSYM"
+        if [[ ! -d "$dsym" ]]; then dsym="$native_directory/deps/$library.dSYM"; fi
+        cp -R "$dsym" "$symbols/"
+        strip -S -x -o "$destination/$library" "$native_directory/$library"
+        codesign --force --sign - "$destination/$library"
+        uuid="$(dwarfdump --uuid "$destination/$library" | awk '/arm64/ {print $2}')"
+        if [[ -z "$uuid" || "$uuid" != "$(dwarfdump --uuid "$symbols/$library.dSYM" | awk '/arm64/ {print $2}')" ]]; then
+            echo "Missing or mismatched arm64 dSYM UUID for $library" >&2
+            exit 1
+        fi
+    else
+        library=libparquet_sharp_rust_ffi.so
+        objcopy --only-keep-debug "$native_directory/$library" "$symbols/$library.debug"
+        objcopy --strip-unneeded "$native_directory/$library" "$destination/$library"
+        objcopy --add-gnu-debuglink="$symbols/$library.debug" "$destination/$library"
+        readelf -SW "$symbols/$library.debug" | grep -F '.debug_line '
+        readelf --string-dump=.gnu_debuglink "$destination/$library" | grep -F "$library.debug"
+        bash ./verify_linux_dependencies.sh "$destination/$library" "$rid"
     fi
-    target_arguments=(--target x86_64-unknown-linux-gnu)
-    native_directory="$root_dir/rust/target/x86_64-unknown-linux-gnu/release"
-elif [[ "$action" == "stage" || "$action" == "pack" ]]; then
-    printf 'Release packaging supports Linux x64 and Windows x64 only.\n' >&2
-    exit 1
+    if [[ "$action" == pack ]]; then
+        pwsh -NoProfile -File "$root_dir/build_package.ps1"
+    fi
+    exit 0
 fi
 
 if ! command -v dotnet >/dev/null 2>&1; then
@@ -119,7 +150,7 @@ case "$action" in
     build)
         cargo build --locked --release "${target_arguments[@]}" --manifest-path rust/Cargo.toml
         if [[ "$(uname -s)" == "Linux" ]]; then
-            bash ./verify_linux_dependencies.sh "$native_directory/libparquet_sharp_rust_ffi.so"
+            bash ./verify_linux_dependencies.sh "$native_directory/libparquet_sharp_rust_ffi.so" "$rid"
         fi
         dotnet build ParquetSharpRust.sln --configuration Release
         ;;
@@ -127,25 +158,15 @@ case "$action" in
         cargo test --locked "${target_arguments[@]}" --manifest-path rust/Cargo.toml
         cargo build --locked --release "${target_arguments[@]}" --manifest-path rust/Cargo.toml
         if [[ "$(uname -s)" == "Linux" ]]; then
-            bash ./verify_linux_dependencies.sh "$native_directory/libparquet_sharp_rust_ffi.so"
+            bash ./verify_linux_dependencies.sh "$native_directory/libparquet_sharp_rust_ffi.so" "$rid"
         fi
         dotnet test csharp.test/ParquetSharpRust.Test.csproj --configuration Release
         for framework in net8.0 net10.0 net11.0; do
             dotnet run --project csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework "$framework"
         done
         if [[ "$(uname -s)" == "Linux" ]]; then
-            dotnet publish csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework net8.0 -r linux-x64 -p:PublishAot=true
-            "$root_dir/csharp.smoketest/bin/Release/net8.0/linux-x64/publish/ParquetSharpRust.SmokeTest"
-        fi
-        ;;
-    stage|pack)
-        cargo build --locked --release "${target_arguments[@]}" --manifest-path rust/Cargo.toml
-        bash ./verify_linux_dependencies.sh "$native_directory/libparquet_sharp_rust_ffi.so"
-        destination="$root_dir/artifacts/native/linux-x64/native"
-        mkdir -p "$destination"
-        cp "$native_directory/libparquet_sharp_rust_ffi.so" "$destination/"
-        if [[ "$action" == "pack" ]]; then
-            pwsh -NoProfile -File "$root_dir/build_package.ps1"
+            dotnet publish csharp.smoketest/ParquetSharpRust.SmokeTest.csproj --configuration Release --framework net8.0 -r "$rid" -p:PublishAot=true
+            "$root_dir/csharp.smoketest/bin/Release/net8.0/$rid/publish/ParquetSharpRust.SmokeTest"
         fi
         ;;
 esac
