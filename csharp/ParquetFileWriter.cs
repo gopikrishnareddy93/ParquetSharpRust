@@ -1084,7 +1084,9 @@ public sealed unsafe class ParquetFileWriter : IDisposable
         }
     }
 
-    public void Close(CancellationToken cancellationToken = default)
+    public void Close() => Close(CancellationToken.None);
+
+    public void Close(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Enter(allowClosed: true);

@@ -200,7 +200,9 @@ public class ColumnWriter : IDisposable
         _rowWritten = checked(_rowWritten + rows);
     }
 
-    public virtual long Close(CancellationToken cancellationToken = default)
+    public virtual long Close() => Close(CancellationToken.None);
+
+    public long Close(CancellationToken cancellationToken)
     {
         if (_delegateSource != null) return _delegateSource.Close(cancellationToken);
         if (_disposed) throw new ObjectDisposedException(nameof(ColumnWriter));

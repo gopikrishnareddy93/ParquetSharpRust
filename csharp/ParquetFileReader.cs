@@ -13,14 +13,20 @@ public sealed class ParquetFileReader : IDisposable
 {
     internal const long NonSeekableSpillThresholdBytes = 64L * 1024 * 1024;
 
-    public ParquetFileReader(RandomAccessFile randomAccessFile, CancellationToken cancellationToken = default)
+    public ParquetFileReader(RandomAccessFile randomAccessFile)
+        : this(randomAccessFile, CancellationToken.None) { }
+
+    public ParquetFileReader(RandomAccessFile randomAccessFile, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (randomAccessFile == null) throw new ArgumentNullException(nameof(randomAccessFile));
         InitializeFromRandomAccessFile(randomAccessFile, readerProperties: null, cancellationToken);
     }
 
-    public ParquetFileReader(RandomAccessFile randomAccessFile, ReaderProperties readerProperties, CancellationToken cancellationToken = default)
+    public ParquetFileReader(RandomAccessFile randomAccessFile, ReaderProperties readerProperties)
+        : this(randomAccessFile, readerProperties, CancellationToken.None) { }
+
+    public ParquetFileReader(RandomAccessFile randomAccessFile, ReaderProperties readerProperties, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (randomAccessFile == null) throw new ArgumentNullException(nameof(randomAccessFile));
@@ -29,14 +35,19 @@ public sealed class ParquetFileReader : IDisposable
         InitializeFromRandomAccessFile(randomAccessFile, readerProperties, cancellationToken);
     }
 
-    public ParquetFileReader(string path, CancellationToken cancellationToken = default)
+    public ParquetFileReader(string path) : this(path, CancellationToken.None) { }
+
+    public ParquetFileReader(string path, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var fullPath = ValidateAndResolveFilePath(path);
         InitializeFromPath(fullPath, decryptionProperties: null, pageChecksumVerification: false, deletePathOnClose: false, cancellationToken);
     }
 
-    public ParquetFileReader(string path, ReaderProperties readerProperties, CancellationToken cancellationToken = default)
+    public ParquetFileReader(string path, ReaderProperties readerProperties)
+        : this(path, readerProperties, CancellationToken.None) { }
+
+    public ParquetFileReader(string path, ReaderProperties readerProperties, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var fullPath = ValidateAndResolveFilePath(path);
@@ -50,11 +61,16 @@ public sealed class ParquetFileReader : IDisposable
             cancellationToken);
     }
 
-    public ParquetFileReader(Stream stream, bool leaveOpen = false, CancellationToken cancellationToken = default)
+    public ParquetFileReader(Stream stream, bool leaveOpen = false)
+        : this(stream, ReaderProperties.GetDefaultReaderProperties(), leaveOpen) { }
+
+    public ParquetFileReader(Stream stream, bool leaveOpen, CancellationToken cancellationToken)
         : this(stream, ReaderProperties.GetDefaultReaderProperties(), leaveOpen, cancellationToken) { }
 
-    public ParquetFileReader(Stream stream, ReaderProperties readerProperties, bool leaveOpen = false,
-        CancellationToken cancellationToken = default)
+    public ParquetFileReader(Stream stream, ReaderProperties readerProperties, bool leaveOpen = false)
+        : this(stream, readerProperties, leaveOpen, CancellationToken.None) { }
+
+    public ParquetFileReader(Stream stream, ReaderProperties readerProperties, bool leaveOpen, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (stream == null) throw new ArgumentNullException(nameof(stream));

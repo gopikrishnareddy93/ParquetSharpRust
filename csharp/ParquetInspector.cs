@@ -171,10 +171,10 @@ public static class ParquetInspector
     public const long MinRecommendedRowGroupUncompressedBytes = 16L * 1024 * 1024;
     public const long MaxRecommendedRowGroupUncompressedBytes = 512L * 1024 * 1024;
 
-    public static ParquetFileInspectionReport Inspect(
-        string filePath,
-        ParquetInspectionOptions? options = null,
-        CancellationToken cancellationToken = default)
+    public static ParquetFileInspectionReport Inspect(string filePath, ParquetInspectionOptions? options = null)
+        => Inspect(filePath, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(string filePath, ParquetInspectionOptions? options, CancellationToken cancellationToken)
     {
         if (filePath == null) throw new ArgumentNullException(nameof(filePath));
         using var reader = new ParquetFileReader(filePath, cancellationToken);
@@ -184,8 +184,14 @@ public static class ParquetInspector
     public static ParquetFileInspectionReport Inspect(
         string filePath,
         ReaderProperties readerProperties,
-        ParquetInspectionOptions? options = null,
-        CancellationToken cancellationToken = default)
+        ParquetInspectionOptions? options = null)
+        => Inspect(filePath, readerProperties, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        string filePath,
+        ReaderProperties readerProperties,
+        ParquetInspectionOptions? options,
+        CancellationToken cancellationToken)
     {
         if (filePath == null) throw new ArgumentNullException(nameof(filePath));
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
@@ -196,8 +202,14 @@ public static class ParquetInspector
     public static ParquetFileInspectionReport Inspect(
         Stream stream,
         ParquetInspectionOptions? options = null,
-        bool leaveOpen = true,
-        CancellationToken cancellationToken = default)
+        bool leaveOpen = true)
+        => Inspect(stream, options, leaveOpen, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        Stream stream,
+        ParquetInspectionOptions? options,
+        bool leaveOpen,
+        CancellationToken cancellationToken)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         using var reader = new ParquetFileReader(stream, leaveOpen, cancellationToken);
@@ -208,8 +220,15 @@ public static class ParquetInspector
         Stream stream,
         ReaderProperties readerProperties,
         ParquetInspectionOptions? options = null,
-        bool leaveOpen = true,
-        CancellationToken cancellationToken = default)
+        bool leaveOpen = true)
+        => Inspect(stream, readerProperties, options, leaveOpen, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        Stream stream,
+        ReaderProperties readerProperties,
+        ParquetInspectionOptions? options,
+        bool leaveOpen,
+        CancellationToken cancellationToken)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         if (readerProperties == null) throw new ArgumentNullException(nameof(readerProperties));
@@ -219,8 +238,13 @@ public static class ParquetInspector
 
     public static ParquetFileInspectionReport Inspect(
         ParquetFileReader reader,
-        ParquetInspectionOptions? options = null,
-        CancellationToken cancellationToken = default)
+        ParquetInspectionOptions? options = null)
+        => Inspect(reader, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        ParquetFileReader reader,
+        ParquetInspectionOptions? options,
+        CancellationToken cancellationToken)
     {
         if (reader == null) throw new ArgumentNullException(nameof(reader));
         using var metaData = reader.FileMetaData;
@@ -229,8 +253,13 @@ public static class ParquetInspector
 
     public static ParquetFileInspectionReport Inspect(
         FileMetaData metaData,
-        ParquetInspectionOptions? options = null,
-        CancellationToken cancellationToken = default)
+        ParquetInspectionOptions? options = null)
+        => Inspect(metaData, options, CancellationToken.None);
+
+    public static ParquetFileInspectionReport Inspect(
+        FileMetaData metaData,
+        ParquetInspectionOptions? options,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (metaData == null) throw new ArgumentNullException(nameof(metaData));

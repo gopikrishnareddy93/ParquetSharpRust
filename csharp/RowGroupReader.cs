@@ -44,7 +44,9 @@ public sealed class RowGroupReader : IDisposable
 
     public OffsetIndex? GetOffsetIndex(int i) => MetaData.GetOffsetIndex(i);
 
-    public ColumnReader Column(int i, CancellationToken cancellationToken = default)
+    public ColumnReader Column(int i) => Column(i, CancellationToken.None);
+
+    public ColumnReader Column(int i, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if ((uint)i >= (uint)_schema.NumColumns) throw new ArgumentOutOfRangeException(nameof(i));

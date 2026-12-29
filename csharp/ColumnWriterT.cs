@@ -36,7 +36,9 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         return visitor.OnColumnWriter(this);
     }
 
-    public void WriteBatch(ReadOnlySpan<TValue> values, CancellationToken cancellationToken = default)
+    public void WriteBatch(ReadOnlySpan<TValue> values) => WriteBatch(values, CancellationToken.None);
+
+    public void WriteBatch(ReadOnlySpan<TValue> values, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
         WriteBatchCore(values.Length, default, default, values, default, 0, spaced: false, cancellationToken);
@@ -46,8 +48,14 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         int numValues,
         ReadOnlySpan<short> defLevels,
         ReadOnlySpan<short> repLevels,
+        ReadOnlySpan<TValue> values) => WriteBatch(numValues, defLevels, repLevels, values, CancellationToken.None);
+
+    public void WriteBatch(
+        int numValues,
+        ReadOnlySpan<short> defLevels,
+        ReadOnlySpan<short> repLevels,
         ReadOnlySpan<TValue> values,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
         WriteBatchCore(numValues, defLevels, repLevels, values, default, 0, spaced: false, cancellationToken);
@@ -59,8 +67,16 @@ public sealed class ColumnWriter<TValue> : ColumnWriter
         ReadOnlySpan<short> repLevels,
         ReadOnlySpan<byte> validBits,
         long validBitsOffset,
+        ReadOnlySpan<TValue> values) => WriteBatchSpaced(numValues, defLevels, repLevels, validBits, validBitsOffset, values, CancellationToken.None);
+
+    public void WriteBatchSpaced(
+        int numValues,
+        ReadOnlySpan<short> defLevels,
+        ReadOnlySpan<short> repLevels,
+        ReadOnlySpan<byte> validBits,
+        long validBitsOffset,
         ReadOnlySpan<TValue> values,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
         WriteBatchCore(numValues, defLevels, repLevels, values, validBits, validBitsOffset, spaced: true, cancellationToken);

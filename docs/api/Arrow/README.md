@@ -2,7 +2,7 @@
 
 `ParquetSharpRust.Arrow` provides a managed Apache.Arrow bridge over the Rust-backed reader and writer.
 
-The API matrices in this directory document **call availability** and implementation status. Supported data mappings and execution behavior are described below.
+The API matrices in this directory document **signature availability** and implementation status. Supported data mappings and execution behavior are described below.
 
 ## Supported data
 
@@ -61,7 +61,7 @@ writer.Close();
 at most `chunkSize` rows (default 1,048,576). An empty batch/table adds no row group.
 `NewRowGroup` starts sequential, complete-column writing through
 `WriteColumnChunk`; all columns must have equal row counts and be supplied before
-another group or `Close`. The optional `chunkSize` parameter sets an upper
+another group or `Close`. The `NewRowGroup(long)` overload sets an upper
 row-count limit for the column chunks in that group.
 
 `NewBufferedRowGroup` and `WriteBufferedRecordBatch` accumulate deep-cloned batches

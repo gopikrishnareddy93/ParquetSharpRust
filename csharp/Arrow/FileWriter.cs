@@ -237,7 +237,11 @@ public sealed class FileWriter : IDisposable
         return new GroupNode("schema", Repetition.Required, nodes, LogicalType.None());
     }
 
-    public void NewRowGroup(long chunkSize = long.MaxValue, CancellationToken cancellationToken = default)
+    public void NewRowGroup() => NewRowGroup(long.MaxValue);
+
+    public void NewRowGroup(long chunkSize) => NewRowGroup(chunkSize, CancellationToken.None);
+
+    public void NewRowGroup(long chunkSize, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Check();
@@ -248,7 +252,9 @@ public sealed class FileWriter : IDisposable
         _leafIndex = 0;
     }
 
-    public void NewBufferedRowGroup(CancellationToken cancellationToken = default)
+    public void NewBufferedRowGroup() => NewBufferedRowGroup(CancellationToken.None);
+
+    public void NewBufferedRowGroup(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Check();
@@ -256,13 +262,17 @@ public sealed class FileWriter : IDisposable
         _buffered = true;
     }
 
-    public void WriteColumnChunk(IArrowArray array, CancellationToken cancellationToken = default)
+    public void WriteColumnChunk(IArrowArray array) => WriteColumnChunk(array, CancellationToken.None);
+
+    public void WriteColumnChunk(IArrowArray array, CancellationToken cancellationToken)
     {
         if (array == null) throw new ArgumentNullException(nameof(array));
         WriteColumnChunk(new ChunkedArray(new[] { array }), cancellationToken);
     }
 
-    public void WriteColumnChunk(ChunkedArray array, CancellationToken cancellationToken = default)
+    public void WriteColumnChunk(ChunkedArray array) => WriteColumnChunk(array, CancellationToken.None);
+
+    public void WriteColumnChunk(ChunkedArray array, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Check();
@@ -287,10 +297,10 @@ public sealed class FileWriter : IDisposable
         }
     }
 
-    public void WriteRecordBatch(
-        RecordBatch recordBatch,
-        long chunkSize = 1024 * 1024,
-        CancellationToken cancellationToken = default)
+    public void WriteRecordBatch(RecordBatch recordBatch, long chunkSize = 1024 * 1024) =>
+        WriteRecordBatch(recordBatch, chunkSize, CancellationToken.None);
+
+    public void WriteRecordBatch(RecordBatch recordBatch, long chunkSize, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Check();
@@ -340,7 +350,9 @@ public sealed class FileWriter : IDisposable
         }
     }
 
-    public void WriteBufferedRecordBatch(RecordBatch recordBatch, CancellationToken cancellationToken = default)
+    public void WriteBufferedRecordBatch(RecordBatch recordBatch) => WriteBufferedRecordBatch(recordBatch, CancellationToken.None);
+
+    public void WriteBufferedRecordBatch(RecordBatch recordBatch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Check();
@@ -361,7 +373,10 @@ public sealed class FileWriter : IDisposable
         }
     }
 
-    public void WriteTable(Table table, long chunkSize = 1024 * 1024, CancellationToken cancellationToken = default)
+    public void WriteTable(Table table, long chunkSize = 1024 * 1024) =>
+        WriteTable(table, chunkSize, CancellationToken.None);
+
+    public void WriteTable(Table table, long chunkSize, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Check();
@@ -522,7 +537,9 @@ public sealed class FileWriter : IDisposable
         if (length != 0) throw new ArgumentException("Chunked array ended before the requested row count.");
     }
 
-    public void Close(CancellationToken cancellationToken = default)
+    public void Close() => Close(CancellationToken.None);
+
+    public void Close(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_disposed) throw new ObjectDisposedException(nameof(FileWriter));

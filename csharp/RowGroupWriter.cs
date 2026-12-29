@@ -144,7 +144,9 @@ public sealed class RowGroupWriter : IDisposable
             _generation, firstColumnIndex, array, offset, length, field, cdiFormatBytes, cdiNameBytes, cancellationToken);
     }
 
-    public void Close(CancellationToken cancellationToken = default)
+    public void Close() => Close(CancellationToken.None);
+
+    public void Close(CancellationToken cancellationToken)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(RowGroupWriter));
         if (_closed) return;

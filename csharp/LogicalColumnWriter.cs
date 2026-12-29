@@ -106,19 +106,26 @@ public sealed class LogicalColumnWriter<TElement> : LogicalColumnWriter
     internal override void WriteBatchFromArray(Array values) =>
         WriteBatch((TElement[])values);
 
-    public void WriteBatch(TElement[] values, CancellationToken cancellationToken = default)
+    public void WriteBatch(TElement[] values) => WriteBatch(values, CancellationToken.None);
+
+    public void WriteBatch(TElement[] values, CancellationToken cancellationToken)
     {
         if (values == null) throw new ArgumentNullException(nameof(values));
         WriteBatch(values.AsSpan(), cancellationToken);
     }
 
-    public void WriteBatch(TElement[] values, int start, int length, CancellationToken cancellationToken = default)
+    public void WriteBatch(TElement[] values, int start, int length) =>
+        WriteBatch(values, start, length, CancellationToken.None);
+
+    public void WriteBatch(TElement[] values, int start, int length, CancellationToken cancellationToken)
     {
         if (values == null) throw new ArgumentNullException(nameof(values));
         WriteBatch(values.AsSpan(start, length), cancellationToken);
     }
 
-    public unsafe void WriteBatch(ReadOnlySpan<TElement> values, CancellationToken cancellationToken = default)
+    public void WriteBatch(ReadOnlySpan<TElement> values) => WriteBatch(values, CancellationToken.None);
+
+    public unsafe void WriteBatch(ReadOnlySpan<TElement> values, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
