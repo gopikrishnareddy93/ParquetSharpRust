@@ -1,6 +1,6 @@
 # ParquetSharpRust
 
-**ParquetSharpRust** is a high-performance, memory-safe Apache Parquet library for .NET powered by the official Apache Parquet Rust engine ([`parquet`](https://crates.io/crates/parquet) crate `60.2.0`) behind an ergonomic C# API compatible with [ParquetSharp](https://github.com/G-Research/ParquetSharp)—delivering **near-100% Apache Parquet specification coverage (`v2.14.0+`)** in a self-contained NuGet package with zero C++ toolchain dependencies.
+**ParquetSharpRust** is a high-performance, memory-safe Apache Parquet library for .NET powered by the official Apache Parquet Rust engine ([`parquet`](https://crates.io/crates/parquet) crate `60.3.0`) behind an ergonomic C# API compatible with [ParquetSharp](https://github.com/G-Research/ParquetSharp)—delivering **near-100% Apache Parquet specification coverage (`v2.14.0+`)** in a self-contained NuGet package with zero C++ toolchain dependencies.
 
 ```shell
 dotnet add package ParquetSharpRust
@@ -34,7 +34,7 @@ dotnet add package ParquetSharpRust
 
 ## Performance & Memory Snapshot
 
-Measured with BenchmarkDotNet (`100,000 rows`, `Snappy`, `.NET 11.0`, comparing `ParquetSharpRust` / `parquet 60.2.0` against `ParquetSharp 25.0.1.2` and `Parquet.Net 6.1.0`). Lower is better.
+Measured with BenchmarkDotNet (`100,000 rows`, `Snappy`, `.NET 11.0`, comparing `ParquetSharpRust` / `parquet 60.3.0` against `ParquetSharp 25.0.1.2` and `Parquet.Net 6.1.0`). Lower is better.
 
 | Workload (100k rows, Snappy) | ParquetSharpRust (Win / Linux) | ParquetSharp C++ (Win / Linux) | Parquet.Net (Win / Linux) | Rust Managed `Allocated` | Rust `NativePeak` (vs C++) |
 | :--- | ---: | ---: | ---: | ---: | ---: |

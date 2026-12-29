@@ -7,6 +7,199 @@ use parquet::record::RowAccessor;
 
 use crate::parquet_file_writer::{CallbackSink, ColumnDefinition, ParquetFileWriter};
 
+mod dependency_versions {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn is_arrow_parquet(name: &str) -> bool {
+        name == "arrow"
+            || name.starts_with("arrow-")
+            || name == "parquet"
+            || name.starts_with("parquet-")
+    }
+
+    fn check_versions(dependencies: &serde_json::Value, lock: &str) -> Result<String, String> {
+        let dependencies = dependencies
+            .as_array()
+            .ok_or("Cargo metadata is missing dependencies")?;
+        let mut direct = BTreeMap::new();
+        let mut expected = None;
+        for dependency in dependencies {
+            let name = dependency["name"]
+                .as_str()
+                .ok_or("Cargo metadata dependency is missing a name")?;
+            if !is_arrow_parquet(name) {
+                continue;
+            }
+            let requirement = dependency["req"]
+                .as_str()
+                .ok_or_else(|| format!("{name}: missing version requirement"))?;
+            let version = requirement
+                .strip_prefix('=')
+                .filter(|value| !value.is_empty() && !value.contains(','))
+                .ok_or_else(|| format!("{name}: expected an exact pin, got {requirement}"))?;
+            if let Some(expected) = expected {
+                if version != expected {
+                    return Err(format!("{name}: expected {expected}, got {version}"));
+                }
+            } else {
+                expected = Some(version);
+            }
+            direct.insert(name, false);
+        }
+        let expected = expected.ok_or("No Arrow or Parquet dependencies found")?;
+        if !direct.contains_key("parquet") || !direct.keys().any(|name| name.starts_with("arrow-"))
+        {
+            return Err("Expected direct Parquet and Arrow dependencies".into());
+        }
+
+        for block in lock.split("[[package]]").skip(1) {
+            let field = |key: &str| {
+                block.lines().find_map(|line| {
+                    line.trim()
+                        .strip_prefix(key)?
+                        .trim()
+                        .strip_prefix('=')?
+                        .trim()
+                        .strip_prefix('"')?
+                        .strip_suffix('"')
+                })
+            };
+            let name = field("name").ok_or("Cargo.lock package is missing a name")?;
+            if !is_arrow_parquet(name) {
+                continue;
+            }
+            let version =
+                field("version").ok_or_else(|| format!("{name}: missing lock version"))?;
+            if version != expected {
+                return Err(format!(
+                    "Cargo.lock {name}: expected {expected}, got {version}"
+                ));
+            }
+            if let Some(found) = direct.get_mut(name) {
+                *found = true;
+            }
+        }
+        for (name, found) in direct {
+            if !found {
+                return Err(format!("Cargo.lock is missing {name}"));
+            }
+        }
+        Ok(expected.to_owned())
+    }
+
+    fn version_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+        let (_, text) = text.split_once(marker)?;
+        text.split(|c: char| !c.is_ascii_digit() && c != '.')
+            .find(|token| {
+                let parts: Vec<_> = token.split('.').collect();
+                parts.len() == 3
+                    && parts
+                        .iter()
+                        .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+            })
+    }
+
+    fn check_document(path: &str, content: &str, expected: &str) -> Result<(), String> {
+        let version = content
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().contains("parquet"))
+            .find_map(|line| version_after(line, "crate"))
+            .ok_or_else(|| format!("{path}: missing current Parquet crate version"))?;
+        if version != expected {
+            return Err(format!("{path}: expected {expected}, got {version}"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn check() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repository root");
+        let output =
+            std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                .args([
+                    "metadata",
+                    "--offline",
+                    "--no-deps",
+                    "--format-version",
+                    "1",
+                ])
+                .current_dir(root.join("rust"))
+                .output()
+                .expect("run cargo metadata");
+        assert!(
+            output.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let package = metadata["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"] == "parquet_sharp_rust_ffi")
+            .expect("native package metadata");
+        let lock =
+            std::fs::read_to_string(root.join("rust").join("Cargo.lock")).expect("read Cargo.lock");
+        let version = check_versions(&package["dependencies"], &lock)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let documents: &[&[&str]] = &[
+            &["README.md"],
+            &["README.NuGet.md"],
+            &["llms.txt"],
+            &["AGENTS.md"],
+            &[".github", "copilot-instructions.md"],
+            &["skills", "parquetsharprust", "SKILL.md"],
+            &["docs", "parquet-spec-compatibility.md"],
+        ];
+        for parts in documents {
+            let path = parts
+                .iter()
+                .fold(root.to_path_buf(), |path, part| path.join(part));
+            let content = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            check_document(&path.display().to_string(), &content, &version)
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+        let compatibility =
+            std::fs::read_to_string(root.join("docs").join("parquet-spec-compatibility.md"))
+                .unwrap();
+        let variant = compatibility
+            .lines()
+            .find_map(|line| version_after(line, "parquet-variant"))
+            .expect("current parquet-variant version");
+        assert_eq!(variant, version, "parquet-variant documentation");
+    }
+
+    #[test]
+    fn rejects_inconsistent_versions_and_ignores_historical_results() {
+        let dependencies = serde_json::json!([
+            {"name": "parquet", "req": "=1.2.3"},
+            {"name": "arrow-schema", "req": "=1.2.3"}
+        ]);
+        let lock = "\n[[package]]\nname = \"parquet\"\nversion = \"1.2.3\"\n\
+                    [[package]]\nname = \"arrow-schema\"\nversion = \"1.2.3\"\n";
+        assert_eq!(check_versions(&dependencies, lock).unwrap(), "1.2.3");
+        assert!(check_versions(&dependencies, &lock.replace("1.2.3", "1.2.2")).is_err());
+        let mixed_lock =
+            format!("{lock}[[package]]\nname = \"arrow-buffer\"\nversion = \"1.2.2\"\n");
+        assert!(check_versions(&dependencies, &mixed_lock).is_err());
+        assert!(check_versions(&dependencies, "").is_err());
+        let mut mismatch = dependencies.clone();
+        mismatch[1]["req"] = serde_json::json!("=1.2.2");
+        assert!(check_versions(&mismatch, lock).is_err());
+        mismatch[1]["req"] = serde_json::json!("1.2.3");
+        assert!(check_versions(&mismatch, lock).is_err());
+        assert!(
+            check_document("README", "Parquet crate `1.2.3`\nBenchmark: 1.0.0", "1.2.3").is_ok()
+        );
+        assert!(check_document("README", "Parquet crate `1.2.2`", "1.2.3").is_err());
+        assert!(check_document("README", "Parquet", "1.2.3").is_err());
+    }
+}
+
 struct Sink {
     file: std::fs::File,
     fail: bool,

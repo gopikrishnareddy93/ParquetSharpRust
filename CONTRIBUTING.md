@@ -49,6 +49,11 @@ cargo clippy --locked --release --manifest-path rust/Cargo.toml --all-targets --
 dotnet test csharp.test/ParquetSharpRust.Test.csproj -f net8.0 --filter "FullyQualifiedName~TestNativeLayout"
 ```
 
+Dependabot groups Arrow and Parquet minor/patch updates together. Update all related
+exact Cargo pins and current-version documentation together; historical benchmark
+results and release notes must retain the versions actually used. The existing Rust
+test suite, run by the platform scripts' `test` actions and CI, checks these versions.
+
 ---
 
 ## Key Engineering Guidelines
