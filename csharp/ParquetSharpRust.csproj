@@ -18,7 +18,7 @@
     <PackageId>ParquetSharpRust</PackageId>
     <VersionPrefix>0.11.1</VersionPrefix>
     <Authors>gopikrishnareddy93</Authors>
-    <Description>Rust-backed Apache Parquet reading and writing for .NET on Windows x64 and Linux x64.</Description>
+    <Description>Rust-backed Apache Parquet reading and writing for .NET on Windows and Linux (glibc and musl) x64/Arm64 and macOS Arm64.</Description>
     <PackageTags>parquet;apache-parquet;arrow;apache-arrow;rust;columnar;analytics;data;dotnet;aot;nativeaot</PackageTags>
     <PackageProjectUrl>https://github.com/gopikrishnareddy93/ParquetSharpRust</PackageProjectUrl>
     <PackageReleaseNotes>https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/release-notes.md</PackageReleaseNotes>
@@ -46,17 +46,21 @@
     <None Include="..\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" />
     <None Include="..\llms.txt" Pack="true" PackagePath="\" />
     <None Include="..\skills\parquetsharprust\SKILL.md" Pack="true" PackagePath="skills\parquetsharprust\SKILL.md" />
-    <None Include="..\artifacts\native\win-x64\native\*.dll" Pack="true" PackagePath="runtimes\win-x64\native" />
-    <None Include="..\artifacts\native\linux-x64\native\*" Pack="true" PackagePath="runtimes\linux-x64\native" />
+    <None Include="..\artifacts\native\**\parquet_sharp_rust_ffi.dll;..\artifacts\native\**\libparquet_sharp_rust_ffi.so;..\artifacts\native\**\libparquet_sharp_rust_ffi.dylib"
+          Pack="true" PackagePath="runtimes" />
     <None Include="..\artifacts\notices\**\*" Pack="true" PackagePath="licenses" />
   </ItemGroup>
   <PropertyGroup>
-    <DevelopmentNativeDirectory>..\rust\target\release</DevelopmentNativeDirectory>
-    <DevelopmentNativeDirectory Condition="'$(OS)' == 'Windows_NT'">..\rust\target\x86_64-pc-windows-msvc\release</DevelopmentNativeDirectory>
-    <DevelopmentNativeDirectory Condition="$([MSBuild]::IsOSPlatform('Linux'))">..\rust\target\x86_64-unknown-linux-gnu\release</DevelopmentNativeDirectory>
-    <NativeLibraryName Condition="'$(OS)' == 'Windows_NT'">parquet_sharp_rust_ffi.dll</NativeLibraryName>
-    <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libparquet_sharp_rust_ffi.so</NativeLibraryName>
-    <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libparquet_sharp_rust_ffi.dylib</NativeLibraryName>
+    <RustArch>x86_64</RustArch>
+    <RustArch Condition="$(NETCoreSdkRuntimeIdentifier.EndsWith('-arm64'))">aarch64</RustArch>
+    <RustPlatform Condition="$(NETCoreSdkRuntimeIdentifier.StartsWith('win-'))">pc-windows-msvc</RustPlatform>
+    <RustPlatform Condition="$(NETCoreSdkRuntimeIdentifier.StartsWith('linux-'))">unknown-linux-gnu</RustPlatform>
+    <RustPlatform Condition="$(NETCoreSdkRuntimeIdentifier.StartsWith('linux-musl-'))">unknown-linux-musl</RustPlatform>
+    <RustPlatform Condition="$(NETCoreSdkRuntimeIdentifier.StartsWith('osx-'))">apple-darwin</RustPlatform>
+    <DevelopmentNativeDirectory>..\rust\target\$(RustArch)-$(RustPlatform)\release</DevelopmentNativeDirectory>
+    <NativeLibraryName Condition="$(NETCoreSdkRuntimeIdentifier.StartsWith('win-'))">parquet_sharp_rust_ffi.dll</NativeLibraryName>
+    <NativeLibraryName Condition="$(NETCoreSdkRuntimeIdentifier.StartsWith('linux-'))">libparquet_sharp_rust_ffi.so</NativeLibraryName>
+    <NativeLibraryName Condition="$(NETCoreSdkRuntimeIdentifier.StartsWith('osx-'))">libparquet_sharp_rust_ffi.dylib</NativeLibraryName>
   </PropertyGroup>
   <ItemGroup Condition="'$(NativeLibraryName)' != '' And '$(UseDevelopmentNative)' != 'false' And Exists('$(DevelopmentNativeDirectory)\$(NativeLibraryName)')">
     <None Include="$(DevelopmentNativeDirectory)\$(NativeLibraryName)" Link="$(NativeLibraryName)"

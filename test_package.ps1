@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string] $PackagePath,
+    [string] $PublishDirectory,
     [string] $Dotnet = "dotnet"
 )
 
@@ -17,12 +18,10 @@ function Read-PackageManifest {
     return $manifest
 }
 
-$windows = [Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([Runtime.InteropServices.OSPlatform]::Windows)
-$linux = [Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([Runtime.InteropServices.OSPlatform]::Linux)
-if ((-not $windows -and -not $linux) `
-    -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
-    throw "The package-consumption test requires Windows x64 or Linux x64."
-}
+$targets = Import-PowerShellDataFile "$PSScriptRoot\native_targets.psd1"
+$runtimeIdentifier = [Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
+if (-not $targets.ContainsKey($runtimeIdentifier)) { throw "Unsupported RID: $runtimeIdentifier" }
+if ($PublishDirectory) { $PublishDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PublishDirectory) }
 if (-not $PackagePath) {
     $propertiesJson = & $Dotnet msbuild (Join-Path $PSScriptRoot "csharp\ParquetSharpRust.csproj") `
         -nologo -getProperty:PackageId,PackageVersion
@@ -32,6 +31,9 @@ if (-not $PackagePath) {
     $PackagePath = Join-Path $PSScriptRoot "artifacts\packages\$($properties.PackageId).$($properties.PackageVersion).nupkg"
 }
 $package = (Resolve-Path $PackagePath).Path
+$size = (Get-Item $package).Length
+Write-Host "NuGet package: $size bytes"
+if ($size -gt 100MB) { throw "Package exceeds the 100 MiB compressed size budget." }
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ("psr-package-test-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $temporary | Out-Null
 try {
@@ -40,7 +42,7 @@ try {
         $manifest = Read-PackageManifest $archive
         $packageId = $manifest.package.metadata.id
         $version = $manifest.package.metadata.version
-        if (-not $packageId -or -not $version) { throw "Package ID and version are required." }
+        if ($packageId -ne "ParquetSharpRust" -or -not $version) { throw "Expected a versioned ParquetSharpRust package." }
         $license = $manifest.package.metadata.license
         if ($null -eq $license -or $license.type -ne "expression" -or $license.InnerText -ne "Apache-2.0") {
             throw "Package must declare the Apache-2.0 license expression."
@@ -69,30 +71,25 @@ try {
         if (-not $archive.GetEntry("skills/parquetsharprust/SKILL.md")) {
             throw "Package is missing skills/parquetsharprust/SKILL.md."
         }
-        foreach ($nativeAsset in @(
-            "runtimes/win-x64/native/parquet_sharp_rust_ffi.dll",
-            "runtimes/linux-x64/native/libparquet_sharp_rust_ffi.so"
-        )) {
-            if (-not $archive.GetEntry($nativeAsset)) {
-                throw "Package is missing the native library: $nativeAsset."
+        $hashes = @{}
+        foreach ($rid in $targets.Keys) {
+            $library = $targets[$rid].Library
+            $entry = $archive.GetEntry("runtimes/$rid/native/$library")
+            if (-not $entry -or $entry.Length -eq 0) { throw "Missing native library for $rid." }
+            Write-Host "${rid}: $($entry.Length) bytes ($($entry.CompressedLength) compressed)"
+            $path = Join-Path $temporary "$rid-$library"
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
+            $hashes[$rid] = (Get-FileHash $path).Hash
+            if ($rid -like "win-*") {
+                & "$PSScriptRoot\verify_native_dependencies.ps1" -LibraryPath $path -Rid $rid
+            } elseif ($IsLinux -and $rid -like "linux-*") {
+                & bash (Join-Path $PSScriptRoot "verify_linux_dependencies.sh") $path $rid
+                if ($LASTEXITCODE -ne 0) { throw "Packaged dependency verification failed for $rid." }
             }
         }
-        $nativePath = Join-Path $temporary "parquet_sharp_rust_ffi.dll"
-        [IO.Compression.ZipFileExtensions]::ExtractToFile(
-            $archive.GetEntry("runtimes/win-x64/native/parquet_sharp_rust_ffi.dll"), $nativePath)
-        & (Join-Path $PSScriptRoot "verify_native_dependencies.ps1") -LibraryPath $nativePath
-        if ($linux) {
-            $linuxPath = Join-Path $temporary "libparquet_sharp_rust_ffi.so"
-            [IO.Compression.ZipFileExtensions]::ExtractToFile(
-                $archive.GetEntry("runtimes/linux-x64/native/libparquet_sharp_rust_ffi.so"), $linuxPath)
-            & bash (Join-Path $PSScriptRoot "verify_linux_dependencies.sh") $linuxPath
-            if ($LASTEXITCODE -ne 0) { throw "Packaged Linux native dependency verification failed." }
-        }
-        if ($archive.Entries | Where-Object {
-            $_.FullName -like "runtimes/*" -and $_.FullName -notlike "runtimes/win-x64/*" `
-                -and $_.FullName -notlike "runtimes/linux-x64/*"
-        }) {
-            throw "The package must contain only Windows x64 and Linux x64 native assets."
+        if (@($archive.Entries | Where-Object FullName -like 'runtimes/*').Count -ne $targets.Count `
+            -or ($archive.Entries | Where-Object FullName -match '\.(pdb|debug|dSYM)(/|$)')) {
+            throw "Unexpected runtime assets or detached symbols in the package."
         }
         foreach ($framework in $frameworks) {
             if (-not $archive.GetEntry("lib/$framework/ParquetSharpRust.dll")) {
@@ -142,13 +139,42 @@ try {
     Copy-Item (Join-Path $PSScriptRoot "global.json") $projectDirectory
     $project = Join-Path $projectDirectory "ParquetSharpRust.SmokeTest.csproj"
     $packageDirectory = Split-Path $package
+    $feed = [Security.SecurityElement]::Escape($packageDirectory)
+    @"
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="$feed" />
+    <add key="nuget" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="local"><package pattern="ParquetSharpRust" /></packageSource>
+    <packageSource key="nuget"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+"@ | Set-Content (Join-Path $projectDirectory "NuGet.Config")
+    $restorePath = Join-Path $temporary "packages"
     Push-Location $projectDirectory
     try {
-        $runtimeIdentifier = if ($windows) { "win-x64" } else { "linux-x64" }
-        $nativeExecutableName = if ($windows) { "ParquetSharpRust.SmokeTest.exe" } else { "ParquetSharpRust.SmokeTest" }
+        if ($PublishDirectory) {
+            foreach ($rid in $targets.Keys) {
+                $output = Join-Path $PublishDirectory $rid
+                & $Dotnet publish $project -nodeReuse:false -c Release -f net11.0 -r $rid --no-self-contained -p:UseAppHost=false `
+                    "-p:TargetFrameworks=net11.0" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version" `
+                    "-p:RestorePackagesPath=$restorePath" -o $output
+                if ($LASTEXITCODE -ne 0) { throw "Package publish failed for $rid." }
+                $files = @(Get-ChildItem $output -Recurse -File -Filter "*parquet_sharp_rust_ffi.*")
+                if ($files.Count -ne 1 -or $files[0].Name -cne $targets[$rid].Library `
+                    -or (Get-FileHash $files[0].FullName).Hash -ne $hashes[$rid]) {
+                    throw "Expected only the exact $rid native library in publish output."
+                }
+            }
+            return
+        }
+        $nativeExecutableName = if ($IsWindows) { "ParquetSharpRust.SmokeTest.exe" } else { "ParquetSharpRust.SmokeTest" }
         foreach ($framework in $frameworks) {
             & $Dotnet restore $project -nodeReuse:false "-p:TargetFrameworks=$framework" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version" `
-                "-p:RestoreAdditionalProjectSources=$packageDirectory" --packages (Join-Path $temporary "packages")
+                --packages $restorePath
             if ($LASTEXITCODE -ne 0) { throw "Outside-checkout package restore failed." }
             & $Dotnet build $project -nodeReuse:false --no-restore -c Release "-p:TargetFrameworks=$framework" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version"
             if ($LASTEXITCODE -ne 0) { throw "Outside-checkout package build failed." }
@@ -157,7 +183,7 @@ try {
         }
         & $Dotnet publish $project -nodeReuse:false -c Release -f net8.0 -r $runtimeIdentifier -p:PublishAot=true `
             "-p:TargetFrameworks=net8.0" "-p:SmokePackageId=$packageId" "-p:SmokePackageVersion=$version" `
-            "-p:RestoreAdditionalProjectSources=$packageDirectory" --packages (Join-Path $temporary "packages")
+            "-p:RestorePackagesPath=$restorePath"
         if ($LASTEXITCODE -ne 0) { throw "Outside-checkout Native AOT publish failed." }
         & (Join-Path $projectDirectory "bin\Release\net8.0\$runtimeIdentifier\publish\$nativeExecutableName")
         if ($LASTEXITCODE -ne 0) { throw "Outside-checkout Native AOT execution failed." }

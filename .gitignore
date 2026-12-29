@@ -3,6 +3,7 @@
 **/target/
 artifacts/packages/
 artifacts/native/
+artifacts/symbols/
 artifacts/notices/
 artifacts/benchmarks/
 BenchmarkDotNet.Artifacts/
