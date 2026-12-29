@@ -1,9 +1,11 @@
 # ParquetSharpRust
 
-> `ParquetSharpRust` is a high-performance, memory-safe Apache Parquet library for .NET (`net8.0`, `net10.0`, `net11.0` on `win-x64` and `linux-x64`) backed by the official Rust `parquet` crate (`60.3.0`) behind a `ParquetSharp`-compatible C# API, Apache Arrow bridge, row-oriented mapper, and closed-loop AI agent diagnostics (`ParquetInspector`, `ParquetTuningAdvisor`, and live telemetry).
+> `ParquetSharpRust` is a high-performance, memory-safe Apache Parquet library for .NET (`net8.0`, `net10.0`, `net11.0`) backed by the official Rust `parquet` crate (`60.3.0`) behind a `ParquetSharp`-compatible C# API, Apache Arrow bridge, row-oriented mapper, and closed-loop AI agent diagnostics (`ParquetInspector`, `ParquetTuningAdvisor`, and live telemetry).
 
 ## Quick Guidance for AI Coding Agents
 
+- **Deployment:** One NuGet package bundles `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, and `osx-arm64` under `runtimes/<rid>/native/`. Match the process architecture and Linux libc. Use the matching release's `ParquetSharpRust-native-symbols-<version>.zip` for native debugging; the `.snupkg` is managed-only.
+- **Cooperative Cancellation:** See the [API cancellation matrix](docs/api/README.md#cooperative-cancellation) for reader, writer, Arrow, and inspection operations that accept a `CancellationToken`. Existing managed signatures are retained; there are no new async I/O APIs. Retry canceled reads; discard the writer and partial output if cancellation interrupts a write or flush.
 - **Embedded Agent Skill:** Read [`skills/parquetsharprust/SKILL.md`](skills/parquetsharprust/SKILL.md) (also packed inside the NuGet package at `skills/parquetsharprust/SKILL.md`) for the API selection decision matrix, closed-loop performance tuning workflow (`PSR_TUNE_001`–`PSR_TUNE_007`), and lifecycle/FFI rules.
 - **Choose the Right API Layer:**
   - **Analytics / DataFrames / `Apache.Arrow`:** Use `ParquetSharpRust.Arrow.FileWriter` and `ParquetSharpRust.Arrow.FileReader` (`RecordBatch` / `Table` streaming). Fully Native AOT and trimming compatible.

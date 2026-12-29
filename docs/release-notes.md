@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.12.0](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.12.0) - (2026-12-29)
+
+[Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.11.1...0.12.0)
+
+### Enhancements
+
+* feat(io): add cooperative `CancellationToken` support for native reads, writes, Arrow batches, and inspection while retaining existing managed signatures ([#86](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/86)) in [#120](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/120)
+* feat(packaging): bundle `win-arm64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, and `osx-arm64` alongside `win-x64` and `linux-x64` in one NuGet package ([#83](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/83), [#84](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/84)) in [#121](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/121)
+* feat(diagnostics): publish detached Windows PDBs, Linux debug files, and macOS dSYM bundles separately from the managed `.snupkg` ([#85](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/85)) in [#121](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/121)
+
+### Documentation updates
+
+* docs(release): document cancellation behavior, runtime and symbol package layout, and update the NuGet, Rust crate, and embedded skill to `0.12.0` ([#82](https://github.com/gopikrishnareddy93/ParquetSharpRust/issues/82))
+
+### Miscellaneous
+
+* chore(deps): update the Rust Arrow and Parquet crates to `60.3.0` in [#122](https://github.com/gopikrishnareddy93/ParquetSharpRust/pull/122)
+
 ## [0.11.1](https://github.com/gopikrishnareddy93/ParquetSharpRust/tree/0.11.1) - (2026-12-04)
 
 [Full Changelog](https://github.com/gopikrishnareddy93/ParquetSharpRust/compare/0.11.0...0.11.1)

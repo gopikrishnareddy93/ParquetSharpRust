@@ -8,14 +8,18 @@
 
 ### Platform Support
 
-Supported platforms in the current NuGet package (`win-x64` and glibc `linux-x64`):
+Supported platforms in the `0.12.0` NuGet package:
 
 | Chip | Linux | Windows | macOS |
 |:---|:---:|:---:|:---:|
 | x64 | ✓ | ✓ | ✗ |
-| arm64 | ✗ | ✗ | ✗ |
+| arm64 | ✓ | ✓ | ✓ |
 
-Managed assets target **.NET 8, .NET 10, and .NET 11** (`IsAotCompatible` and `IsTrimmable`). Support for additional platforms and architectures—including ARM64, macOS, and Linux musl—is planned for future releases.
+Bundled RIDs: Windows (`win-x64`, `win-arm64`), glibc Linux (`linux-x64`, `linux-arm64`), musl Linux (`linux-musl-x64`, `linux-musl-arm64`), and macOS Arm64 only (`osx-arm64`).
+
+One `.nupkg` contains managed assemblies for **.NET 8, .NET 10, and .NET 11** (`IsAotCompatible` and `IsTrimmable`) under `lib/<tfm>/` and native libraries under `runtimes/<rid>/native/`. RID-specific publish selects the matching library; choose the RID for the target process architecture and Linux libc.
+
+The `.snupkg` contains managed portable PDBs. For native debugging, use the matching GitHub Release's `ParquetSharpRust-native-symbols-<version>.zip`: Windows PDBs, Linux `.debug` files, and macOS `.dSYM` bundles are grouped by RID. See [native diagnostics](docs/diagnostics-and-tuning.md#4-native-symbols-and-mixed-mode-traces).
 
 ## Key Features
 
@@ -130,16 +134,16 @@ Console.WriteLine($"Read {metrics.TotalRowsRead} rows across {metrics.FfiReadCal
 
 ## Performance
 
-Measured with the [Benchmarks workflow](.github/workflows/benchmarks.yml) configuration (`Job=InProcess`, `IterationTime=250ms`, `MinWarmupCount=3`, `MaxWarmupCount=6`, `MinIterationCount=10`, `MaxIterationCount=20`, `.NET 11.0.0`) on **Windows x64 (`win-x64`)** and **Linux x64 (`linux-x64`)** using `parquet 60.3.0`, `ParquetSharp 25.0.1.2`, `Parquet.Net 6.1.0`, and `Apache.Arrow 23.0.0`. Lower values are better.
+Measured with the [Benchmarks workflow](.github/workflows/benchmarks.yml) configuration (`Job=InProcess`, `IterationTime=250ms`, `MinWarmupCount=3`, `MaxWarmupCount=6`, `MinIterationCount=10`, `MaxIterationCount=20`, `.NET 11.0.0`) on **Windows x64 (`win-x64`)** and **Linux x64 (`linux-x64`)** using `parquet 60.3.0`, `ParquetSharp 26.0.0`, `Parquet.Net 6.1.0`, and `Apache.Arrow 23.0.0`. Lower values are better.
 
 | Workload (100k rows, Snappy) | ParquetSharpRust (Win / Linux) | ParquetSharp C++ (Win / Linux) | Parquet.Net (Win / Linux) | Rust GC `Allocated` | Rust `NativePeak` (vs C++) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** (`DateTime, int, float`) | **1.684 ms** / **0.842 ms** | 9.543 ms / 7.415 ms | 3.874 ms / 3.354 ms | **8.66 KB** | **1.98 MB** (vs 5.20 MB) |
-| **DecimalWrite** (`DECIMAL(29, 3)`) | **8.949 ms** / **6.779 ms** | 20.021 ms / 13.809 ms | 31.652 ms / 32.348 ms | **7.44 KB** | **2.98 MB** (vs 9.00 MB) |
-| **StringBinaryWrite** (`string?, byte[]?`) | **11.151 ms** / **9.160 ms** | 13.163 ms / 10.168 ms | 11.767 ms / 10.850 ms | **7.87 KB** | **2.84 MB** (vs 468 KB) |
-| **NullablePrimitivesWrite** (5 nullable cols) | **8.418 ms** / 10.254 ms | 26.816 ms / 19.857 ms | 8.761 ms / **8.580 ms** | **11.51 KB** | **3.09 MB** (vs 7.83 MB) |
-| **TemporalAndUuidWrite** (`DateOnly, TimeOnly, Guid, Half`) | **9.155 ms** / **6.649 ms** | 20.475 ms / 16.520 ms | 10.492 ms / 10.561 ms | **8.80 KB** | **3.67 MB** (vs 8.02 MB) |
-| **ArrowRecordBatchWrite** (`Apache.Arrow.RecordBatch`) | **9.798 ms** / **8.942 ms** | 27.300 ms / 19.249 ms | 13.684 ms / 13.035 ms | **5.63 KB** | **5.40 MB** (vs 8.02 MB) |
+| **FloatTimeSeriesWrite** (`DateTime, int, float`) | **1.837 ms** / **0.931 ms** | 9.978 ms / 11.069 ms | 4.286 ms / 6.210 ms | **72.73 KB** | **1.98 MB** (vs 5.18 MB) |
+| **DecimalWrite** (`DECIMAL(29, 3)`) | **8.612 ms** / **9.779 ms** | 19.209 ms / 17.705 ms | 31.972 ms / 33.273 ms | **1,031.48 KB** | **6.09 MB** (vs 8.98 MB) |
+| **StringBinaryWrite** (`string?, byte[]?`) | **11.373 ms** / **9.583 ms** | 14.581 ms / 12.545 ms | 12.319 ms / 13.876 ms | **135.95 KB** | **2.84 MB** (vs 411.00 KB) |
+| **NullablePrimitivesWrite** (5 nullable cols) | **8.733 ms** / **8.202 ms** | 26.542 ms / 27.135 ms | 10.020 ms / 12.029 ms | **331.08 KB** | **3.09 MB** (vs 7.77 MB) |
+| **TemporalAndUuidWrite** (`DateOnly, TimeOnly, Guid, Half`) | **9.032 ms** / **6.786 ms** | 21.391 ms / 21.470 ms | 11.212 ms / 14.976 ms | **200.91 KB** | **3.67 MB** (vs 8.00 MB) |
+| **ArrowRecordBatchWrite** (`Apache.Arrow.RecordBatch`) | **9.769 ms** / **10.996 ms** | 27.686 ms / 23.447 ms | 13.477 ms / 16.333 ms | **5.63 KB** | **5.40 MB** (vs 8.00 MB) |
 
 See [docs/benchmarks.md](docs/benchmarks.md) for full methodology, 10,000-row and `Uncompressed` tables, and dictionary encoding tuning (`RustWriterTuning`). To run the benchmarks locally:
 
@@ -149,6 +153,7 @@ dotnet run --configuration Release --framework net11.0 --project csharp.benchmar
 
 ## Major Differences from ParquetSharp
 
+- **Cooperative cancellation:** Existing managed signatures are unchanged. Where available, pass a `CancellationToken` to cancel metadata loading, native column or Arrow reads, writes and finalization, or inspection. Cancellation throws `OperationCanceledException` at checkpoints; it does not turn synchronous I/O into asynchronous I/O. See the [API cancellation matrix](docs/api/README.md#cooperative-cancellation) for retry and writer disposal rules.
 - **Writer defaults:** Dictionary encoding defaults to enabled for string/binary (`BYTE_ARRAY` with `UTF8`, `JSON`, `ENUM`, `BSON`, or no logical annotation) and disabled for other types; explicit `WriterPropertiesBuilder` settings override this default. Only `ParquetDataPageVersion.V2` is supported on write (`V1` throws `NotSupportedException`). Supported codecs are `Uncompressed`, `Snappy`, `Gzip`, `Brotli`, `Zstd`, and `Lz4` / `Lz4Frame` (`LZ4_RAW`); `Bz2`, `Lz4Hadoop`, and `Lzo` throw `NotSupportedException`.
 - **Buffering and streaming:** Readers use a 64-bit streaming native `ChunkReader` and materialize only requested row groups and column chunks. Unencrypted writers stage encoded column chunks in memory up to `256 MiB` per column and `1 GiB` per row group before spilling to temporary files; encrypted writers buffer the active row group in memory. Call `Close()` to observe write and flush failures.
 - **Logical types & encryption:** `Date` is the default `DATE` mapping unless `LogicalTypeFactory.DateAsDateOnly = true` (`Date`, `DateOnly`, and `DateTime` are all supported). Decimal precision is supported up to 29 digits (`scale <= min(precision, 28)`). `ParquetCipher.AesGcmV1` supports 128-bit and 256-bit keys with explicit keys or KMS internal key material (`PKMT1`); external sidecars, master-key rotation, 192-bit keys, and `AesGcmCtrV1` are not supported.
@@ -158,24 +163,21 @@ dotnet run --configuration Release --framework net11.0 --project csharp.benchmar
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for full toolchain prerequisites and development workflows.
 
-- **Windows (`win-x64`):**
+- **Windows (`win-x64` or `win-arm64`):**
   ```powershell
   .\build_windows.ps1 verify
   .\build_windows.ps1 build
   .\build_windows.ps1 test
   ```
-- **Linux (`linux-x64` or WSL2):**
+- **Linux (example: glibc x64 or WSL2):**
   ```sh
   bash ./build_unix.sh verify
   bash ./build_unix.sh build
   bash ./build_unix.sh test
   ```
-- **NuGet Package Assembly & Verification:**
-  ```sh
-  bash ./build_unix.sh stage
-  ```
+- **NuGet Package Assembly & Verification:** Use `.\build_windows.ps1 stage` on Windows and `bash ./build_unix.sh stage` on Unix to collect each target's library and detached symbols. After all seven RID outputs are staged together under `artifacts/native/` and `artifacts/symbols/`, run:
   ```powershell
-  .\build_windows.ps1 pack
+  .\build_package.ps1
   .\test_package.ps1
   ```
 - **Releases:** Run the **Build and package** workflow on `main` with `publish_release` enabled. The workflow validates that the top version heading in [docs/release-notes.md](docs/release-notes.md) (`## [x.y.z](...) - (YYYY-MM-DD)`) matches `VersionPrefix` in `csharp\ParquetSharpRust.csproj`, publishes `.nupkg` / `.snupkg` via NuGet Trusted Publishing, and creates a GitHub Release.

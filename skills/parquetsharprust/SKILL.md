@@ -1,7 +1,7 @@
 ---
 name: parquetsharprust
 description: Guide for reading, writing, inspecting, and performance-tuning Apache Parquet files in .NET with ParquetSharpRust (backed by the Rust parquet crate). Use when selecting between Arrow, logical/physical column, and row-oriented APIs, configuring encodings/compression/encryption, avoiding FFI/disposal pitfalls, or running closed-loop tuning with ParquetInspector, ParquetTuningAdvisor, and live writer/reader telemetry.
-version: 0.11.1
+version: 0.12.0
 ---
 
 # ParquetSharpRust Agent Skill
@@ -10,7 +10,9 @@ version: 0.11.1
 
 - **Assembly & Root Namespace:** `ParquetSharpRust`
 - **Sub-namespaces:** `ParquetSharpRust.Arrow`, `ParquetSharpRust.RowOriented`, `ParquetSharpRust.Schema`, `ParquetSharpRust.Encryption`, `ParquetSharpRust.IO`
-- **Target Frameworks:** `net8.0`, `net10.0`, `net11.0` (`win-x64` and `linux-x64` native assets bundled; `IsAotCompatible` and `IsTrimmable` enabled)
+- **Target Frameworks:** `net8.0`, `net10.0`, `net11.0` (`IsAotCompatible` and `IsTrimmable` enabled).
+- **Deployment:** The single NuGet package bundles native libraries in `runtimes/<rid>/native/` for `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, and `osx-arm64`. Match the target process architecture and Linux libc. Native debug symbols live in the matching release's `ParquetSharpRust-native-symbols-<version>.zip`, not in the managed `.snupkg`.
+- **Cancellation:** Existing managed signatures remain available. Pass a `CancellationToken` to reader constructors for metadata, `RowGroupReader.Column` for scans, the existing Arrow batch reader, token-aware writer operations, or `ParquetInspector.Inspect`. These are cooperative checkpoints, not new async I/O APIs. Retry canceled reads, but discard a writer and its partial output if a write or flush was interrupted.
 
 ---
 

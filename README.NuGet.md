@@ -9,11 +9,13 @@ dotnet add package ParquetSharpRust
 ## Platform Support
 
 - **Target Frameworks:** `.NET 8.0`, `.NET 10.0`, and `.NET 11.0` (`IsAotCompatible` and `IsTrimmable`)
-- **Bundled Native Runtimes:** Windows x64 (`win-x64`) and glibc Linux x64 (`linux-x64`)—all native libraries and compression codecs are self-contained inside the package.
-- **Planned Support:** Additional platforms and architectures—including ARM64, macOS, and Linux musl—are planned for future releases.
+- **Bundled Native Runtimes:** Windows (`win-x64`, `win-arm64`), glibc Linux (`linux-x64`, `linux-arm64`), musl Linux (`linux-musl-x64`, `linux-musl-arm64`), and macOS Arm64 only (`osx-arm64`).
+- **Package Layout:** One `.nupkg` includes managed assemblies under `lib/<tfm>/` and native libraries with bundled codecs under `runtimes/<rid>/native/`. For RID-specific publish, choose the target architecture and, on Linux, libc.
+- **Debug Symbols:** The `.snupkg` contains managed portable PDBs. Use the same version's `ParquetSharpRust-native-symbols-<version>.zip` from [GitHub Releases](https://github.com/gopikrishnareddy93/ParquetSharpRust/releases) for Windows PDBs, Linux `.debug` files, and macOS `.dSYM` bundles.
 
 ## Key Features
 
+- **Cooperative Cancellation:** `CancellationToken` overloads for selected reader, writer, and inspection operations retain the existing signatures. Cancellation throws `OperationCanceledException` at checkpoints; it does not add asynchronous I/O. See the [API cancellation matrix](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/api/README.md#cooperative-cancellation).
 - **Near-100% Parquet Specification Coverage (`v2.14.0+`):** Full physical/logical type, encoding, codec, indexing, and modular encryption coverage backed by the official Rust `parquet` engine (see the [Apache Parquet Specification Compatibility Matrix](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/parquet-spec-compatibility.md)).
 - **Four API Surfaces:**
   1. **Physical & Logical Columns:** Typed `ColumnReader` / `ColumnWriter` and extensible `LogicalTypeFactory` / converter pipelines.
@@ -34,16 +36,16 @@ dotnet add package ParquetSharpRust
 
 ## Performance & Memory Snapshot
 
-Measured with BenchmarkDotNet (`100,000 rows`, `Snappy`, `.NET 11.0`, comparing `ParquetSharpRust` / `parquet 60.3.0` against `ParquetSharp 25.0.1.2` and `Parquet.Net 6.1.0`). Lower is better.
+Measured with BenchmarkDotNet (`100,000 rows`, `Snappy`, `.NET 11.0`, comparing `ParquetSharpRust` / `parquet 60.3.0` against `ParquetSharp 26.0.0` and `Parquet.Net 6.1.0`). Lower is better.
 
 | Workload (100k rows, Snappy) | ParquetSharpRust (Win / Linux) | ParquetSharp C++ (Win / Linux) | Parquet.Net (Win / Linux) | Rust Managed `Allocated` | Rust `NativePeak` (vs C++) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Float / Time-Series** | **1.68 ms** / **0.84 ms** | 9.54 ms / 7.41 ms | 3.87 ms / 3.35 ms | **8.7 KB** | **1.98 MB** (vs 5.2 MB) |
-| **Decimal (`DECIMAL(29,3)`)** | **8.95 ms** / **6.78 ms** | 20.02 ms / 13.81 ms | 31.65 ms / 32.35 ms | **7.4 KB** | **2.98 MB** (vs 9.0 MB) |
-| **Nullable String / Binary** | **11.15 ms** / **9.16 ms** | 13.16 ms / 10.17 ms | 11.77 ms / 10.85 ms | **7.9 KB** | **2.84 MB** (vs 0.5 MB) |
-| **Nullable Primitives (5 cols)** | **8.42 ms** / 10.25 ms | 26.82 ms / 19.86 ms | 8.76 ms / **8.58 ms** | **11.5 KB** | **3.09 MB** (vs 7.8 MB) |
-| **Temporal, UUID & Float16** | **9.16 ms** / **6.65 ms** | 20.48 ms / 16.52 ms | 10.49 ms / 10.56 ms | **8.8 KB** | **3.67 MB** (vs 8.0 MB) |
-| **Apache Arrow `RecordBatch`** | **9.80 ms** / **8.94 ms** | 27.30 ms / 19.25 ms | 13.68 ms / 13.04 ms | **5.6 KB** | **5.40 MB** (vs 8.0 MB) |
+| **Float / Time-Series** | **1.84 ms** / **0.93 ms** | 9.98 ms / 11.07 ms | 4.29 ms / 6.21 ms | **72.7 KB** | **1.98 MB** (vs 5.2 MB) |
+| **Decimal (`DECIMAL(29,3)`)** | **8.61 ms** / **9.78 ms** | 19.21 ms / 17.71 ms | 31.97 ms / 33.27 ms | **1,031.5 KB** | **6.09 MB** (vs 9.0 MB) |
+| **Nullable String / Binary** | **11.37 ms** / **9.58 ms** | 14.58 ms / 12.54 ms | 12.32 ms / 13.88 ms | **136.0 KB** | **2.84 MB** (vs 411.0 KB) |
+| **Nullable Primitives (5 cols)** | **8.73 ms** / **8.20 ms** | 26.54 ms / 27.14 ms | 10.02 ms / 12.03 ms | **331.1 KB** | **3.09 MB** (vs 7.8 MB) |
+| **Temporal, UUID & Float16** | **9.03 ms** / **6.79 ms** | 21.39 ms / 21.47 ms | 11.21 ms / 14.98 ms | **200.9 KB** | **3.67 MB** (vs 8.0 MB) |
+| **Apache Arrow `RecordBatch`** | **9.77 ms** / **11.00 ms** | 27.69 ms / 23.45 ms | 13.48 ms / 16.33 ms | **5.6 KB** | **5.40 MB** (vs 8.0 MB) |
 
 Full methodology, uncompressed benchmarks, and tuning guidance are in the [Benchmark Report](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/benchmarks.md).
 

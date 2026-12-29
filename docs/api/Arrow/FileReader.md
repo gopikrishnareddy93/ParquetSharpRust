@@ -25,4 +25,4 @@ Framework base: `object` (framework-inherited members excluded).
 | `Arrow.FileReader` | `property Apache.Arrow.Schema Schema { get; }` | ✓ | ✓ |
 | `Arrow.FileReader` | `property ParquetSharp.Arrow.SchemaManifest SchemaManifest { get; }` | ✓ | ✓ |
 
-The stream returned by `GetRecordBatchReader` passes the `ReadNextRecordBatchAsync` token to native decoding. Canceling a batch does not consume it.
+The stream returned by `GetRecordBatchReader` passes the token from the existing `ReadNextRecordBatchAsync` method to native decoding. It does not move native decode or stream I/O off the calling thread. Canceling a batch does not consume it; the next read can retry it.
