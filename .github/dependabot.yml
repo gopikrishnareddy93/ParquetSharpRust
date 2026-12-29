@@ -5,6 +5,15 @@ updates:
     schedule:
       interval: "weekly"
     groups:
+      arrow-parquet:
+        patterns:
+          - "arrow"
+          - "arrow-*"
+          - "parquet"
+          - "parquet-*"
+        update-types:
+          - "minor"
+          - "patch"
       minor-and-patch:
         update-types:
           - "minor"

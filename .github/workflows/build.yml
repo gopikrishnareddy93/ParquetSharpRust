@@ -60,6 +60,14 @@ jobs:
             "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
             return
           }
+          $versionDocs = @(
+            'README.md', 'README.NuGet.md', 'AGENTS.md', '.github/copilot-instructions.md',
+            'docs/parquet-spec-compatibility.md'
+          )
+          if (@($changed | Where-Object { $_ -in $versionDocs }).Count -gt 0) {
+            "skip_build=false" | Add-Content $env:GITHUB_OUTPUT
+            return
+          }
           $docOnlyPattern = '^(docs/|README(\.NuGet)?\.md$|AGENTS\.md$|CLAUDE\.md$|CONTRIBUTING\.md$|CODE_OF_CONDUCT\.md$|SECURITY\.md$|LICENSE(\.txt)?$|THIRD-PARTY-NOTICES\.txt$|\.github/(?!workflows/))'
           $nonDoc = @($changed | Where-Object { $_ -notmatch $docOnlyPattern })
           if ($nonDoc.Count -eq 0) {
