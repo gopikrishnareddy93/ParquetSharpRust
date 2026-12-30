@@ -40,12 +40,12 @@ Measured with BenchmarkDotNet (`100,000 rows`, `Snappy`, `.NET 11.0`, comparing 
 
 | Workload (100k rows, Snappy) | ParquetSharpRust (Win / Linux) | ParquetSharp C++ (Win / Linux) | Parquet.Net (Win / Linux) | Rust Managed `Allocated` | Rust `NativePeak` (vs C++) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Float / Time-Series** | **1.84 ms** / **0.93 ms** | 9.98 ms / 11.07 ms | 4.29 ms / 6.21 ms | **72.7 KB** | **1.98 MB** (vs 5.2 MB) |
-| **Decimal (`DECIMAL(29,3)`)** | **8.61 ms** / **9.78 ms** | 19.21 ms / 17.71 ms | 31.97 ms / 33.27 ms | **1,031.5 KB** | **6.09 MB** (vs 9.0 MB) |
-| **Nullable String / Binary** | **11.37 ms** / **9.58 ms** | 14.58 ms / 12.54 ms | 12.32 ms / 13.88 ms | **136.0 KB** | **2.84 MB** (vs 411.0 KB) |
-| **Nullable Primitives (5 cols)** | **8.73 ms** / **8.20 ms** | 26.54 ms / 27.14 ms | 10.02 ms / 12.03 ms | **331.1 KB** | **3.09 MB** (vs 7.8 MB) |
-| **Temporal, UUID & Float16** | **9.03 ms** / **6.79 ms** | 21.39 ms / 21.47 ms | 11.21 ms / 14.98 ms | **200.9 KB** | **3.67 MB** (vs 8.0 MB) |
-| **Apache Arrow `RecordBatch`** | **9.77 ms** / **11.00 ms** | 27.69 ms / 23.45 ms | 13.48 ms / 16.33 ms | **5.6 KB** | **5.40 MB** (vs 8.0 MB) |
+| **Float / Time-Series** | **1.80 ms** / **0.88 ms** | 9.85 ms / 10.65 ms | 3.98 ms / 5.49 ms | **72.7 KB** | **1.98 MB** (vs 5.2 MB) |
+| **Decimal (`DECIMAL(29,3)`)** | **8.47 ms** / **9.63 ms** | 18.97 ms / 17.31 ms | 31.19 ms / 33.16 ms | **1,031.5 KB** | **6.09 MB** (vs 9.0 MB) |
+| **Nullable String / Binary** | **11.43 ms** / **9.45 ms** | 13.38 ms / 11.91 ms | 11.72 ms / 13.87 ms | **136.0 KB** | **2.84 MB** (vs 411.0 KB) |
+| **Nullable Primitives (5 cols)** | **8.26 ms** / **7.86 ms** | 25.92 ms / 26.63 ms | 9.01 ms / 11.81 ms | **331.1 KB** | **3.09 MB** (vs 7.8 MB) |
+| **Temporal, UUID & Float16** | **9.06 ms** / **6.70 ms** | 21.59 ms / 23.74 ms | 10.60 ms / 14.31 ms | **200.9 KB** | **3.67 MB** (vs 8.0 MB) |
+| **Apache Arrow `RecordBatch`** | **9.82 ms** / **9.99 ms** | 28.51 ms / 22.88 ms | 13.27 ms / 16.15 ms | **5.6 KB** | **5.40 MB** (vs 8.0 MB) |
 
 Full methodology, uncompressed benchmarks, and tuning guidance are in the [Benchmark Report](https://github.com/gopikrishnareddy93/ParquetSharpRust/blob/main/docs/benchmarks.md).
 

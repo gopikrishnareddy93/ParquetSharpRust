@@ -138,12 +138,12 @@ Measured with the [Benchmarks workflow](.github/workflows/benchmarks.yml) config
 
 | Workload (100k rows, Snappy) | ParquetSharpRust (Win / Linux) | ParquetSharp C++ (Win / Linux) | Parquet.Net (Win / Linux) | Rust GC `Allocated` | Rust `NativePeak` (vs C++) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** (`DateTime, int, float`) | **1.837 ms** / **0.931 ms** | 9.978 ms / 11.069 ms | 4.286 ms / 6.210 ms | **72.73 KB** | **1.98 MB** (vs 5.18 MB) |
-| **DecimalWrite** (`DECIMAL(29, 3)`) | **8.612 ms** / **9.779 ms** | 19.209 ms / 17.705 ms | 31.972 ms / 33.273 ms | **1,031.48 KB** | **6.09 MB** (vs 8.98 MB) |
-| **StringBinaryWrite** (`string?, byte[]?`) | **11.373 ms** / **9.583 ms** | 14.581 ms / 12.545 ms | 12.319 ms / 13.876 ms | **135.95 KB** | **2.84 MB** (vs 411.00 KB) |
-| **NullablePrimitivesWrite** (5 nullable cols) | **8.733 ms** / **8.202 ms** | 26.542 ms / 27.135 ms | 10.020 ms / 12.029 ms | **331.08 KB** | **3.09 MB** (vs 7.77 MB) |
-| **TemporalAndUuidWrite** (`DateOnly, TimeOnly, Guid, Half`) | **9.032 ms** / **6.786 ms** | 21.391 ms / 21.470 ms | 11.212 ms / 14.976 ms | **200.91 KB** | **3.67 MB** (vs 8.00 MB) |
-| **ArrowRecordBatchWrite** (`Apache.Arrow.RecordBatch`) | **9.769 ms** / **10.996 ms** | 27.686 ms / 23.447 ms | 13.477 ms / 16.333 ms | **5.63 KB** | **5.40 MB** (vs 8.00 MB) |
+| **FloatTimeSeriesWrite** (`DateTime, int, float`) | **1.803 ms** / **0.884 ms** | 9.855 ms / 10.650 ms | 3.981 ms / 5.488 ms | **72.73 KB** | **1.98 MB** (vs 5.18 MB) |
+| **DecimalWrite** (`DECIMAL(29, 3)`) | **8.475 ms** / **9.630 ms** | 18.968 ms / 17.312 ms | 31.193 ms / 33.165 ms | **1,031.48 KB** | **6.09 MB** (vs 8.98 MB) |
+| **StringBinaryWrite** (`string?, byte[]?`) | **11.427 ms** / **9.448 ms** | 13.382 ms / 11.914 ms | 11.721 ms / 13.874 ms | **135.95 KB** | **2.84 MB** (vs 411.00 KB) |
+| **NullablePrimitivesWrite** (5 nullable cols) | **8.259 ms** / **7.858 ms** | 25.918 ms / 26.634 ms | 9.014 ms / 11.810 ms | **331.08 KB** | **3.09 MB** (vs 7.77 MB) |
+| **TemporalAndUuidWrite** (`DateOnly, TimeOnly, Guid, Half`) | **9.062 ms** / **6.704 ms** | 21.591 ms / 23.736 ms | 10.599 ms / 14.307 ms | **200.91 KB** | **3.67 MB** (vs 8.00 MB) |
+| **ArrowRecordBatchWrite** (`Apache.Arrow.RecordBatch`) | **9.822 ms** / **9.989 ms** | 28.505 ms / 22.881 ms | 13.272 ms / 16.152 ms | **5.63 KB** | **5.40 MB** (vs 8.00 MB) |
 
 See [docs/benchmarks.md](docs/benchmarks.md) for full methodology, 10,000-row and `Uncompressed` tables, and dictionary encoding tuning (`RustWriterTuning`). To run the benchmarks locally:
 

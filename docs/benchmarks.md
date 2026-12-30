@@ -44,19 +44,19 @@ To provide complete visibility across both managed and native heaps without dist
 | | Parquet.Net | 3,146.15 KB | 0 B |
 | **DecimalWrite** | **ParquetSharpRust** | **1,031.48 KB** | **6.09 MB** |
 | | ParquetSharp (C++) | 2,071.71 KB | 8.98 MB |
-| | Parquet.Net | 12.62 KB | 0 B |
+| | Parquet.Net | 12.60 KB | 0 B |
 | **StringBinaryWrite** | **ParquetSharpRust** | **135.95 KB** | **2.84 MB** |
 | | ParquetSharp (C++) | 1,912.06 KB | 411.00 KB |
-| | Parquet.Net | 4,839.36 KB | 0 B |
+| | Parquet.Net | 4,839.35 KB | 0 B |
 | **NullablePrimitivesWrite** | **ParquetSharpRust** | **331.08 KB** | **3.09 MB** |
 | | ParquetSharp (C++) | 165.42 KB | 7.77 MB |
-| | Parquet.Net | 2,709.84 KB | 0 B |
+| | Parquet.Net | 2,725.84 KB | 0 B |
 | **TemporalAndUuidWrite** | **ParquetSharpRust** | **200.91 KB** | **3.67 MB** |
 | | ParquetSharp (C++) | 2,122.77 KB | 8.00 MB |
 | | Parquet.Net | 7,834.94 KB | 0 B |
 | **ArrowRecordBatchWrite** | **ParquetSharpRust** | **5.63 KB** | **5.40 MB** |
 | | ParquetSharp (C++) | 2.21 KB | 8.00 MB |
-| | Parquet.Net | 4,853.51 KB | 0 B |
+| | Parquet.Net | 4,853.52 KB | 0 B |
 
 ### BenchmarkDotNet Results (`.NET 11.0.0`, `win-x64` & `linux-x64`)
 
@@ -68,59 +68,59 @@ Recorded with the [Benchmarks workflow](../.github/workflows/benchmarks.yml) con
 
 | Workload | Rows | Codec | ParquetSharpRust (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | Rust `Allocated` | C++ `Allocated` | Parquet.Net `Allocated` | Rust `NativePeak` | C++ `NativePeak` |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.907** | 2.917 | 2.497 | 72.73 KB | **69.63 KB** | 332.44 KB | **305.55 KB** | 1.30 MB |
-| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.859** | 3.407 | 2.111 | 72.73 KB | **69.63 KB** | 331.97 KB | **274.50 KB** | 1.30 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **2.460** | 9.585 | 4.177 | 72.74 KB | **69.63 KB** | 3,145.91 KB | **2.55 MB** | 5.14 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Snappy | **1.837** | 9.978 | 4.286 | 72.73 KB | **69.63 KB** | 3,146.15 KB | **1.98 MB** | 5.18 MB |
-| **DecimalWrite** | 10,000 | Uncompressed | **1.238** | 3.014 | 4.044 | 263.46 KB | 234.71 KB | **11.55 KB** | **1.03 MB** | 1.51 MB |
-| **DecimalWrite** | 10,000 | Snappy | **1.468** | 3.109 | 3.983 | 263.46 KB | 234.71 KB | **11.60 KB** | **1.01 MB** | 1.69 MB |
-| **DecimalWrite** | 100,000 | Uncompressed | **7.726** | 16.368 | 30.063 | 1,031.48 KB | 2,071.71 KB | **12.52 KB** | **7.07 MB** | 7.75 MB |
-| **DecimalWrite** | 100,000 | Snappy | **8.612** | 19.209 | 31.972 | 1,031.48 KB | 2,071.71 KB | **12.62 KB** | **6.09 MB** | 8.98 MB |
-| **StringBinaryWrite** | 10,000 | Uncompressed | **1.609** | 2.626 | 2.490 | **135.93 KB** | 322.56 KB | 498.29 KB | 729.42 KB | **201.98 KB** |
-| **StringBinaryWrite** | 10,000 | Snappy | **1.708** | 2.702 | 2.334 | **135.93 KB** | 322.56 KB | 498.32 KB | 677.40 KB | **214.29 KB** |
-| **StringBinaryWrite** | 100,000 | Uncompressed | **10.867** | 13.487 | 11.134 | **135.95 KB** | 1,912.06 KB | 4,839.20 KB | 4.53 MB | **389.12 KB** |
-| **StringBinaryWrite** | 100,000 | Snappy | **11.373** | 14.581 | 12.319 | **135.95 KB** | 1,912.06 KB | 4,839.36 KB | 2.84 MB | **411.00 KB** |
-| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **1.298** | 4.784 | 4.092 | 331.07 KB | **165.34 KB** | 298.22 KB | **451.21 KB** | 1.95 MB |
-| **NullablePrimitivesWrite** | 10,000 | Snappy | **1.580** | 5.514 | 3.524 | 331.07 KB | **165.34 KB** | 297.72 KB | **400.24 KB** | 1.95 MB |
-| **NullablePrimitivesWrite** | 100,000 | Uncompressed | 6.563 | 22.249 | **6.327** | 331.07 KB | **165.41 KB** | 2,758.21 KB | **3.93 MB** | 7.67 MB |
-| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.733** | 26.542 | 10.020 | 331.08 KB | **165.42 KB** | 2,709.84 KB | **3.09 MB** | 7.77 MB |
-| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **1.298** | 4.229 | 2.495 | **200.90 KB** | 285.77 KB | 801.61 KB | **928.93 KB** | 1.92 MB |
-| **TemporalAndUuidWrite** | 10,000 | Snappy | **1.464** | 4.370 | 2.548 | **200.90 KB** | 285.77 KB | 801.79 KB | **856.79 KB** | 1.92 MB |
-| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **8.685** | 19.490 | 9.515 | **200.91 KB** | 2,122.77 KB | 7,834.71 KB | **4.91 MB** | 7.64 MB |
-| **TemporalAndUuidWrite** | 100,000 | Snappy | **9.032** | 21.391 | 11.212 | **200.91 KB** | 2,122.77 KB | 7,834.94 KB | **3.67 MB** | 8.00 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **1.882** | 5.683 | 5.927 | 5.63 KB | **2.21 KB** | 512.11 KB | **634.18 KB** | 1.97 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.689** | 5.523 | 5.908 | 5.63 KB | **2.21 KB** | 512.22 KB | **650.01 KB** | 1.97 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **8.058** | 25.286 | 11.366 | 5.63 KB | **2.21 KB** | 4,853.13 KB | **5.39 MB** | 7.86 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Snappy | **9.769** | 27.686 | 13.477 | 5.63 KB | **2.21 KB** | 4,853.51 KB | **5.40 MB** | 8.00 MB |
+| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.906** | 2.849 | 2.419 | 72.73 KB | **69.63 KB** | 332.46 KB | **305.55 KB** | 1.30 MB |
+| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.841** | 2.788 | 2.022 | 72.73 KB | **69.63 KB** | 331.95 KB | **274.50 KB** | 1.30 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **2.363** | 9.770 | 4.190 | 72.74 KB | **69.63 KB** | 3,145.91 KB | **2.55 MB** | 5.14 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Snappy | **1.803** | 9.855 | 3.981 | 72.73 KB | **69.63 KB** | 3,146.15 KB | **1.98 MB** | 5.18 MB |
+| **DecimalWrite** | 10,000 | Uncompressed | **1.212** | 2.864 | 3.810 | 263.46 KB | 234.71 KB | **11.55 KB** | **1.03 MB** | 1.51 MB |
+| **DecimalWrite** | 10,000 | Snappy | **1.318** | 2.969 | 4.232 | 263.46 KB | 234.71 KB | **11.60 KB** | **1.01 MB** | 1.69 MB |
+| **DecimalWrite** | 100,000 | Uncompressed | **7.742** | 16.058 | 29.294 | 1,031.48 KB | 2,071.71 KB | **12.53 KB** | **7.07 MB** | 7.75 MB |
+| **DecimalWrite** | 100,000 | Snappy | **8.475** | 18.968 | 31.193 | 1,031.48 KB | 2,071.71 KB | **12.60 KB** | **6.09 MB** | 8.98 MB |
+| **StringBinaryWrite** | 10,000 | Uncompressed | **1.582** | 2.553 | 2.321 | **135.93 KB** | 322.56 KB | 498.23 KB | 729.42 KB | **201.98 KB** |
+| **StringBinaryWrite** | 10,000 | Snappy | **1.683** | 2.575 | 2.307 | **135.93 KB** | 322.56 KB | 498.29 KB | 677.40 KB | **214.29 KB** |
+| **StringBinaryWrite** | 100,000 | Uncompressed | **10.701** | 13.977 | 10.904 | **135.95 KB** | 1,912.06 KB | 4,839.19 KB | 4.53 MB | **389.12 KB** |
+| **StringBinaryWrite** | 100,000 | Snappy | **11.427** | 13.382 | 11.721 | **135.95 KB** | 1,912.06 KB | 4,839.35 KB | 2.84 MB | **411.00 KB** |
+| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **1.233** | 4.872 | 4.089 | 331.07 KB | **165.34 KB** | 299.20 KB | **451.21 KB** | 1.95 MB |
+| **NullablePrimitivesWrite** | 10,000 | Snappy | **1.500** | 5.245 | 3.376 | 331.07 KB | **165.35 KB** | 297.74 KB | **400.24 KB** | 1.95 MB |
+| **NullablePrimitivesWrite** | 100,000 | Uncompressed | **6.132** | 22.709 | 6.347 | 331.07 KB | **165.40 KB** | 2,710.21 KB | **3.93 MB** | 7.67 MB |
+| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.259** | 25.918 | 9.014 | 331.08 KB | **165.42 KB** | 2,725.84 KB | **3.09 MB** | 7.77 MB |
+| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **1.248** | 4.082 | 2.386 | **200.90 KB** | 285.77 KB | 801.61 KB | **928.93 KB** | 1.92 MB |
+| **TemporalAndUuidWrite** | 10,000 | Snappy | **1.439** | 4.416 | 2.323 | **200.90 KB** | 285.77 KB | 801.79 KB | **856.79 KB** | 1.92 MB |
+| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **8.344** | 18.296 | 8.833 | **200.91 KB** | 2,122.77 KB | 7,834.72 KB | **4.91 MB** | 7.64 MB |
+| **TemporalAndUuidWrite** | 100,000 | Snappy | **9.062** | 21.591 | 10.599 | **200.91 KB** | 2,122.77 KB | 7,834.94 KB | **3.67 MB** | 8.00 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **1.352** | 4.797 | 5.297 | 5.63 KB | **2.21 KB** | 511.98 KB | **634.18 KB** | 1.97 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.673** | 5.330 | 6.197 | 5.63 KB | **2.21 KB** | 512.14 KB | **650.01 KB** | 1.97 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **8.320** | 26.201 | 11.265 | 5.63 KB | **2.21 KB** | 4,853.13 KB | **5.39 MB** | 7.86 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Snappy | **9.822** | 28.505 | 13.272 | 5.63 KB | **2.21 KB** | 4,853.52 KB | **5.40 MB** | 8.00 MB |
 
 #### Linux x64 (`linux-x64`, `.NET 11.0.0`)
 
 | Workload | Rows | Codec | ParquetSharpRust (`ms`) | ParquetSharp (`ms`) | Parquet.Net (`ms`) | Rust `Allocated` | C++ `Allocated` | Parquet.Net `Allocated` | Rust `NativePeak` | C++ `NativePeak` |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.234** | 2.132 | 1.662 | 72.93 KB | **69.50 KB** | 332.84 KB | **305.55 KB** | 1.28 MB |
-| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.218** | 1.693 | 1.168 | 72.93 KB | **69.50 KB** | 332.27 KB | **274.50 KB** | 1.28 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **1.239** | 11.089 | 7.972 | 72.94 KB | **69.50 KB** | 3,146.25 KB | **2.55 MB** | 5.16 MB |
-| **FloatTimeSeriesWrite** | 100,000 | Snappy | **0.931** | 11.069 | 6.210 | 72.94 KB | **69.50 KB** | 3,146.49 KB | **1.98 MB** | 5.20 MB |
-| **DecimalWrite** | 10,000 | Uncompressed | **0.555** | 2.893 | 4.095 | 263.66 KB | 234.58 KB | **11.72 KB** | **1.03 MB** | 1.53 MB |
-| **DecimalWrite** | 10,000 | Snappy | **0.753** | 2.810 | 4.066 | 263.69 KB | 234.58 KB | **11.65 KB** | **1.01 MB** | 1.71 MB |
-| **DecimalWrite** | 100,000 | Uncompressed | **9.943** | 16.934 | 32.360 | 1,031.69 KB | 2,071.58 KB | **12.83 KB** | **7.07 MB** | 7.77 MB |
-| **DecimalWrite** | 100,000 | Snappy | **9.779** | 17.705 | 33.273 | 1,031.69 KB | 2,071.58 KB | **12.91 KB** | **6.09 MB** | 9.00 MB |
-| **StringBinaryWrite** | 10,000 | Uncompressed | **0.928** | 1.876 | 2.592 | **136.14 KB** | 322.43 KB | 498.53 KB | 729.42 KB | **218.56 KB** |
-| **StringBinaryWrite** | 10,000 | Snappy | **1.067** | 1.813 | 1.952 | **136.13 KB** | 322.43 KB | 498.73 KB | 677.40 KB | **230.88 KB** |
-| **StringBinaryWrite** | 100,000 | Uncompressed | **8.518** | 12.416 | 14.258 | **136.16 KB** | 1,911.93 KB | 4,839.52 KB | 4.53 MB | **446.00 KB** |
-| **StringBinaryWrite** | 100,000 | Snappy | **9.583** | 12.545 | 13.876 | **136.16 KB** | 1,911.93 KB | 4,839.68 KB | 2.84 MB | **467.88 KB** |
-| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **0.669** | 4.187 | 2.642 | 331.27 KB | **165.21 KB** | 298.59 KB | **451.21 KB** | 1.94 MB |
-| **NullablePrimitivesWrite** | 10,000 | Snappy | **0.964** | 3.836 | 2.478 | 331.27 KB | **165.21 KB** | 297.90 KB | **400.24 KB** | 1.94 MB |
-| **NullablePrimitivesWrite** | 100,000 | Uncompressed | **4.953** | 22.653 | 11.667 | 331.28 KB | **165.27 KB** | 2,710.57 KB | **3.93 MB** | 7.73 MB |
-| **NullablePrimitivesWrite** | 100,000 | Snappy | **8.202** | 27.135 | 12.029 | 331.28 KB | **165.28 KB** | 2,742.18 KB | **3.09 MB** | 7.83 MB |
-| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **0.601** | 3.793 | 2.983 | **201.10 KB** | 285.64 KB | 801.95 KB | **928.93 KB** | 1.91 MB |
-| **TemporalAndUuidWrite** | 10,000 | Snappy | **0.820** | 3.928 | 2.753 | **201.10 KB** | 285.64 KB | 802.03 KB | **856.79 KB** | 1.91 MB |
-| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **5.028** | 19.535 | 13.436 | **201.11 KB** | 2,122.64 KB | 7,835.05 KB | **4.91 MB** | 7.66 MB |
-| **TemporalAndUuidWrite** | 100,000 | Snappy | **6.786** | 21.470 | 14.976 | **201.11 KB** | 2,122.64 KB | 7,835.29 KB | **3.67 MB** | 8.02 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **0.640** | 4.307 | 3.445 | 5.83 KB | **2.43 KB** | 512.26 KB | **634.18 KB** | 1.96 MB |
-| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.008** | 4.022 | 2.777 | 5.83 KB | **2.43 KB** | 512.56 KB | **650.01 KB** | 1.96 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **7.018** | 24.244 | 17.229 | 5.83 KB | **2.43 KB** | 4,853.47 KB | **5.39 MB** | 7.92 MB |
-| **ArrowRecordBatchWrite** | 100,000 | Snappy | **10.996** | 23.447 | 16.333 | 5.83 KB | **2.43 KB** | 4,853.86 KB | **5.40 MB** | 8.02 MB |
+| **FloatTimeSeriesWrite** | 10,000 | Uncompressed | **0.233** | 1.934 | 1.418 | 72.93 KB | **69.50 KB** | 332.64 KB | **305.55 KB** | 1.28 MB |
+| **FloatTimeSeriesWrite** | 10,000 | Snappy | **0.210** | 1.660 | 1.056 | 72.93 KB | **69.50 KB** | 332.25 KB | **274.50 KB** | 1.28 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Uncompressed | **1.157** | 10.338 | 8.625 | 72.93 KB | **69.50 KB** | 3,146.25 KB | **2.55 MB** | 5.16 MB |
+| **FloatTimeSeriesWrite** | 100,000 | Snappy | **0.884** | 10.650 | 5.488 | 72.94 KB | **69.50 KB** | 3,146.49 KB | **1.98 MB** | 5.20 MB |
+| **DecimalWrite** | 10,000 | Uncompressed | **0.581** | 2.808 | 4.146 | 263.66 KB | 234.58 KB | **11.72 KB** | **1.03 MB** | 1.53 MB |
+| **DecimalWrite** | 10,000 | Snappy | **0.738** | 2.716 | 4.037 | 263.73 KB | 234.58 KB | **11.69 KB** | **1.01 MB** | 1.71 MB |
+| **DecimalWrite** | 100,000 | Uncompressed | **9.537** | 17.332 | 32.345 | 1,031.69 KB | 2,071.59 KB | **12.83 KB** | **7.07 MB** | 7.77 MB |
+| **DecimalWrite** | 100,000 | Snappy | **9.630** | 17.312 | 33.165 | 1,031.69 KB | 2,071.58 KB | **12.91 KB** | **6.09 MB** | 9.00 MB |
+| **StringBinaryWrite** | 10,000 | Uncompressed | **0.951** | 1.834 | 2.543 | **136.14 KB** | 322.43 KB | 498.71 KB | 729.42 KB | **218.56 KB** |
+| **StringBinaryWrite** | 10,000 | Snappy | **1.081** | 1.784 | 1.876 | **136.13 KB** | 322.43 KB | 498.75 KB | 677.40 KB | **230.88 KB** |
+| **StringBinaryWrite** | 100,000 | Uncompressed | **10.721** | 12.062 | 13.940 | **136.16 KB** | 1,911.93 KB | 4,839.54 KB | 4.53 MB | **446.00 KB** |
+| **StringBinaryWrite** | 100,000 | Snappy | **9.448** | 11.914 | 13.874 | **136.16 KB** | 1,911.93 KB | 4,839.69 KB | 2.84 MB | **467.88 KB** |
+| **NullablePrimitivesWrite** | 10,000 | Uncompressed | **0.649** | 4.246 | 2.772 | 331.27 KB | **165.21 KB** | 298.33 KB | **451.21 KB** | 1.94 MB |
+| **NullablePrimitivesWrite** | 10,000 | Snappy | **0.979** | 3.939 | 2.542 | 331.27 KB | **165.21 KB** | 298.07 KB | **400.24 KB** | 1.94 MB |
+| **NullablePrimitivesWrite** | 100,000 | Uncompressed | **5.123** | 22.968 | 12.383 | 331.27 KB | **165.26 KB** | 2,710.57 KB | **3.93 MB** | 7.73 MB |
+| **NullablePrimitivesWrite** | 100,000 | Snappy | **7.858** | 26.634 | 11.810 | 331.28 KB | **165.28 KB** | 2,742.18 KB | **3.09 MB** | 7.83 MB |
+| **TemporalAndUuidWrite** | 10,000 | Uncompressed | **0.588** | 3.725 | 2.909 | **201.10 KB** | 285.64 KB | 801.87 KB | **928.93 KB** | 1.91 MB |
+| **TemporalAndUuidWrite** | 10,000 | Snappy | **0.800** | 3.537 | 2.637 | **201.10 KB** | 285.64 KB | 801.89 KB | **856.79 KB** | 1.91 MB |
+| **TemporalAndUuidWrite** | 100,000 | Uncompressed | **4.954** | 22.648 | 13.128 | **201.10 KB** | 2,122.64 KB | 7,835.04 KB | **4.91 MB** | 7.66 MB |
+| **TemporalAndUuidWrite** | 100,000 | Snappy | **6.704** | 23.736 | 14.307 | **201.11 KB** | 2,122.64 KB | 7,835.29 KB | **3.67 MB** | 8.02 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Uncompressed | **0.740** | 3.791 | 3.375 | 5.83 KB | **2.43 KB** | 512.21 KB | **634.18 KB** | 1.96 MB |
+| **ArrowRecordBatchWrite** | 10,000 | Snappy | **1.006** | 3.460 | 2.945 | 5.83 KB | **2.43 KB** | 512.53 KB | **650.01 KB** | 1.96 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Uncompressed | **7.595** | 20.889 | 16.284 | 5.83 KB | **2.43 KB** | 4,853.47 KB | **5.39 MB** | 7.92 MB |
+| **ArrowRecordBatchWrite** | 100,000 | Snappy | **9.989** | 22.881 | 16.152 | 5.83 KB | **2.43 KB** | 4,853.86 KB | **5.40 MB** | 8.02 MB |
 
 ## Current dictionary policy and historical write-path notes
 
