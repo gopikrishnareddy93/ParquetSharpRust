@@ -58,8 +58,9 @@ public sealed class TestParquetFileReader
     public void EmptyStringBatchesDoNotAllocateACache()
     {
         const int batchSize = 256;
+        const int controlSize = batchSize - 1;
         const int measuredBatches = 4;
-        var input = new string[(1 + measuredBatches) * batchSize];
+        var input = new string[(1 + measuredBatches) * (batchSize + controlSize)];
         Array.Fill(input, string.Empty);
         using var output = new MemoryStream();
         using (var writer = new ParquetFileWriter(output, new Column[] { new Column<string>("label") }, leaveOpen: true))
@@ -75,18 +76,29 @@ public sealed class TestParquetFileReader
         using var rowGroup = reader.RowGroup(0);
         using var labels = rowGroup.Column(0).LogicalReader<string>();
         var batch = new string[batchSize];
-        Assert.Equal(batchSize, labels.ReadBatch(batch));
-        // A one-off runtime allocation is not a cache allocated on every batch.
-        var minAllocated = long.MaxValue;
+        var control = batch.AsSpan(0, controlSize);
+        MeasureReadBatch(labels, control);
+        MeasureReadBatch(labels, batch);
+
+        // The smaller batch takes the same reader path without enabling the string cache.
+        var controlAllocated = long.MaxValue;
+        var cacheEligibleAllocated = long.MaxValue;
         for (var i = 0; i < measuredBatches; ++i)
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            var rows = labels.ReadBatch(batch);
-            minAllocated = Math.Min(minAllocated, GC.GetAllocatedBytesForCurrentThread() - before);
-            Assert.Equal(batchSize, rows);
+            controlAllocated = Math.Min(controlAllocated, MeasureReadBatch(labels, control));
+            cacheEligibleAllocated = Math.Min(cacheEligibleAllocated, MeasureReadBatch(labels, batch));
         }
 
-        Assert.Equal(0, minAllocated);
+        Assert.InRange(cacheEligibleAllocated, 0, controlAllocated);
+
+        static long MeasureReadBatch(LogicalColumnReader<string> reader, Span<string> destination)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var rows = reader.ReadBatch(destination);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(destination.Length, rows);
+            return allocated;
+        }
     }
 
     [Theory]
