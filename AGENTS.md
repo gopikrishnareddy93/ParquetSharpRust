@@ -25,7 +25,7 @@ Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy
 
 ## Toolchain & Repository Configuration
 
-- **.NET SDK (`global.json`):** `11.0.100` (`rollForward: "latestPatch"`, `allowPrerelease: false`).
+- **.NET SDK (`global.json`):** `11.0.101` (`rollForward: "latestPatch"`, `allowPrerelease: false`).
 - **Managed Target Frameworks (`csharp/*.csproj`):** `net8.0;net10.0;net11.0` with `LangVersion` `latest` (C# 14), `Nullable` `enable`, `ImplicitUsings` `disable`, `AllowUnsafeBlocks` `true`, `IsTrimmable` `true`, `IsAotCompatible` `true`, `EnableTrimAnalyzer` `true`, `EnableAotAnalyzer` `true`, `TrimmerSingleWarn` `false` (in `csharp/ParquetSharpRust.csproj`), and `TreatWarningsAsErrors` `true`.
 - **MSBuild (`Directory.Build.props`):** `ContinuousIntegrationBuild` is enabled when `CI=true`; NuGet lockfiles are not used.
 - **Rust Toolchain (`rust-toolchain.toml`):** Pinned channel `1.99.1` (`minimal` profile, target `x86_64-pc-windows-msvc` on Windows and `x86_64-unknown-linux-gnu` on Linux; Rust 2024 edition / `1.91.1`+ toolchain baseline). Windows links the CRT statically and enables CET Shadow Stack (`CETCOMPAT`), Control Flow Guard (`ControlFlowGuard`), `HIGHENTROPYVA`, `DYNAMICBASE`, and `NXCOMPAT` via `.cargo/config.toml`; Linux enables full RELRO (`-C link-arg=-Wl,-z,relro,-z,now`).
@@ -60,7 +60,7 @@ Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy
   .\build_windows.ps1 verify     # Verify checked-in header and P/Invoke bindings are up to date
   .\build_windows.ps1 build      # Build release Rust DLL, verify static CRT imports, and build ParquetSharpRust.sln
   .\build_windows.ps1 test       # Run cargo test, release build, xUnit tests, and net8.0/net10.0/net11.0 smoke tests
-  .\build_windows.ps1 pack       # Stage win-x64 native assets and invoke build_package.ps1
+  .\build_windows.ps1 stage      # Stage the host Windows RID's DLL and detached PDB
   ```
 - **Unix / Linux native + managed build, verification, and test (`build_unix.sh`):**
   ```sh
@@ -68,10 +68,10 @@ Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy
   ./build_unix.sh verify         # Verify checked-in header and P/Invoke bindings are up to date
   ./build_unix.sh build          # Build release Rust SO, verify glibc dependencies, and build ParquetSharpRust.sln
   ./build_unix.sh test           # Run cargo test, release build, xUnit tests, and net8.0/net10.0/net11.0 smoke tests
-  ./build_unix.sh stage          # Stage linux-x64 native library under artifacts/native/linux-x64/native
-  ./build_unix.sh pack           # Stage linux-x64 native library and run build_package.ps1
+  ./build_unix.sh stage          # Stage the host glibc, musl, or macOS library and detached symbols
   ```
 - **Package assembly & outside-checkout smoke verification:**
+  Stage all seven entries in `native_targets.psd1` first: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, and `osx-arm64`. The single `.nupkg` packs native libraries into `runtimes/<rid>/native/`; the `.snupkg` contains managed PDBs only. `build_package.ps1` also assembles `ParquetSharpRust-native-symbols-<version>.zip` from the staged native symbols (`.pdb`, `.debug`, or `.dSYM`).
   ```powershell
   .\build_package.ps1
   .\test_package.ps1
@@ -87,6 +87,8 @@ Guidance for AI coding agents working in **ParquetSharpRust** (`gopikrishnareddy
 ---
 
 ## Core Invariants for Agents
+
+For [operations that accept a `CancellationToken`](docs/api/README.md#cooperative-cancellation), retain the original managed overloads. Cancellation is cooperative and surfaces as `OperationCanceledException` with the supplied token; canceled reads can be retried, but writers interrupted during a write or flush and their partial output must be discarded. This does not imply async I/O support.
 
 1. **Never Hand-Edit Generated Files:**
    - `rust/include/parquet_sharp_rust_ffi.h` and `csharp/Interop/Generated/NativeMethods.cs` are generated artifacts. Always regenerate them with `.\build_windows.ps1 generate` or `./build_unix.sh generate` and confirm cleanliness with `verify`.

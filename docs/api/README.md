@@ -10,6 +10,20 @@
 - [`ParquetSharpRust.RowOriented`](RowOriented/README.md)
 - [`ParquetSharpRust.Schema`](Schema/README.md)
 
+## Cooperative cancellation
+
+Version 0.12.0 retains existing managed signatures and adds `CancellationToken` overloads where listed below. Cancellation is cooperative: it throws `OperationCanceledException` with the supplied token at a checkpoint and cannot interrupt a blocking stream callback or compression of a single page. These overloads do not introduce new asynchronous I/O APIs.
+
+| Operation | Where to pass the token | Outcome on cancellation |
+| :--- | :--- | :--- |
+| Read file metadata | [`ParquetFileReader` constructors](ParquetFileReader.md) | No reader is returned. |
+| Read a physical or logical column | [`RowGroupReader.Column`](RowGroupReader.md) | No column reader is returned; retry the column scan. |
+| Read an Arrow batch | The existing `ReadNextRecordBatchAsync` on the stream returned by [`Arrow.FileReader.GetRecordBatchReader`](Arrow/FileReader.md) | The canceled batch is not consumed. |
+| Write or finalize | [`ColumnWriter<TValue>`](ColumnWriterT.md), [`LogicalColumnWriter<TElement>`](LogicalColumnWriterT.md), [`ColumnWriter.Close`](ColumnWriter.md), [`RowGroupWriter.Close`](RowGroupWriter.md), [`ParquetFileWriter.Close`](ParquetFileWriter.md), and [`Arrow.FileWriter`](Arrow/FileWriter.md) | If cancellation interrupts a write or flush, discard the writer and any partial output. |
+| Inspect metadata | [`ParquetInspector.Inspect`](ParquetInspector.md) | No partial report is returned. |
+
+For framework and RID selection, see [platform support](../../README.md#platform-support).
+
 ## `ParquetSharpRust` types
 
 - [`AadPrefixVerifier`](AadPrefixVerifier.md)

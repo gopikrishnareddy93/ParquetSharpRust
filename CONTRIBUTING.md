@@ -8,7 +8,7 @@ ParquetSharpRust pairs the official Rust Apache Parquet implementation (`parquet
 
 ## Prerequisites
 
-- **.NET SDK:** `11.0.100` or a newer patch in the same feature band (`global.json` uses `latestPatch`; also install `.NET 8.0` and `.NET 10.0` runtimes to run the full multi-target test suite).
+- **.NET SDK:** `11.0.101` or a newer patch in the same feature band (`global.json` uses `latestPatch`; also install `.NET 8.0` and `.NET 10.0` runtimes to run the full multi-target test suite).
 - **Rust Toolchain:** `1.99.1` (pinned in `rust-toolchain.toml` with `rustfmt` and `clippy`).
 - **cbindgen:** `0.29.4` (`cargo install cbindgen --version 0.29.4 --locked`).
 - **Platform Toolchains:**
@@ -36,6 +36,10 @@ bash ./build_unix.sh verify    # Verify generated header and P/Invoke bindings m
 bash ./build_unix.sh build     # Build release Rust SO, verify glibc & full RELRO, and build ParquetSharpRust.sln
 bash ./build_unix.sh test      # Run cargo test, xUnit tests (net8.0/net10.0/net11.0), and JIT + Native AOT smoke tests
 ```
+
+### Full NuGet package
+
+Stage each RID in [`native_targets.psd1`](native_targets.psd1) with `.\build_windows.ps1 stage` or `bash ./build_unix.sh stage` on the matching platform. For musl, stage in an Alpine environment. Collect the resulting `artifacts/native/` and `artifacts/symbols/` directories from all seven RIDs before running `.\build_package.ps1` and `.\test_package.ps1`. The package checks require real libraries for all RIDs; the smoke run uses the host RID.
 
 ### Fast Inner-Loop Commands
 
