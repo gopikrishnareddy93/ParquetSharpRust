@@ -122,7 +122,9 @@ internal sealed unsafe class NativeRandomAccessSource : IDisposable
                             }
                         }
 
-                        if (read <= 0) break;
+                        if (read < 0 || read > toRead)
+                            throw new IOException("The input source returned an invalid read count.");
+                        if (read == 0) break;
                         temporary.AsSpan(0, read).CopyTo(new Span<byte>(buffer + totalRead, read));
                         totalRead += (nuint)read;
                         Interlocked.Add(ref _bytesRead, read);
@@ -154,7 +156,9 @@ internal sealed unsafe class NativeRandomAccessSource : IDisposable
                         }
                     }
 
-                    if (read <= 0) break;
+                    if (read < 0 || read > toRead)
+                        throw new IOException("The input source returned an invalid read count.");
+                    if (read == 0) break;
                     totalRead += (nuint)read;
                     Interlocked.Add(ref _bytesRead, read);
                 }
@@ -218,6 +222,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         FileDecryptionProperties? decryptionProperties,
         bool pageChecksumVerification,
         bool deletePathOnClose,
+        int thriftContainerSizeLimit,
+        int thriftStringSizeLimit,
         out JsonDocument metadata,
         out long footerSize,
         CancellationToken cancellationToken = default)
@@ -246,6 +252,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                     pathPtr,
                     (nuint)pathBytes.Length,
                     optionsPtr,
+                    (uint)thriftContainerSizeLimit,
+                    (uint)thriftStringSizeLimit,
                     &nativeReader,
                     &metadataPtr,
                     &metadataLen,
@@ -281,6 +289,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         ReadOnlySpan<byte> data,
         FileDecryptionProperties? decryptionProperties,
         bool pageChecksumVerification,
+        int thriftContainerSizeLimit,
+        int thriftStringSizeLimit,
         out JsonDocument metadata,
         out long footerSize,
         CancellationToken cancellationToken = default)
@@ -308,6 +318,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                     dataPtr,
                     (nuint)data.Length,
                     optionsPtr,
+                    (uint)thriftContainerSizeLimit,
+                    (uint)thriftStringSizeLimit,
                     &nativeReader,
                     &metadataPtr,
                     &metadataLen,
@@ -348,6 +360,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
         NativeRandomAccessSource source,
         FileDecryptionProperties? decryptionProperties,
         bool pageChecksumVerification,
+        int thriftContainerSizeLimit,
+        int thriftStringSizeLimit,
         out JsonDocument metadata,
         out long footerSize,
         CancellationToken cancellationToken = default)
@@ -376,6 +390,8 @@ internal sealed unsafe class ReaderHandle : SafeHandle
                 callbackPtr,
                 source.Length,
                 optionsPtr,
+                (uint)thriftContainerSizeLimit,
+                (uint)thriftStringSizeLimit,
                 &nativeReader,
                 &metadataPtr,
                 &metadataLen,

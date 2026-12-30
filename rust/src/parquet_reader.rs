@@ -25,9 +25,10 @@ use parquet::file::page_index::offset_index::OffsetIndexMetaData;
 use parquet::file::reader::{ChunkReader, FileReader, Length, SerializedFileReader};
 use parquet::file::serialized_reader::SerializedPageReader;
 use parquet::schema::types::Type;
+use std::collections::HashSet;
 use std::io::Read;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::error::{Error, Result};
 
@@ -40,6 +41,7 @@ pub(crate) type ReadAtCallbackFn = unsafe extern "C" fn(
 ) -> i32;
 
 const TAIL_PREFETCH_BYTES: u64 = 64 * 1024;
+const COLUMN_RECORD_BATCH_SIZE: usize = 1024;
 
 #[derive(Clone)]
 pub(crate) struct FileSource {
@@ -323,6 +325,7 @@ struct TailCachedSource {
     inner: ReaderSource,
     tail_start: u64,
     tail_bytes: Bytes,
+    footer: Option<(u64, Bytes)>,
 }
 
 struct TailCachedCursor {
@@ -336,17 +339,40 @@ impl Read for TailCachedCursor {
         if buf.is_empty() || self.pos >= total_len {
             return Ok(0);
         }
-        if self.pos >= self.source.tail_start {
-            let rel = (self.pos - self.source.tail_start) as usize;
-            let avail = self.source.tail_bytes.len().saturating_sub(rel);
+        if let Some((start, bytes)) = self.source.cached_range(self.pos) {
+            let rel = (self.pos - start) as usize;
+            let avail = bytes.len().saturating_sub(rel);
             let to_copy = avail.min(buf.len());
-            buf[..to_copy].copy_from_slice(&self.source.tail_bytes[rel..rel + to_copy]);
+            buf[..to_copy].copy_from_slice(&bytes[rel..rel + to_copy]);
             self.pos += to_copy as u64;
             return Ok(to_copy);
         }
-        let n = self.source.inner.read_at(self.pos, buf)?;
+        let mut read_len = buf.len();
+        if self.pos < self.source.tail_start {
+            read_len = read_len
+                .min(usize::try_from(self.source.tail_start - self.pos).unwrap_or(usize::MAX));
+        }
+        if let Some((footer_start, _)) = &self.source.footer
+            && self.pos < *footer_start
+        {
+            read_len =
+                read_len.min(usize::try_from(*footer_start - self.pos).unwrap_or(usize::MAX));
+        }
+        let n = self.source.inner.read_at(self.pos, &mut buf[..read_len])?;
         self.pos = self.pos.saturating_add(n as u64);
         Ok(n)
+    }
+}
+
+impl TailCachedSource {
+    fn cached_range(&self, position: u64) -> Option<(u64, &Bytes)> {
+        if position >= self.tail_start {
+            return Some((self.tail_start, &self.tail_bytes));
+        }
+        self.footer.as_ref().and_then(|(start, bytes)| {
+            (position >= *start && position < start.saturating_add(bytes.len() as u64))
+                .then_some((*start, bytes))
+        })
     }
 }
 
@@ -393,7 +419,49 @@ impl ChunkReader for TailCachedSource {
                 return Ok(self.tail_bytes.slice(rel_start..rel_end));
             }
         }
+        if let Some((footer_start, footer)) = &self.footer
+            && start >= *footer_start
+        {
+            let rel_start = (start - footer_start) as usize;
+            let rel_end = rel_start.checked_add(length).ok_or_else(|| {
+                parquet::errors::ParquetError::General("footer cache range overflow".into())
+            })?;
+            if rel_end <= footer.len() {
+                return Ok(footer.slice(rel_start..rel_end));
+            }
+        }
         self.inner.get_bytes(start, length)
+    }
+}
+
+#[cfg(test)]
+mod tail_cache_tests {
+    use super::*;
+
+    #[test]
+    fn footer_cache_serves_byte_and_cursor_reads() {
+        let contents: Vec<u8> = (0..128 * 1024).map(|index| (index % 251) as u8).collect();
+        let bytes = Bytes::from(contents.clone());
+        let tail_start = bytes.len() as u64 - TAIL_PREFETCH_BYTES;
+        let footer_start = tail_start - 4096;
+        let footer_end = bytes.len() - 8;
+        let source = TailCachedSource {
+            inner: ReaderSource::Bytes(BytesSource(bytes.clone())),
+            tail_start,
+            tail_bytes: bytes.slice(tail_start as usize..),
+            footer: Some((footer_start, bytes.slice(footer_start as usize..footer_end))),
+        };
+
+        assert_eq!(
+            source.get_bytes(footer_start, 64).unwrap().as_ref(),
+            &contents[footer_start as usize..footer_start as usize + 64]
+        );
+
+        let cursor_start = footer_start - 8;
+        let mut cursor = source.get_read(cursor_start).unwrap();
+        let mut read = Vec::new();
+        cursor.read_to_end(&mut read).unwrap();
+        assert_eq!(read, contents[cursor_start as usize..]);
     }
 }
 
@@ -405,12 +473,24 @@ pub(crate) struct ParquetFileReaderState {
     pub(crate) resident_bytes: u64,
     pub(crate) footer_size: u32,
     pub(crate) verify_checksums: AtomicBool,
+    verified_arrow_chunks: Mutex<HashSet<(usize, usize)>>,
+    thrift_container_size_limit: u32,
+    thrift_string_size_limit: u32,
 }
 
 impl ParquetFileReaderState {
     pub(crate) fn from_source(
         source: ReaderSource,
         decryption: Option<Arc<FileDecryptionProperties>>,
+    ) -> Result<(Self, Vec<u8>)> {
+        Self::from_source_with_limits(source, decryption, 0, 0)
+    }
+
+    pub(crate) fn from_source_with_limits(
+        source: ReaderSource,
+        decryption: Option<Arc<FileDecryptionProperties>>,
+        thrift_container_size_limit: u32,
+        thrift_string_size_limit: u32,
     ) -> Result<(Self, Vec<u8>)> {
         let file_len = source.len();
         if file_len == 0 {
@@ -428,6 +508,40 @@ impl ParquetFileReaderState {
         let tail_len = file_len.min(TAIL_PREFETCH_BYTES) as usize;
         let tail_start = file_len - tail_len as u64;
         let tail_bytes = source.get_bytes(tail_start, tail_len)?;
+        let mut footer_cache = None;
+        if (thrift_container_size_limit != 0 || thrift_string_size_limit != 0)
+            && tail_len >= 8
+            && matches!(&tail_bytes[tail_len - 4..], b"PAR1" | b"PARE")
+        {
+            let footer_len =
+                u32::from_le_bytes(tail_bytes[tail_len - 8..tail_len - 4].try_into().unwrap())
+                    as u64;
+            if footer_len > file_len - 8 {
+                return Err(Error::Parquet(parquet::errors::ParquetError::EOF(
+                    "invalid footer length".into(),
+                )));
+            }
+            let footer_start = file_len - 8 - footer_len;
+            if footer_len > 0 {
+                let footer = if footer_start >= tail_start {
+                    tail_bytes.slice((footer_start - tail_start) as usize..tail_len - 8)
+                } else {
+                    source.get_bytes(
+                        footer_start,
+                        usize::try_from(footer_len)
+                            .map_err(|_| Error::Argument("footer length is too large".into()))?,
+                    )?
+                };
+                if footer_start < tail_start {
+                    footer_cache = Some((footer_start, footer.clone()));
+                }
+                validate_thrift_metadata(
+                    &footer,
+                    thrift_container_size_limit as usize,
+                    thrift_string_size_limit as usize,
+                )?;
+            }
+        }
         let footer_size = u32::from_le_bytes([
             tail_bytes[tail_len - 8],
             tail_bytes[tail_len - 7],
@@ -438,6 +552,7 @@ impl ParquetFileReaderState {
             inner: source.clone(),
             tail_start,
             tail_bytes,
+            footer: footer_cache,
         };
         let metadata_options = ParquetMetaDataOptions::new().with_encoding_stats_as_mask(false);
         let metadata = ParquetMetaDataReader::new()
@@ -453,6 +568,13 @@ impl ParquetFileReaderState {
                     .with_decryption_properties(decryption.clone())
                     .parse_and_finish(&cached_source)
             })?;
+        if thrift_container_size_limit != 0 || thrift_string_size_limit != 0 {
+            validate_parsed_metadata_limits(
+                &metadata,
+                thrift_container_size_limit as usize,
+                thrift_string_size_limit as usize,
+            )?;
+        }
         let column_kv_metadata = parse_column_chunk_key_value_metadata_from_source(&cached_source);
         let metadata_json_bytes =
             metadata_snapshot_json_with_column_kv(&metadata, column_kv_metadata.as_deref())?;
@@ -464,6 +586,9 @@ impl ParquetFileReaderState {
                 resident_bytes,
                 footer_size,
                 verify_checksums: AtomicBool::new(false),
+                verified_arrow_chunks: Mutex::new(HashSet::new()),
+                thrift_container_size_limit,
+                thrift_string_size_limit,
             },
             metadata_json_bytes,
         ))
@@ -472,6 +597,34 @@ impl ParquetFileReaderState {
     pub(crate) fn set_verify_checksums(&self, verify_checksums: bool) {
         self.verify_checksums
             .store(verify_checksums, Ordering::Relaxed);
+    }
+
+    fn verify_arrow_chunk_page_crcs(
+        &self,
+        row_group_index: usize,
+        column_index: usize,
+    ) -> Result<()> {
+        {
+            let verified = self.verified_arrow_chunks.lock().map_err(|_| {
+                Error::State("Arrow checksum verification cache is unavailable".into())
+            })?;
+            if verified.contains(&(row_group_index, column_index)) {
+                return Ok(());
+            }
+        }
+        verify_column_chunk_page_crcs_with_limits(
+            &self.source,
+            &self.metadata,
+            row_group_index,
+            column_index,
+            self.thrift_container_size_limit,
+            self.thrift_string_size_limit,
+        )?;
+        self.verified_arrow_chunks
+            .lock()
+            .map_err(|_| Error::State("Arrow checksum verification cache is unavailable".into()))?
+            .insert((row_group_index, column_index));
+        Ok(())
     }
 
     pub(crate) fn column_json(
@@ -488,6 +641,8 @@ impl ParquetFileReaderState {
                 column_index,
                 Arc::clone(decryption),
                 verify_checksums,
+                self.thrift_container_size_limit,
+                self.thrift_string_size_limit,
             );
         }
         if row_group_index >= self.metadata.num_row_groups() {
@@ -504,11 +659,13 @@ impl ParquetFileReaderState {
         let schema = row_group.schema_descr();
         crate::schema::validate_value_column(schema, column_index)?;
         if verify_checksums {
-            verify_column_chunk_page_crcs_from_source(
+            verify_column_chunk_page_crcs_with_limits(
                 &self.source,
                 &self.metadata,
                 row_group_index,
                 column_index,
+                self.thrift_container_size_limit,
+                self.thrift_string_size_limit,
             )?;
         }
         let column = schema.column(column_index);
@@ -543,6 +700,8 @@ impl ParquetFileReaderState {
                 column_index,
                 Arc::clone(decryption),
                 verify_checksums,
+                self.thrift_container_size_limit,
+                self.thrift_string_size_limit,
             );
         }
         if row_group_index >= self.metadata.num_row_groups() {
@@ -559,11 +718,13 @@ impl ParquetFileReaderState {
         let schema = row_group.schema_descr();
         crate::schema::validate_value_column(schema, column_index)?;
         if verify_checksums {
-            verify_column_chunk_page_crcs_from_source(
+            verify_column_chunk_page_crcs_with_limits(
                 &self.source,
                 &self.metadata,
                 row_group_index,
                 column_index,
+                self.thrift_container_size_limit,
+                self.thrift_string_size_limit,
             )?;
         }
         let column = schema.column(column_index);
@@ -600,12 +761,14 @@ impl ParquetFileReaderState {
             .root_schema_ptr();
         let first_column_index =
             crate::variant::resolve_variant_first_column_index(&root_schema, column_path, mode)?;
-        crate::variant::read_variant_from_source(
+        crate::variant::read_variant_from_source_with_limits(
             self.source.clone(),
             row_group_index,
             first_column_index,
             self.decryption.clone(),
             verify_checksums,
+            self.thrift_container_size_limit,
+            self.thrift_string_size_limit,
         )
     }
 
@@ -649,14 +812,9 @@ impl ParquetFileReaderState {
             ));
         }
         let verify_checksums = self.verify_checksums.load(Ordering::Relaxed);
-        if verify_checksums && self.decryption.is_none() {
+        if verify_checksums {
             for &col_idx in leaf_indices {
-                verify_column_chunk_page_crcs_from_source(
-                    &self.source,
-                    &self.metadata,
-                    row_group_index,
-                    col_idx,
-                )?;
+                self.verify_arrow_chunk_page_crcs(row_group_index, col_idx)?;
             }
         }
         let stripped = crate::schema::strip_non_arrow_leaf_annotations(
@@ -1602,7 +1760,7 @@ fn append_levels(levels: &[i16], output: &mut String) {
 }
 
 fn append_column<T, F>(
-    mut reader: ColumnReaderImpl<T>,
+    reader: ColumnReaderImpl<T>,
     row_count: usize,
     max_definition_level: i16,
     max_repetition_level: i16,
@@ -1613,20 +1771,13 @@ where
     T::T: Default + Clone,
     F: Fn(&T::T, &mut String),
 {
-    let mut definition_levels = Vec::with_capacity(row_count);
-    let mut values = Vec::with_capacity(row_count);
-    let mut repetition_levels = Vec::with_capacity(row_count);
-    let (records_read, values_read, levels_read) = reader.read_records(
-        row_count,
-        (max_definition_level > 0).then_some(&mut definition_levels),
-        (max_repetition_level > 0).then_some(&mut repetition_levels),
-        &mut values,
-    )?;
-    if records_read != row_count || max_repetition_level == 0 && levels_read != row_count {
-        return Err(Error::Argument(
-            "Column decoding did not return the expected flat row count".into(),
-        ));
-    }
+    let (values, values_read, definition_levels, repetition_levels, levels_read) =
+        read_column_records(
+            reader,
+            row_count,
+            max_definition_level,
+            max_repetition_level,
+        )?;
 
     let mut output = String::new();
     output.push_str("{\"recordCount\":");
@@ -1827,7 +1978,7 @@ fn write_binary_column_header_and_levels(
 
 #[allow(clippy::type_complexity)]
 fn read_column_records<T>(
-    mut reader: ColumnReaderImpl<T>,
+    reader: ColumnReaderImpl<T>,
     row_count: usize,
     max_definition_level: i16,
     max_repetition_level: i16,
@@ -1836,24 +1987,57 @@ where
     T: DataType,
     T::T: Default + Clone,
 {
-    let mut definition_levels = if max_definition_level > 0 {
-        Vec::with_capacity(row_count)
-    } else {
-        Vec::new()
-    };
-    let mut values = Vec::with_capacity(row_count);
-    let mut repetition_levels = if max_repetition_level > 0 {
-        Vec::with_capacity(row_count)
-    } else {
-        Vec::new()
-    };
-    let (records_read, values_read, levels_read) = reader.read_records(
+    read_column_record_batches(
+        reader,
         row_count,
-        (max_definition_level > 0).then_some(&mut definition_levels),
-        (max_repetition_level > 0).then_some(&mut repetition_levels),
-        &mut values,
-    )?;
-    if records_read != row_count || max_repetition_level == 0 && levels_read != row_count {
+        max_definition_level,
+        max_repetition_level,
+        |_| {},
+    )
+}
+
+#[allow(clippy::type_complexity)]
+fn read_column_record_batches<T>(
+    mut reader: ColumnReaderImpl<T>,
+    row_count: usize,
+    max_definition_level: i16,
+    max_repetition_level: i16,
+    mut process_values: impl FnMut(&mut Vec<T::T>),
+) -> Result<(Vec<T::T>, usize, Vec<i16>, Vec<i16>, usize)>
+where
+    T: DataType,
+    T::T: Default + Clone,
+{
+    let mut definition_levels = Vec::new();
+    let mut values = Vec::new();
+    let mut repetition_levels = Vec::new();
+    let mut records_read = 0usize;
+    let mut values_read = 0usize;
+    let mut levels_read = 0usize;
+    while records_read < row_count {
+        let requested = (row_count - records_read).min(COLUMN_RECORD_BATCH_SIZE);
+        let (records, values_in_batch, levels) = reader.read_records(
+            requested,
+            (max_definition_level > 0).then_some(&mut definition_levels),
+            (max_repetition_level > 0).then_some(&mut repetition_levels),
+            &mut values,
+        )?;
+        if records == 0 || records > requested || max_repetition_level == 0 && levels != records {
+            return Err(Error::Argument(
+                "Column decoding did not return the expected flat row count".into(),
+            ));
+        }
+        records_read += records;
+        values_read = values_read
+            .checked_add(values_in_batch)
+            .ok_or_else(|| Error::Argument("Column value count overflow".into()))?;
+        levels_read = levels_read
+            .checked_add(levels)
+            .ok_or_else(|| Error::Argument("Column level count overflow".into()))?;
+        // Snapshot encoders can drain the values here and reuse the decoder buffer.
+        process_values(&mut values);
+    }
+    if max_repetition_level == 0 && levels_read != row_count {
         return Err(Error::Argument(
             "Column decoding did not return the expected flat row count".into(),
         ));
@@ -1987,25 +2171,48 @@ fn encode_column_binary(
             5,
         ),
         ColumnReader::ByteArrayColumnReader(reader) => {
-            let (values, values_read, definition_levels, repetition_levels, levels_read) =
-                read_column_records(
+            const STAGING_LIMIT: usize = 2 * 1024 * 1024;
+            const OFFSET_SIZE: usize = std::mem::size_of::<i32>();
+            let mut offsets = 0i32.to_le_bytes().to_vec();
+            let mut payload = Vec::new();
+            let mut remaining = STAGING_LIMIT - OFFSET_SIZE;
+            let (tail, values_read, definition_levels, repetition_levels, levels_read) =
+                read_column_record_batches(
                     reader,
                     row_count,
                     max_definition_level,
                     max_repetition_level,
+                    |values| {
+                        // Keep the rest as decoded values once staging is full, so a large
+                        // dictionary expansion is copied only into the final snapshot.
+                        let mut packed = 0;
+                        for value in values.iter() {
+                            let bytes = value.data();
+                            if remaining < OFFSET_SIZE || bytes.len() > remaining - OFFSET_SIZE {
+                                remaining = 0;
+                                break;
+                            }
+                            payload.extend_from_slice(bytes);
+                            offsets.extend_from_slice(&(payload.len() as i32).to_le_bytes());
+                            remaining -= bytes.len() + OFFSET_SIZE;
+                            packed += 1;
+                        }
+                        if packed != 0 {
+                            drop(values.drain(..packed));
+                        }
+                    },
                 )?;
-            let mut total_bytes = 0usize;
-            for value in values.iter().take(values_read) {
-                total_bytes = total_bytes
+            let total_bytes = tail.iter().try_fold(payload.len(), |total, value| {
+                total
                     .checked_add(value.data().len())
-                    .ok_or_else(|| Error::Argument("ByteArray column payload overflow".into()))?;
-            }
-            let _ = i32::try_from(total_bytes).map_err(|_| {
+                    .ok_or_else(|| Error::Argument("ByteArray column payload overflow".into()))
+            })?;
+            i32::try_from(total_bytes).map_err(|_| {
                 Error::Argument("ByteArray column payload exceeds i32 offset range".into())
             })?;
             let offsets_byte_len = values_read
                 .checked_add(1)
-                .and_then(|n| n.checked_mul(std::mem::size_of::<i32>()))
+                .and_then(|n| n.checked_mul(OFFSET_SIZE))
                 .ok_or_else(|| Error::Argument("ByteArray offsets size overflow".into()))?;
             let values_section_len = offsets_byte_len
                 .checked_add(total_bytes)
@@ -2022,13 +2229,15 @@ fn encode_column_binary(
                 &repetition_levels,
                 values_section_len,
             )?;
-            let mut running_offset = 0i32;
-            output.extend_from_slice(&running_offset.to_le_bytes());
-            for value in values.iter().take(values_read) {
-                running_offset += value.data().len() as i32;
-                output.extend_from_slice(&running_offset.to_le_bytes());
+            output.extend_from_slice(&offsets);
+            let mut end = payload.len() as i32;
+            for value in &tail {
+                end += value.data().len() as i32;
+                output.extend_from_slice(&end.to_le_bytes());
             }
-            for value in values.iter().take(values_read) {
+            output.extend_from_slice(&payload);
+            drop(payload);
+            for value in tail {
                 output.extend_from_slice(value.data());
             }
             Ok(output)
@@ -2080,6 +2289,11 @@ fn read_thrift_zigzag_i64(bytes: &[u8], pos: &mut usize) -> Result<i64> {
         }
         let b = bytes[*pos];
         *pos += 1;
+        if shift == 63 && b & 0x7f > 1 {
+            return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                "Thrift varint overflow".into(),
+            )));
+        }
         val |= ((b & 0x7F) as u64) << shift;
         if (b & 0x80) == 0 {
             break;
@@ -2105,6 +2319,11 @@ fn read_thrift_vlq_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
         }
         let b = bytes[*pos];
         *pos += 1;
+        if shift == 63 && b & 0x7f > 1 {
+            return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                "Thrift varint overflow".into(),
+            )));
+        }
         val |= ((b & 0x7F) as u64) << shift;
         if (b & 0x80) == 0 {
             break;
@@ -2120,6 +2339,17 @@ fn read_thrift_vlq_u64(bytes: &[u8], pos: &mut usize) -> Result<u64> {
 }
 
 fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize) -> Result<()> {
+    skip_thrift_value_with_limits(bytes, pos, field_type, depth, 0, 0)
+}
+
+fn skip_thrift_value_with_limits(
+    bytes: &[u8],
+    pos: &mut usize,
+    field_type: u8,
+    depth: usize,
+    container_limit: usize,
+    string_limit: usize,
+) -> Result<()> {
     if depth > 64 {
         return Err(Error::Parquet(parquet::errors::ParquetError::General(
             "Thrift struct nesting depth exceeded in page header".into(),
@@ -2159,6 +2389,7 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
                     "Thrift binary length overflow in page header".into(),
                 ))
             })?;
+            check_thrift_string_limit(len, string_limit)?;
             if bytes.len().saturating_sub(*pos) < len {
                 return Err(Error::Parquet(parquet::errors::ParquetError::General(
                     "truncated Thrift page header".into(),
@@ -2186,8 +2417,38 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
             } else {
                 (header >> 4) as usize
             };
-            for _ in 0..count {
-                skip_thrift_value(bytes, pos, elem_type, depth + 1)?;
+            check_thrift_container_limit(count, container_limit)?;
+            if elem_type == 1 || elem_type == 2 {
+                if bytes.len().saturating_sub(*pos) < count {
+                    return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                        "truncated Thrift boolean collection".into(),
+                    )));
+                }
+                if bytes[*pos..*pos + count].iter().any(|v| *v > 2) {
+                    return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                        "invalid Thrift boolean collection element".into(),
+                    )));
+                }
+                *pos += count;
+                return Ok(());
+            }
+            if count > bytes.len().saturating_sub(*pos) {
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "Thrift collection exceeds remaining input".into(),
+                )));
+            }
+            for index in 0..count {
+                if index % 1024 == 0 {
+                    crate::cancellation::check()?;
+                }
+                skip_thrift_value_with_limits(
+                    bytes,
+                    pos,
+                    elem_type,
+                    depth + 1,
+                    container_limit,
+                    string_limit,
+                )?;
             }
             Ok(())
         }
@@ -2198,6 +2459,7 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
                     "Thrift map size overflow in page header".into(),
                 ))
             })?;
+            check_thrift_container_limit(count, container_limit)?;
             if count == 0 {
                 return Ok(());
             }
@@ -2210,9 +2472,50 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
             *pos += 1;
             let key_type = types >> 4;
             let val_type = types & 0x0F;
-            for _ in 0..count {
-                skip_thrift_value(bytes, pos, key_type, depth + 1)?;
-                skip_thrift_value(bytes, pos, val_type, depth + 1)?;
+            if count > bytes.len().saturating_sub(*pos) / 2 {
+                return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                    "Thrift map exceeds remaining input".into(),
+                )));
+            }
+            for index in 0..count {
+                if index % 1024 == 0 {
+                    crate::cancellation::check()?;
+                }
+                if key_type == 1 || key_type == 2 {
+                    // Compact maps use a single byte for each boolean key/value.
+                    if *pos >= bytes.len() || bytes[*pos] > 2 {
+                        return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                            "truncated Thrift map boolean".into(),
+                        )));
+                    }
+                    *pos += 1;
+                } else {
+                    skip_thrift_value_with_limits(
+                        bytes,
+                        pos,
+                        key_type,
+                        depth + 1,
+                        container_limit,
+                        string_limit,
+                    )?;
+                }
+                if val_type == 1 || val_type == 2 {
+                    if *pos >= bytes.len() || bytes[*pos] > 2 {
+                        return Err(Error::Parquet(parquet::errors::ParquetError::General(
+                            "truncated Thrift map boolean".into(),
+                        )));
+                    }
+                    *pos += 1;
+                } else {
+                    skip_thrift_value_with_limits(
+                        bytes,
+                        pos,
+                        val_type,
+                        depth + 1,
+                        container_limit,
+                        string_limit,
+                    )?;
+                }
             }
             Ok(())
         }
@@ -2233,8 +2536,16 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
                 if (b >> 4) == 0 {
                     let _ = read_thrift_vlq_u64(bytes, pos)?;
                 }
-                skip_thrift_value(bytes, pos, ft, depth + 1)?;
+                skip_thrift_value_with_limits(
+                    bytes,
+                    pos,
+                    ft,
+                    depth + 1,
+                    container_limit,
+                    string_limit,
+                )?;
             }
+
             Ok(())
         }
         13 => {
@@ -2251,6 +2562,86 @@ fn skip_thrift_value(bytes: &[u8], pos: &mut usize, field_type: u8, depth: usize
             format!("invalid Thrift field type {field_type} in page header"),
         ))),
     }
+}
+
+fn check_thrift_container_limit(count: usize, limit: usize) -> Result<()> {
+    if limit != 0 && count > limit {
+        return Err(Error::Argument(format!(
+            "Thrift container size {count} exceeds configured limit {limit}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_thrift_string_limit(length: usize, limit: usize) -> Result<()> {
+    if limit != 0 && length > limit {
+        return Err(Error::Argument(format!(
+            "Thrift string size {length} exceeds configured limit {limit}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_thrift_metadata(
+    bytes: &[u8],
+    container_limit: usize,
+    string_limit: usize,
+) -> Result<()> {
+    let mut position = 0usize;
+    let mut last_id = 0i16;
+    loop {
+        let (field_type, field_id) = read_thrift_field_header(bytes, &mut position, last_id)?;
+        if field_type == 0 {
+            return Ok(());
+        }
+        skip_thrift_value_with_limits(
+            bytes,
+            &mut position,
+            field_type,
+            0,
+            container_limit,
+            string_limit,
+        )?;
+        last_id = field_id;
+    }
+}
+
+fn validate_parsed_metadata_limits(
+    metadata: &ParquetMetaData,
+    container_limit: usize,
+    string_limit: usize,
+) -> Result<()> {
+    fn validate_type(node: &Type, container_limit: usize, string_limit: usize) -> Result<()> {
+        check_thrift_string_limit(node.name().len(), string_limit)?;
+        if !node.is_group() {
+            return Ok(());
+        }
+        let fields = node.get_fields();
+        check_thrift_container_limit(fields.len(), container_limit)?;
+        for field in fields {
+            validate_type(field, container_limit, string_limit)?;
+        }
+        Ok(())
+    }
+    let file = metadata.file_metadata();
+    if let Some(created_by) = file.created_by() {
+        check_thrift_string_limit(created_by.len(), string_limit)?;
+    }
+    if let Some(values) = file.key_value_metadata() {
+        check_thrift_container_limit(values.len(), container_limit)?;
+        for value in values {
+            check_thrift_string_limit(value.key.len(), string_limit)?;
+            if let Some(value) = &value.value {
+                check_thrift_string_limit(value.len(), string_limit)?;
+            }
+        }
+    }
+    validate_type(file.schema(), container_limit, string_limit)?;
+    check_thrift_container_limit(metadata.num_row_groups(), container_limit)?;
+    for group in metadata.row_groups() {
+        check_thrift_container_limit(group.num_columns(), container_limit)?;
+    }
+    Ok(())
 }
 
 fn read_thrift_string(bytes: &[u8], pos: &mut usize) -> Result<String> {
@@ -2328,13 +2719,18 @@ fn read_thrift_key_value_list(
     pos: &mut usize,
 ) -> Result<Vec<(String, Option<String>)>> {
     let (elem_type, count) = read_thrift_list_header(bytes, pos)?;
+    if count > bytes.len().saturating_sub(*pos) {
+        return Err(Error::Parquet(parquet::errors::ParquetError::General(
+            "Thrift key/value list exceeds remaining input".into(),
+        )));
+    }
     if elem_type != 12 {
         for _ in 0..count {
             skip_thrift_value(bytes, pos, elem_type, 0)?;
         }
         return Ok(Vec::new());
     }
-    let mut result = Vec::with_capacity(count);
+    let mut result = Vec::new();
     for _ in 0..count {
         let mut last_id = 0i16;
         let mut key: Option<String> = None;
@@ -2405,12 +2801,14 @@ fn parse_column_chunk_key_value_metadata_from_footer(
         if ft == 0 {
             break;
         }
-        if fid == 3 && ft == 9 {
+        if fid == 4 && ft == 9 {
             let (rg_elem_type, rg_count) = read_thrift_list_header(footer, &mut pos).ok()?;
             if rg_elem_type != 12 {
                 return None;
             }
-            groups.reserve(rg_count);
+            if rg_count > footer.len().saturating_sub(pos) {
+                return None;
+            }
             for _ in 0..rg_count {
                 let mut last_rg_id = 0i16;
                 let mut cols = Vec::new();
@@ -2426,7 +2824,9 @@ fn parse_column_chunk_key_value_metadata_from_footer(
                         if col_elem_type != 12 {
                             return None;
                         }
-                        cols.reserve(col_count);
+                        if col_count > footer.len().saturating_sub(pos) {
+                            return None;
+                        }
                         for _ in 0..col_count {
                             let mut last_cc_id = 0i16;
                             let mut col_kv = Vec::new();
@@ -2495,6 +2895,17 @@ pub(crate) fn verify_column_chunk_page_crcs_from_source<R: ChunkReader>(
     metadata: &ParquetMetaData,
     row_group_index: usize,
     column_index: usize,
+) -> Result<()> {
+    verify_column_chunk_page_crcs_with_limits(source, metadata, row_group_index, column_index, 0, 0)
+}
+
+pub(crate) fn verify_column_chunk_page_crcs_with_limits<R: ChunkReader>(
+    source: &R,
+    metadata: &ParquetMetaData,
+    row_group_index: usize,
+    column_index: usize,
+    container_limit: u32,
+    string_limit: u32,
 ) -> Result<()> {
     if row_group_index >= metadata.num_row_groups() {
         return Ok(());
@@ -2578,7 +2989,14 @@ pub(crate) fn verify_column_chunk_page_crcs_from_source<R: ChunkReader>(
                     crc = Some(val);
                 }
                 _ => {
-                    skip_thrift_value(chunk_bytes, &mut pos, field_type, 0)?;
+                    skip_thrift_value_with_limits(
+                        chunk_bytes,
+                        &mut pos,
+                        field_type,
+                        0,
+                        container_limit as usize,
+                        string_limit as usize,
+                    )?;
                 }
             }
             last_field_id = field_id;
@@ -2816,9 +3234,12 @@ fn encrypted_column_json(
         column_index,
         decryption,
         verify_checksums,
+        0,
+        0,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encrypted_column_json_from_source(
     source: ReaderSource,
     metadata: &ParquetMetaData,
@@ -2826,6 +3247,8 @@ fn encrypted_column_json_from_source(
     column_index: usize,
     decryption: Arc<FileDecryptionProperties>,
     verify_checksums: bool,
+    container_limit: u32,
+    string_limit: u32,
 ) -> Result<Vec<u8>> {
     if row_group_index >= metadata.num_row_groups() {
         return Err(Error::Argument("row group index is out of range".into()));
@@ -2836,11 +3259,13 @@ fn encrypted_column_json_from_source(
     }
     crate::schema::validate_value_column(schema, column_index)?;
     if verify_checksums {
-        verify_column_chunk_page_crcs_from_source(
+        verify_column_chunk_page_crcs_with_limits(
             &source,
             metadata,
             row_group_index,
             column_index,
+            container_limit,
+            string_limit,
         )?;
     }
     let column = schema.column(column_index).clone();
@@ -3243,6 +3668,7 @@ fn walk_encrypted_array_binary(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encrypted_column_binary_from_source(
     source: ReaderSource,
     metadata: &ParquetMetaData,
@@ -3250,6 +3676,8 @@ fn encrypted_column_binary_from_source(
     column_index: usize,
     decryption: Arc<FileDecryptionProperties>,
     verify_checksums: bool,
+    container_limit: u32,
+    string_limit: u32,
 ) -> Result<Vec<u8>> {
     if row_group_index >= metadata.num_row_groups() {
         return Err(Error::Argument("row group index is out of range".into()));
@@ -3260,11 +3688,13 @@ fn encrypted_column_binary_from_source(
     }
     crate::schema::validate_value_column(schema, column_index)?;
     if verify_checksums {
-        verify_column_chunk_page_crcs_from_source(
+        verify_column_chunk_page_crcs_with_limits(
             &source,
             metadata,
             row_group_index,
             column_index,
+            container_limit,
+            string_limit,
         )?;
     }
     let column = schema.column(column_index).clone();
@@ -3730,4 +4160,65 @@ fn validate_bloom_filter_bitset(bitset: &[u8]) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod thrift_tests {
+    use super::*;
+
+    #[test]
+    fn boolean_collections_consume_one_byte_per_value_and_reject_truncation() {
+        for element_type in [1, 2] {
+            let bytes = [0x30 | element_type, 0, 1];
+            let mut position = 0;
+            assert!(skip_thrift_value(&bytes, &mut position, 9, 0).is_err());
+            let bytes = [0x30 | element_type, 0, 1, 2];
+            let mut position = 0;
+            skip_thrift_value(&bytes, &mut position, 9, 0).unwrap();
+            assert_eq!(position, 4);
+            let bytes = [0x30 | element_type, 0, 3, 2];
+            assert!(skip_thrift_value(&bytes, &mut 0, 9, 0).is_err());
+        }
+        let bytes = [0xf2, 0x80, 0x80, 0x80, 0x01, 0];
+        assert!(skip_thrift_value(&bytes, &mut 0, 9, 0).is_err());
+    }
+
+    #[test]
+    fn column_key_values_are_under_row_groups_field_four() {
+        let footer = [
+            0x49, 0x1c, // field 4, list of one row group
+            0x19, 0x1c, // field 1, list of one column chunk
+            0x3c, // field 3, ColumnMetaData
+            0x89, 0x1c, // field 8, list of one key/value
+            0x18, 1, b'k', 0x18, 1, b'v', 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            parse_column_chunk_key_value_metadata_from_footer(&footer).unwrap(),
+            vec![vec![vec![("k".to_owned(), Some("v".to_owned()))]]]
+        );
+        let wrong_field = [0x39, 0x1c, 0, 0];
+        assert!(
+            parse_column_chunk_key_value_metadata_from_footer(&wrong_field)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn thrift_metadata_limits_apply_to_nested_lists_and_strings() {
+        let footer = [0x19, 0x1c, 0x18, 4, b't', b'e', b's', b't', 0, 0];
+        assert!(validate_thrift_metadata(&footer, 1, 4).is_ok());
+        assert!(
+            validate_thrift_metadata(&footer, 1, 3)
+                .unwrap_err()
+                .to_string()
+                .contains("string size")
+        );
+        assert!(
+            validate_thrift_metadata(&[0x19, 0x2c, 0, 0, 0], 1, 100)
+                .unwrap_err()
+                .to_string()
+                .contains("container size")
+        );
+    }
 }

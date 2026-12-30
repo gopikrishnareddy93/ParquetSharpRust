@@ -10,6 +10,11 @@ Ticks compare signatures, not behavior, supported values, or full generic constr
 typed reader. Their declared-only differences below are intentional; no
 forwarding members are needed for source compatibility.
 
+With the default conversion, `ReadBatch` can reuse decoded strings for repeated
+values in flat, variable-length string columns. The cache is batch-local,
+does not allocate on the managed heap, and stops reusing values when it sees
+too few repeats.
+
 Inherited members: [ParquetSharp.LogicalColumnReader](LogicalColumnReader.md).
 
 | Class / type | Function or member | ParquetSharp | ParquetSharpRust |

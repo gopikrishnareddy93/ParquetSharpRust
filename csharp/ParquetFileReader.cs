@@ -41,7 +41,8 @@ public sealed class ParquetFileReader : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var fullPath = ValidateAndResolveFilePath(path);
-        InitializeFromPath(fullPath, decryptionProperties: null, pageChecksumVerification: false, deletePathOnClose: false, cancellationToken);
+        InitializeFromPath(fullPath, decryptionProperties: null, pageChecksumVerification: false, deletePathOnClose: false,
+            ReaderProperties.DefaultThriftContainerSizeLimit, ReaderProperties.DefaultThriftStringSizeLimit, cancellationToken);
     }
 
     public ParquetFileReader(string path, ReaderProperties readerProperties)
@@ -58,6 +59,8 @@ public sealed class ParquetFileReader : IDisposable
             readerProperties.FileDecryptionProperties,
             readerProperties.PageChecksumVerification,
             deletePathOnClose: false,
+            readerProperties.ThriftContainerSizeLimit,
+            readerProperties.ThriftStringSizeLimit,
             cancellationToken);
     }
 
@@ -166,6 +169,8 @@ public sealed class ParquetFileReader : IDisposable
         FileDecryptionProperties? decryptionProperties,
         bool pageChecksumVerification,
         bool deletePathOnClose,
+        int thriftContainerSizeLimit,
+        int thriftStringSizeLimit,
         CancellationToken cancellationToken = default)
     {
         var startTimestamp = Stopwatch.GetTimestamp();
@@ -178,6 +183,8 @@ public sealed class ParquetFileReader : IDisposable
                 _decryptionProperties,
                 pageChecksumVerification,
                 deletePathOnClose,
+                thriftContainerSizeLimit,
+                thriftStringSizeLimit,
                 out _metadata,
                 out _metadataSize,
                 cancellationToken);
@@ -214,6 +221,8 @@ public sealed class ParquetFileReader : IDisposable
                 source,
                 _decryptionProperties,
                 pageChecksumVerification,
+                readerProperties?.ThriftContainerSizeLimit ?? ReaderProperties.DefaultThriftContainerSizeLimit,
+                readerProperties?.ThriftStringSizeLimit ?? ReaderProperties.DefaultThriftStringSizeLimit,
                 out _metadata,
                 out _metadataSize,
                 cancellationToken);
@@ -252,6 +261,8 @@ public sealed class ParquetFileReader : IDisposable
                 source,
                 _decryptionProperties,
                 pageChecksumVerification,
+                readerProperties.ThriftContainerSizeLimit,
+                readerProperties.ThriftStringSizeLimit,
                 out _metadata,
                 out _metadataSize,
                 cancellationToken);
@@ -306,12 +317,21 @@ public sealed class ParquetFileReader : IDisposable
                         spillPath = Path.Combine(
                             Path.GetTempPath(),
                             $"parquetsharprust-stream-{Guid.NewGuid():N}.parquet");
-                        spillStream = new FileStream(
-                            spillPath,
-                            FileMode.CreateNew,
-                            FileAccess.Write,
-                            FileShare.Read,
-                            bufferSize: 64 * 1024);
+                        if (OperatingSystem.IsWindows())
+                        {
+                            spillStream = new FileStream(spillPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024);
+                        }
+                        else
+                        {
+                            spillStream = new FileStream(spillPath, new FileStreamOptions
+                            {
+                                Mode = FileMode.CreateNew,
+                                Access = FileAccess.Write,
+                                Share = FileShare.None,
+                                BufferSize = 64 * 1024,
+                                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                            });
+                        }
                         if (inMemory.TryGetBuffer(out var bufferedSegment) && bufferedSegment.Count > 0)
                         {
                             spillStream.Write(bufferedSegment.Array!, bufferedSegment.Offset, bufferedSegment.Count);
@@ -332,13 +352,15 @@ public sealed class ParquetFileReader : IDisposable
                 spillStream.Dispose();
                 spillStream = null;
                 var pathToOpen = spillPath!;
-                spillPath = null; // Ownership transferred to InitializeFromPath
                 InitializeFromPath(
                     pathToOpen,
                     readerProperties.FileDecryptionProperties,
                     readerProperties.PageChecksumVerification,
                     deletePathOnClose: true,
+                    readerProperties.ThriftContainerSizeLimit,
+                    readerProperties.ThriftStringSizeLimit,
                     cancellationToken);
+                spillPath = null; // Ownership transferred to InitializeFromPath
             }
             else
             {
@@ -351,6 +373,8 @@ public sealed class ParquetFileReader : IDisposable
                     span,
                     readerProperties.FileDecryptionProperties,
                     readerProperties.PageChecksumVerification,
+                    readerProperties.ThriftContainerSizeLimit,
+                    readerProperties.ThriftStringSizeLimit,
                     cancellationToken);
             }
         }
@@ -382,6 +406,8 @@ public sealed class ParquetFileReader : IDisposable
         ReadOnlySpan<byte> data,
         FileDecryptionProperties? decryptionProperties,
         bool pageChecksumVerification,
+        int thriftContainerSizeLimit,
+        int thriftStringSizeLimit,
         CancellationToken cancellationToken)
     {
         var startTimestamp = Stopwatch.GetTimestamp();
@@ -393,6 +419,8 @@ public sealed class ParquetFileReader : IDisposable
                 data,
                 _decryptionProperties,
                 pageChecksumVerification,
+                thriftContainerSizeLimit,
+                thriftStringSizeLimit,
                 out _metadata,
                 out _metadataSize,
                 cancellationToken);

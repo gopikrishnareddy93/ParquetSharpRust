@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using ParquetSharpRust.Schema;
 using Xunit;
+using ArrowReaderProperties = ParquetSharpRust.Arrow.ArrowReaderProperties;
 
 namespace ParquetSharpRust.Test;
 
@@ -58,6 +60,7 @@ public sealed class TestAdvancedEncryption
                 Assert.Equal(expectedCrypto.ColumnPath.ToDotVector(), actualCrypto.ColumnPath.ToDotVector());
             }
         }
+
         if (plaintextFooter)
         {
             using var publicAccess = new ParquetSharp.IO.ManagedRandomAccessFile(new MemoryStream(bytes));
@@ -65,6 +68,42 @@ public sealed class TestAdvancedEncryption
             using var publicGroup = publicReader.RowGroup(0);
             using var publicLabels = publicGroup.Column(2).LogicalReader<string>();
             Assert.Equal(new[] { "public-one", "public-two" }, publicLabels.ReadAll(2));
+        }
+    }
+
+    [Fact]
+    public async Task ArrowChecksumVerificationChecksPlaintextColumnsWithDecryption()
+    {
+        foreach (var plaintextFooter in new[] { false, true })
+        {
+            var data = WriteSelectiveReference(plaintextFooter);
+            using var id = new ColumnDecryptionPropertiesBuilder("id").Key(IdKey).Build();
+            using var secret = new ColumnDecryptionPropertiesBuilder("secret").Key(SecretKey).Build();
+            using var decryption = new FileDecryptionPropertiesBuilder().FooterKey(FooterKey).ColumnKeys(new[] { id, secret }).Build();
+            using var properties = new ReaderProperties { FileDecryptionProperties = decryption };
+            using var arrowProperties = new ArrowReaderProperties { BatchSize = 1 };
+            properties.EnablePageChecksumVerification();
+            using (var clean = new ParquetSharpRust.Arrow.FileReader(new MemoryStream(data), properties, arrowProperties))
+            using (var cleanBatches = clean.GetRecordBatchReader(columns: new[] { 2 }))
+            {
+                using var first = await cleanBatches.ReadNextRecordBatchAsync();
+                using var second = await cleanBatches.ReadNextRecordBatchAsync();
+                Assert.Equal(1, first!.Length);
+                Assert.Equal(1, second!.Length);
+            }
+            int offset;
+            int size;
+            using (var reader = new ParquetFileReader(new MemoryStream(data), properties))
+            {
+                var column = reader.RowGroup(0).MetaData.GetColumnChunkMetaData(2);
+                offset = checked((int)column.DataPageOffset);
+                size = checked((int)column.TotalCompressedSize);
+            }
+            data[offset + size - 1] ^= 1;
+            using var arrow = new ParquetSharpRust.Arrow.FileReader(new MemoryStream(data), properties);
+            using var batches = arrow.GetRecordBatchReader(columns: new[] { 2 });
+            var error = await Assert.ThrowsAsync<ParquetException>(async () => await batches.ReadNextRecordBatchAsync());
+            Assert.Contains("CRC", error.Message);
         }
     }
 
@@ -403,6 +442,32 @@ public sealed class TestAdvancedEncryption
             using var group = writer.AppendRowGroup();
             group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 7, 11 });
             group.NextColumn().LogicalWriter<string?>().WriteBatch(new string?[] { "hidden", null });
+            group.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "public-one", "public-two" });
+            writer.Close();
+        }
+        return stream.ToArray();
+    }
+
+    private static byte[] WriteSelectiveReference(bool plaintextFooter)
+    {
+        using var id = new ParquetSharp.ColumnEncryptionPropertiesBuilder("id").Key(IdKey).Build();
+        using var secret = new ParquetSharp.ColumnEncryptionPropertiesBuilder("secret").Key(SecretKey).Build();
+        using var encryptionBuilder = new ParquetSharp.FileEncryptionPropertiesBuilder(FooterKey);
+        encryptionBuilder.EncryptedColumns(new[] { id, secret });
+        if (plaintextFooter) encryptionBuilder.SetPlaintextFooter();
+        using var encryption = encryptionBuilder.Build();
+        using var properties = new ParquetSharp.WriterPropertiesBuilder().Encryption(encryption)
+            .DisableDictionary().EnablePageChecksum().Build();
+        using var stream = new MemoryStream();
+        using (var output = new ParquetSharp.IO.ManagedOutputStream(stream, leaveOpen: true))
+        using (var writer = new ParquetSharp.ParquetFileWriter(output, new ParquetSharp.Column[]
+               {
+                   new ParquetSharp.Column<int>("id"), new ParquetSharp.Column<string>("secret"), new ParquetSharp.Column<string>("public")
+               }, null, properties))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 7, 11 });
+            group.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "hidden", (string)null! });
             group.NextColumn().LogicalWriter<string>().WriteBatch(new[] { "public-one", "public-two" });
             writer.Close();
         }

@@ -11,6 +11,148 @@ namespace ParquetSharpRust.Test;
 [Collection("Managed memory pool")]
 public sealed class TestParquetFileReader
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StringBatchesReuseRepeatedValuesWithoutChangingTheDecodedRows(bool nullable)
+    {
+        var longValue = new string('x', 256);
+        var repeated = Enumerable.Range(0, 707).Select(i => (i % 7) switch
+        {
+            0 or 2 => "tag-\u00e9-end",
+            1 or 3 => "tag-\u00e8-end",
+            4 => string.Empty,
+            5 => nullable ? null : "required",
+            _ => longValue
+        });
+        var unique = Enumerable.Range(0, 512).Select(i => $"unique-{i:D4}").ToArray();
+        var input = repeated.Concat(unique).ToArray();
+
+        using var output = new MemoryStream();
+        using var field = new Schema.PrimitiveNode(
+            "category", nullable ? Repetition.Optional : Repetition.Required, LogicalType.String(), PhysicalType.ByteArray);
+        using var schema = new Schema.GroupNode("schema", Repetition.Required, new[] { field });
+        using var properties = new WriterPropertiesBuilder().Build();
+        using (var writer = new ParquetFileWriter(output, schema, properties, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            using var column = group.NextColumn().LogicalWriter<string?>();
+            column.WriteBatch(input);
+            writer.Close();
+        }
+
+        using var reader = new ParquetFileReader(new MemoryStream(output.ToArray()));
+        using var rowGroup = reader.RowGroup(0);
+        using var labels = rowGroup.Column(0).LogicalReader<string?>();
+        Assert.Equal(7, labels.Skip(7));
+        var batch = new string?[700];
+        Assert.Equal(batch.Length, labels.ReadBatch(batch));
+        Assert.Equal(input.Skip(7).Take(batch.Length), batch);
+        Assert.Same(batch[0], batch[2]);
+        Assert.Same(batch[1], batch[3]);
+        Assert.Equal(unique, labels.ReadAll(unique.Length));
+        Assert.False(labels.HasNext);
+    }
+
+    [Fact]
+    public void EmptyStringBatchesDoNotAllocateACache()
+    {
+        const int batchSize = 256;
+        var input = new string[2 * batchSize];
+        Array.Fill(input, string.Empty);
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<string>("label") }, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            using var column = group.NextColumn().LogicalWriter<string>();
+            column.WriteBatch(input);
+            writer.Close();
+        }
+
+        output.Position = 0;
+        using var reader = new ParquetFileReader(output, leaveOpen: true);
+        using var rowGroup = reader.RowGroup(0);
+        using var labels = rowGroup.Column(0).LogicalReader<string>();
+        var batch = new string[batchSize];
+        Assert.Equal(batchSize, labels.ReadBatch(batch));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var rows = labels.ReadBatch(batch);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(batchSize, rows);
+        Assert.Equal(0, allocated);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadsNullableBinaryAcrossNativeDecodeBatches(bool useDictionary)
+    {
+        var input = new byte[]?[3_100];
+        input[1_024] = new byte[] { 0, 255 };
+        input[1_025] = Array.Empty<byte>();
+        input[2_047] = input[1_024];
+        input[2_048] = new byte[] { 1, 2, 3 };
+        input[^1] = Array.Empty<byte>();
+
+        using var output = new MemoryStream();
+        var propertiesBuilder = new WriterPropertiesBuilder();
+        if (useDictionary) propertiesBuilder.EnableDictionary();
+        else propertiesBuilder.DisableDictionary();
+        using var properties = propertiesBuilder.Build();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<byte[]>("data") },
+                   null, properties, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            using var column = group.NextColumn().LogicalWriter<byte[]?>();
+            column.WriteBatch(input);
+            writer.Close();
+        }
+
+        output.Position = 0;
+        using var reader = new ParquetFileReader(output, leaveOpen: true);
+        using var groupReader = reader.RowGroup(0);
+        using var data = groupReader.Column(0).LogicalReader<byte[]?>();
+        Assert.Equal(input, data.ReadAll(input.Length));
+    }
+
+    [Fact]
+    public void LargeDictionaryExpansionDoesNotStageTheEntirePayload()
+    {
+        const int valueSize = 1024;
+        const int valueCount = 16 * 1024 + 1;
+        var value = new byte[valueSize];
+        value[^1] = 42;
+        var input = new byte[]?[valueCount + 2];
+        Array.Fill(input, value);
+        input[2047] = null;
+        input[2048] = Array.Empty<byte>();
+        using var output = new MemoryStream();
+        using var properties = new WriterPropertiesBuilder().EnableDictionary().Build();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<byte[]>("data") },
+                   null, properties, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            using var column = group.NextColumn().LogicalWriter<byte[]?>();
+            column.WriteBatch(input);
+            writer.Close();
+        }
+
+        output.Position = 0;
+        using var reader = new ParquetFileReader(output, leaveOpen: true);
+        using var rowGroup = reader.RowGroup(0);
+        using var metadata = rowGroup.MetaData.GetColumnChunkMetaData(0);
+        Assert.NotNull(metadata.DictionaryPageOffset);
+        var live = MemoryPool.NativeBytesAllocated;
+        MemoryPool.ResetNativePeakMemory();
+        using var columnReader = rowGroup.Column(0);
+        var peak = MemoryPool.NativeMaxMemory - live;
+        Assert.True(peak < 24L * 1024 * 1024, $"Native peak was {peak:N0} bytes");
+
+        using var binary = columnReader.LogicalReader<byte[]?>();
+        Assert.Equal(input, binary.ReadAll(input.Length));
+    }
+
     [Fact]
     public void ReadsFileAndRowGroupMetadataFromPathAndStream()
     {
@@ -653,6 +795,132 @@ public sealed class TestParquetFileReader
         properties.SetThriftStringSizeLimit(1024);
         using var customLimitsReader = new ParquetFileReader(new MemoryStream(output.ToArray()), properties, leaveOpen: true);
         Assert.Equal(0, customLimitsReader.FileMetaData.NumRows);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConfiguredThriftLimitsAreEnforcedForSeekableAndCallbackReaders(bool callback)
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<int>("id") }, leaveOpen: true))
+        {
+            using var group = writer.AppendRowGroup();
+            group.NextColumn().LogicalWriter<int>().WriteBatch(new[] { 1, 2 });
+            writer.Close();
+        }
+        var data = output.ToArray();
+        using var properties = new ReaderProperties();
+        properties.SetThriftStringSizeLimit(1);
+        if (callback)
+        {
+            using var file = new IO.RandomAccessFile(new MemoryStream(data), leaveOpen: true);
+            Assert.Throws<ArgumentException>(() => new ParquetFileReader(file, properties));
+        }
+        else
+        {
+            Assert.Throws<ArgumentException>(() => new ParquetFileReader(new MemoryStream(data), properties, leaveOpen: true));
+        }
+        properties.SetThriftStringSizeLimit(1024);
+        properties.SetThriftContainerSizeLimit(1);
+        if (callback)
+        {
+            using var file = new IO.RandomAccessFile(new MemoryStream(data), leaveOpen: true);
+            Assert.Throws<ArgumentException>(() => new ParquetFileReader(file, properties));
+        }
+        else
+        {
+            Assert.Throws<ArgumentException>(() => new ParquetFileReader(new MemoryStream(data), properties, leaveOpen: true));
+        }
+        properties.SetThriftContainerSizeLimit(16);
+        if (callback)
+        {
+            using var file = new IO.RandomAccessFile(new MemoryStream(data), leaveOpen: true);
+            using var reader = new ParquetFileReader(file, properties);
+            Assert.Equal(2, reader.FileMetaData.NumRows);
+        }
+        else
+        {
+            using var reader = new ParquetFileReader(new MemoryStream(data), properties, leaveOpen: true);
+            Assert.Equal(2, reader.FileMetaData.NumRows);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InvalidRandomAccessReadCountsAreRejected(bool pooled)
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ParquetFileWriter(output, new Column[] { new Column<int>("id") }, leaveOpen: true))
+            writer.Close();
+        using var source = new InvalidReadCountFile(output.ToArray());
+        using var properties = new ReaderProperties { BufferSize = pooled ? 32 : 16384 };
+        var error = Assert.Throws<IOException>(() => new ParquetFileReader(source, properties));
+        Assert.Contains("invalid read count", error.Message);
+    }
+
+    private sealed class InvalidReadCountFile(byte[] data) : IO.RandomAccessFile(new MemoryStream(data))
+    {
+        public override int ReadAt(long position, Span<byte> destination) => destination.Length + 1;
+    }
+
+    [Fact]
+    public void UnixSpillFileIsOwnerOnlyAndDeletedOnDispose()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var path = Path.Combine(Path.GetTempPath(), $"parquetsharprust-security-{Guid.NewGuid():N}.parquet");
+        try
+        {
+            var payload = new byte[65 * 1024 * 1024];
+            new Random(42).NextBytes(payload);
+            using (var writer = new ParquetFileWriter(path, new Column[] { new Column<byte[]>("data") }, Compression.Uncompressed))
+            {
+                using var group = writer.AppendRowGroup();
+                group.NextColumn().LogicalWriter<byte[]>().WriteBatch(new[] { payload });
+                writer.Close();
+            }
+            using var stream = new SpillObservingStream(File.OpenRead(path));
+            var reader = new ParquetFileReader(stream, leaveOpen: true);
+            Assert.NotNull(stream.SpillPath);
+            Assert.True(File.Exists(stream.SpillPath));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(stream.SpillPath!));
+            reader.Dispose();
+            Assert.False(File.Exists(stream.SpillPath));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private sealed class SpillObservingStream(Stream inner) : Stream
+    {
+        public string? SpillPath { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = inner.Read(buffer, offset, count);
+            if (SpillPath == null && inner.Position > ParquetFileReader.NonSeekableSpillThresholdBytes)
+            {
+                SpillPath = Directory.GetFiles(Path.GetTempPath(), "parquetsharprust-stream-*.parquet")
+                    .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+            }
+            return read;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     [Theory]

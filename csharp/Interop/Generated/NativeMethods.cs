@@ -390,17 +390,17 @@ namespace ParquetSharpRust.Interop.Generated
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_create_from_path([NativeTypeName("const uint8_t *")] byte* path, [NativeTypeName("size_t")] nuint path_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_create_from_path([NativeTypeName("const uint8_t *")] byte* path, [NativeTypeName("size_t")] nuint path_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, [NativeTypeName("uint32_t")] uint thrift_container_size_limit, [NativeTypeName("uint32_t")] uint thrift_string_size_limit, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_create_from_bytes([NativeTypeName("const uint8_t *")] byte* data, [NativeTypeName("size_t")] nuint data_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_create_from_bytes([NativeTypeName("const uint8_t *")] byte* data, [NativeTypeName("size_t")] nuint data_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, [NativeTypeName("uint32_t")] uint thrift_container_size_limit, [NativeTypeName("uint32_t")] uint thrift_string_size_limit, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
         [return: NativeTypeName("int32_t")]
-        public static partial int psr_reader_create_from_callbacks(void* context, [NativeTypeName("ReadAtCallback")] delegate* unmanaged[Cdecl]<void*, ulong, byte*, nuint, nuint*, int> read_at, [NativeTypeName("uint64_t")] ulong file_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
+        public static partial int psr_reader_create_from_callbacks(void* context, [NativeTypeName("ReadAtCallback")] delegate* unmanaged[Cdecl]<void*, ulong, byte*, nuint, nuint*, int> read_at, [NativeTypeName("uint64_t")] ulong file_length, [NativeTypeName("const struct PsrDecryptionOptions *")] PsrDecryptionOptions* decryption, [NativeTypeName("uint32_t")] uint thrift_container_size_limit, [NativeTypeName("uint32_t")] uint thrift_string_size_limit, void** out_reader, [NativeTypeName("uint8_t **")] byte** out_metadata_ptr, [NativeTypeName("size_t *")] nuint* out_metadata_len, [NativeTypeName("const uint8_t *")] byte* cancellation_flag, [NativeTypeName("char **")] sbyte** error);
 
         [LibraryImport("parquet_sharp_rust_ffi")]
         [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]

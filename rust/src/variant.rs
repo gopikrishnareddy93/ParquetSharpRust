@@ -282,6 +282,26 @@ pub(crate) fn read_variant_from_source(
     decryption: Option<Arc<FileDecryptionProperties>>,
     verify_checksums: bool,
 ) -> Result<Vec<u8>> {
+    read_variant_from_source_with_limits(
+        source,
+        row_group_index,
+        first_column_index,
+        decryption,
+        verify_checksums,
+        0,
+        0,
+    )
+}
+
+pub(crate) fn read_variant_from_source_with_limits(
+    source: crate::parquet_reader::ReaderSource,
+    row_group_index: usize,
+    first_column_index: usize,
+    decryption: Option<Arc<FileDecryptionProperties>>,
+    verify_checksums: bool,
+    container_limit: u32,
+    string_limit: u32,
+) -> Result<Vec<u8>> {
     let options = ArrowReaderOptions::new().with_skip_arrow_metadata(true);
     let options = if let Some(decryption) = decryption {
         options.with_file_decryption_properties(decryption)
@@ -300,19 +320,22 @@ pub(crate) fn read_variant_from_source(
         for col_idx in
             location.first_column_index..location.first_column_index + location.column_count
         {
-            crate::parquet_reader::verify_column_chunk_page_crcs_from_source(
+            crate::parquet_reader::verify_column_chunk_page_crcs_with_limits(
                 &source,
                 builder.metadata(),
                 row_group_index,
                 col_idx,
+                container_limit,
+                string_limit,
             )?;
         }
     }
-    let row_count = builder.metadata().row_group(row_group_index).num_rows() as usize;
+    let row_count = usize::try_from(builder.metadata().row_group(row_group_index).num_rows())
+        .map_err(|_| Error::Argument("row group row count is negative or too large".into()))?;
     let total_rows_u32 = u32::try_from(row_count)
         .map_err(|_| Error::Argument("row group row count exceeds u32".into()))?;
 
-    let mut out = Vec::with_capacity(4 + row_count * 16);
+    let mut out = Vec::new();
     out.extend_from_slice(&total_rows_u32.to_le_bytes());
     if row_count == 0 {
         return Ok(out);
@@ -325,7 +348,7 @@ pub(crate) fn read_variant_from_source(
     let reader = builder
         .with_row_groups(vec![row_group_index])
         .with_projection(mask)
-        .with_batch_size(row_count.max(1))
+        .with_batch_size(row_count.clamp(1, 1024))
         .build()?;
 
     let mut written_rows = 0usize;
