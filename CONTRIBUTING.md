@@ -39,6 +39,8 @@ bash ./build_unix.sh test      # Run cargo test, xUnit tests (net8.0/net10.0/net
 
 ### Full NuGet package
 
+Automatic CI uses Linux x64 for native builds. To run Windows x64 and validate the full package, manually dispatch **Build and package** with `publish_release` off.
+
 Stage each RID in [`native_targets.psd1`](native_targets.psd1) with `.\build_windows.ps1 stage` or `bash ./build_unix.sh stage` on the matching platform. For musl, stage in an Alpine environment. Collect the resulting `artifacts/native/` and `artifacts/symbols/` directories from all seven RIDs before running `.\build_package.ps1` and `.\test_package.ps1`. The package checks require real libraries for all RIDs; the smoke run uses the host RID.
 
 ### Fast Inner-Loop Commands
