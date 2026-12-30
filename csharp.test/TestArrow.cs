@@ -569,6 +569,52 @@ public sealed class TestArrow
     }
 
     [Fact]
+    public async Task SlicedNestedStructRoundTripsAcrossChunkedWrites()
+    {
+        var innerType = new StructType(new[]
+        {
+            new Field("label", StringType.Default, true)
+        });
+        var outerType = new StructType(new[]
+        {
+            new Field("id", Int32Type.Default, true),
+            new Field("inner", innerType, true)
+        });
+        var schema = new ArrowSchema(new[] { new Field("outer", outerType, true) }, null);
+        var ids = new Int32Array.Builder().Append(10).Append(20).Append(30).Append(40).Build();
+        var labels = new StringArray.Builder().Append("a").Append("b").Append("c").Append("d").Build();
+        var inner = new StructArray(innerType, 4, new IArrowArray[] { labels }, ArrowBuffer.Empty, 0);
+        var outer = new StructArray(outerType, 4, new IArrowArray[] { ids, inner }, ArrowBuffer.Empty, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { outer }, 4);
+        using var sliced = batch.Slice(1, 2);
+        using var output = new MemoryStream();
+        using (var writer = new ArrowWriter(output, schema, leaveOpen: true))
+        {
+            writer.WriteRecordBatch(sliced, chunkSize: 1);
+            writer.Close();
+        }
+
+        using var reader = new ArrowReader(new MemoryStream(output.ToArray()));
+        using var batches = reader.GetRecordBatchReader();
+        var readIds = new List<int?>();
+        var readLabels = new List<string?>();
+        RecordBatch? next;
+        while ((next = await batches.ReadNextRecordBatchAsync()) != null)
+        {
+            using (next)
+            {
+                var readOuter = Assert.IsType<StructArray>(next.Column(0));
+                readIds.AddRange(Assert.IsType<Int32Array>(readOuter.Fields[0]).ToArray());
+                var readInner = Assert.IsType<StructArray>(readOuter.Fields[1]);
+                var labelsRead = Assert.IsType<StringArray>(readInner.Fields[0]);
+                for (var i = 0; i < next.Length; ++i) readLabels.Add(labelsRead.GetString(i));
+            }
+        }
+        Assert.Equal(new int?[] { 20, 30 }, readIds);
+        Assert.Equal(new string?[] { "b", "c" }, readLabels);
+    }
+
+    [Fact]
     public async Task NestedListOfStructsAndViewsInteroperateWithReferenceAndSupportChunkedRowGroups()
     {
         var innerStructType = new StructType(new[]
@@ -718,6 +764,35 @@ public sealed class TestArrow
         writer.WriteColumnChunk(one);
         writer.Close();
         Assert.Throws<InvalidOperationException>(() => writer.WriteRecordBatch(valid));
+    }
+
+    [Fact]
+    public void RejectsMalformedArrowBuffersBeforeNativeImport()
+    {
+        using var output = new MemoryStream();
+        using var writer = new ArrowWriter(output, SimpleSchema(), leaveOpen: true);
+        var shortValues = new ArrowBuffer(new byte[] { 1, 0, 0, 0 });
+        using var malformed = new Int32Array(new ArrayData(Int32Type.Default, 2, 0, 0,
+            new[] { ArrowBuffer.Empty, shortValues }));
+        using var batch = new RecordBatch(SimpleSchema(), new[] { malformed }, 2);
+        Assert.Throws<ArgumentException>(() => writer.WriteRecordBatch(batch));
+        using var chunkWriter = new ArrowWriter(new MemoryStream(), SimpleSchema());
+        chunkWriter.NewRowGroup(2);
+        Assert.Throws<ArgumentException>(() => chunkWriter.WriteColumnChunk(malformed));
+
+        var binarySchema = new ArrowSchema(new[] { new Field("value", BinaryType.Default, true) }, null);
+        using var binaryWriter = new ArrowWriter(new MemoryStream(), binarySchema);
+        var offsets = new ArrowBuffer.Builder<int>().Append(0).Append(4).Build();
+        using var binary = new BinaryArray(new ArrayData(BinaryType.Default, 1, 0, 0,
+            new[] { ArrowBuffer.Empty, offsets, new ArrowBuffer(new byte[] { 1 }) }));
+        using var binaryBatch = new RecordBatch(binarySchema, new[] { binary }, 1);
+        Assert.Throws<ArgumentException>(() => binaryWriter.WriteRecordBatch(binaryBatch));
+
+        using var bitmap = new Int32Array(new ArrayData(Int32Type.Default, 9, 1, 0,
+            new[] { new ArrowBuffer(new byte[] { 1 }), new ArrowBuffer(new byte[36]) }));
+        using var bitmapBatch = new RecordBatch(SimpleSchema(), new[] { bitmap }, 9);
+        using var bitmapWriter = new ArrowWriter(new MemoryStream(), SimpleSchema());
+        Assert.Contains("bitmap", Assert.Throws<ArgumentException>(() => bitmapWriter.WriteRecordBatch(bitmapBatch)).Message);
     }
 
     [Fact]

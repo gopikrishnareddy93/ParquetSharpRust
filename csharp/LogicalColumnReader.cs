@@ -580,60 +580,31 @@ public sealed class LogicalColumnReader<TElement> : LogicalColumnReader, IEnumer
             var strDst = ReinterpretSpan<TElement, string>(dst);
             if (payload != null)
             {
-                if (defs.IsEmpty || maxDef == 0)
+                if (offsets != null)
                 {
-                    if (offsets != null)
+                    ReadVariableLengthStrings(payload, offsets, valueStart, valuesRead, defs, strDst, maxDef);
+                }
+                else if (defs.IsEmpty || maxDef == 0)
+                {
+                    for (var i = 0; i < strDst.Length; ++i)
                     {
-                        for (var i = 0; i < strDst.Length; ++i)
-                        {
-                            var idx = valueStart + i;
-                            var start = offsets[idx];
-                            var len = offsets[idx + 1] - start;
-                            strDst[i] = len == 0 ? string.Empty : TextEncoding.UTF8.GetString(payload, start, len);
-                        }
-                    }
-                    else
-                    {
-                        for (var i = 0; i < strDst.Length; ++i)
-                        {
-                            var idx = valueStart + i;
-                            strDst[i] = fixedLen <= 0 ? string.Empty : TextEncoding.UTF8.GetString(payload, idx * fixedLen, fixedLen);
-                        }
+                        var idx = valueStart + i;
+                        strDst[i] = fixedLen <= 0 ? string.Empty : TextEncoding.UTF8.GetString(payload, idx * fixedLen, fixedLen);
                     }
                 }
                 else
                 {
                     var valIdx = valueStart;
-                    if (offsets != null)
+                    for (var i = 0; i < defs.Length; ++i)
                     {
-                        for (var i = 0; i < defs.Length; ++i)
+                        if (defs[i] == maxDef)
                         {
-                            if (defs[i] == maxDef)
-                            {
-                                var start = offsets[valIdx];
-                                var len = offsets[valIdx + 1] - start;
-                                ++valIdx;
-                                strDst[i] = len == 0 ? string.Empty : TextEncoding.UTF8.GetString(payload, start, len);
-                            }
-                            else
-                            {
-                                strDst[i] = null!;
-                            }
+                            var idx = valIdx++;
+                            strDst[i] = fixedLen <= 0 ? string.Empty : TextEncoding.UTF8.GetString(payload, idx * fixedLen, fixedLen);
                         }
-                    }
-                    else
-                    {
-                        for (var i = 0; i < defs.Length; ++i)
+                        else
                         {
-                            if (defs[i] == maxDef)
-                            {
-                                var idx = valIdx++;
-                                strDst[i] = fixedLen <= 0 ? string.Empty : TextEncoding.UTF8.GetString(payload, idx * fixedLen, fixedLen);
-                            }
-                            else
-                            {
-                                strDst[i] = null!;
-                            }
+                            strDst[i] = null!;
                         }
                     }
                 }
@@ -717,6 +688,88 @@ public sealed class LogicalColumnReader<TElement> : LogicalColumnReader, IEnumer
                 maxDef,
                 span => DecimalConverter.ReadDecimal(span, scale));
         }
+    }
+
+    private static void ReadVariableLengthStrings(
+        byte[] payload,
+        int[] offsets,
+        int valueIndex,
+        int valuesRead,
+        ReadOnlySpan<short> definitions,
+        Span<string> destination,
+        short maxDefinitionLevel)
+    {
+        const int cacheBits = 9;
+        const int cacheSize = 1 << cacheBits;
+        const int sampleSize = 256;
+        const int minimumHits = sampleSize / 8;
+        const int maxCachedBytes = 128;
+
+        Span<(int ValueIndex, int RowPlusOne)> cache = valuesRead >= sampleSize
+            ? stackalloc (int, int)[cacheSize]
+            : [];
+        cache.Clear();
+        var sampled = 0;
+        var hits = 0;
+        var checkDefinitions = valuesRead != destination.Length;
+        for (var row = 0; row < destination.Length; ++row)
+        {
+            if (checkDefinitions && definitions[row] != maxDefinitionLevel)
+            {
+                destination[row] = null!;
+                continue;
+            }
+
+            var index = valueIndex++;
+            var start = offsets[index];
+            var length = offsets[index + 1] - start;
+            if (cache.IsEmpty || length <= 0 || length > maxCachedBytes)
+            {
+                destination[row] = length == 0 ? string.Empty : TextEncoding.UTF8.GetString(payload, start, length);
+                continue;
+            }
+
+            var bytes = payload.AsSpan(start, length);
+            var key = length >= sizeof(uint)
+                ? unchecked(BinaryPrimitives.ReadUInt32LittleEndian(bytes) * 31)
+                    ^ BinaryPrimitives.ReadUInt32LittleEndian(bytes[^sizeof(uint)..])
+                : (uint)(bytes[0] | bytes[length / 2] << 8 | bytes[^1] << 16);
+            var bucket = (int)(unchecked((key ^ (uint)length) * 0x9E3779B9u) >> (32 - cacheBits));
+            ref var entry = ref cache[bucket];
+            var hit = entry.RowPlusOne != 0 && MatchesCachedString(bytes, payload, offsets, entry.ValueIndex);
+            if (!hit && entry.RowPlusOne != 0)
+            {
+                // Strings that share both ends may still differ in the middle.
+                var middle = length >= sizeof(uint)
+                    ? BinaryPrimitives.ReadUInt32LittleEndian(bytes[((length - sizeof(uint)) / 2)..])
+                    : key;
+                var step = (int)(unchecked(middle * 0x9E3779B9u) >> (33 - cacheBits)) + 1;
+                entry = ref cache[(bucket + step) & (cacheSize - 1)];
+                hit = entry.RowPlusOne != 0 && MatchesCachedString(bytes, payload, offsets, entry.ValueIndex);
+            }
+            if (hit)
+            {
+                destination[row] = destination[entry.RowPlusOne - 1];
+                ++hits;
+            }
+            else
+            {
+                destination[row] = TextEncoding.UTF8.GetString(bytes);
+                entry = (index, row + 1);
+            }
+
+            if (++sampled == sampleSize)
+            {
+                if (hits < minimumHits) cache = [];
+                sampled = hits = 0;
+            }
+        }
+    }
+
+    private static bool MatchesCachedString(ReadOnlySpan<byte> bytes, byte[] payload, int[] offsets, int valueIndex)
+    {
+        var start = offsets[valueIndex];
+        return bytes.SequenceEqual(payload.AsSpan(start, offsets[valueIndex + 1] - start));
     }
 
     private delegate TValue SpanValueDecoder<out TValue>(ReadOnlySpan<byte> bytes);

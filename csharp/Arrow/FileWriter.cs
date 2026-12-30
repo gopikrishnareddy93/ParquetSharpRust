@@ -587,6 +587,7 @@ public sealed class FileWriter : IDisposable
         {
             var array = batch.Column(index);
             if (array.Length != batch.Length) throw new ArgumentException("Batch column lengths must match.", nameof(batch));
+            array.ValidateBuffers();
             _columns[index].Validate(array, 0, batch.Length);
         }
     }
@@ -645,6 +646,7 @@ public sealed class FileWriter : IDisposable
         for (var chunk = 0; chunk < array.ArrayCount; ++chunk)
         {
             var chunkArray = array.ArrowArray(chunk);
+            chunkArray.ValidateBuffers();
             adapter.Validate(chunkArray, 0, chunkArray.Length);
         }
     }

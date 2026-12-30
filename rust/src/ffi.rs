@@ -1195,6 +1195,8 @@ unsafe fn inspect_reader<T>(
 unsafe fn create_reader_handle(
     source: parquet_reader::ReaderSource,
     decryption: *const PsrDecryptionOptions,
+    thrift_container_size_limit: u32,
+    thrift_string_size_limit: u32,
     out_reader: *mut *mut c_void,
     out_metadata_ptr: *mut *mut u8,
     out_metadata_len: *mut usize,
@@ -1216,7 +1218,16 @@ unsafe fn create_reader_handle(
     unsafe {
         write_output_buffer(out_metadata_ptr, out_metadata_len, || {
             let (state, metadata_bytes) =
-                parquet_reader::ParquetFileReaderState::from_source(source, decryption_props)?;
+                if thrift_container_size_limit == 0 && thrift_string_size_limit == 0 {
+                    parquet_reader::ParquetFileReaderState::from_source(source, decryption_props)?
+                } else {
+                    parquet_reader::ParquetFileReaderState::from_source_with_limits(
+                        source,
+                        decryption_props,
+                        thrift_container_size_limit,
+                        thrift_string_size_limit,
+                    )?
+                };
             *out_reader = Box::into_raw(Box::new(state)).cast::<c_void>();
             Ok(metadata_bytes)
         })
@@ -1228,6 +1239,8 @@ pub unsafe extern "C" fn psr_reader_create_from_path(
     path: *const u8,
     path_length: usize,
     decryption: *const PsrDecryptionOptions,
+    thrift_container_size_limit: u32,
+    thrift_string_size_limit: u32,
     out_reader: *mut *mut c_void,
     out_metadata_ptr: *mut *mut u8,
     out_metadata_len: *mut usize,
@@ -1254,6 +1267,8 @@ pub unsafe extern "C" fn psr_reader_create_from_path(
             create_reader_handle(
                 source,
                 decryption,
+                thrift_container_size_limit,
+                thrift_string_size_limit,
                 out_reader,
                 out_metadata_ptr,
                 out_metadata_len,
@@ -1267,6 +1282,8 @@ pub unsafe extern "C" fn psr_reader_create_from_bytes(
     data: *const u8,
     data_length: usize,
     decryption: *const PsrDecryptionOptions,
+    thrift_container_size_limit: u32,
+    thrift_string_size_limit: u32,
     out_reader: *mut *mut c_void,
     out_metadata_ptr: *mut *mut u8,
     out_metadata_len: *mut usize,
@@ -1294,6 +1311,8 @@ pub unsafe extern "C" fn psr_reader_create_from_bytes(
             create_reader_handle(
                 source,
                 decryption,
+                thrift_container_size_limit,
+                thrift_string_size_limit,
                 out_reader,
                 out_metadata_ptr,
                 out_metadata_len,
@@ -1308,6 +1327,8 @@ pub unsafe extern "C" fn psr_reader_create_from_callbacks(
     read_at: ReadAtCallback,
     file_length: u64,
     decryption: *const PsrDecryptionOptions,
+    thrift_container_size_limit: u32,
+    thrift_string_size_limit: u32,
     out_reader: *mut *mut c_void,
     out_metadata_ptr: *mut *mut u8,
     out_metadata_len: *mut usize,
@@ -1336,6 +1357,8 @@ pub unsafe extern "C" fn psr_reader_create_from_callbacks(
             create_reader_handle(
                 source,
                 decryption,
+                thrift_container_size_limit,
+                thrift_string_size_limit,
                 out_reader,
                 out_metadata_ptr,
                 out_metadata_len,
@@ -3054,6 +3077,8 @@ mod tests {
                         payload.as_ptr(),
                         payload.len(),
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3092,6 +3117,8 @@ mod tests {
                         std::ptr::null(),
                         16,
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3108,6 +3135,8 @@ mod tests {
                         b"".as_ptr(),
                         0,
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3122,6 +3151,8 @@ mod tests {
                         b"\xff\xfe".as_ptr(),
                         2,
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3139,6 +3170,8 @@ mod tests {
                         None,
                         16,
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3154,6 +3187,8 @@ mod tests {
                         Some(failing_read_at),
                         16,
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3169,6 +3204,8 @@ mod tests {
                         Some(failing_read_at),
                         16,
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3348,6 +3385,8 @@ mod tests {
                         buf.as_ptr(),
                         buf.len(),
                         std::ptr::null(),
+                        0,
+                        0,
                         &mut reader,
                         &mut out_ptr,
                         &mut out_len,
@@ -3507,6 +3546,8 @@ mod tests {
                             Some(vec_read_at),
                             file_len,
                             std::ptr::null(),
+                            0,
+                            0,
                             &mut reader,
                             &mut meta_ptr,
                             &mut meta_len,
@@ -3518,6 +3559,8 @@ mod tests {
                             parquet_bytes.as_ptr(),
                             parquet_bytes.len(),
                             std::ptr::null(),
+                            0,
+                            0,
                             &mut reader,
                             &mut meta_ptr,
                             &mut meta_len,

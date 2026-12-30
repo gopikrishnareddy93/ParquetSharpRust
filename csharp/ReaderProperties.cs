@@ -4,6 +4,9 @@ namespace ParquetSharpRust;
 
 public sealed class ReaderProperties : IDisposable
 {
+    internal const int DefaultThriftContainerSizeLimit = 1_000_000;
+    internal const int DefaultThriftStringSizeLimit = 100_000_000;
+
     private ReaderProperties(MemoryPool memoryPool)
     {
         MemoryPool = memoryPool;
@@ -83,8 +86,8 @@ public sealed class ReaderProperties : IDisposable
 
     private long _bufferSize = 16384;
     private long _footerReadSize = 64 * 1024;
-    private int _thriftContainerSizeLimit = 1_000_000;
-    private int _thriftStringSizeLimit = 100_000_000;
+    private int _thriftContainerSizeLimit = DefaultThriftContainerSizeLimit;
+    private int _thriftStringSizeLimit = DefaultThriftStringSizeLimit;
     private bool _bufferedStreamEnabled;
     private bool _pageChecksumVerification;
     private FileDecryptionProperties? _fileDecryptionProperties;

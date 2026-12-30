@@ -258,7 +258,7 @@ fn create(sink: &Mutex<Sink>, compression: u32) -> ParquetFileWriter {
 }
 
 #[test]
-fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
+fn native_abi_and_struct_layout_are_stable_on_64_bit_targets() {
     use crate::{
         ffi::{PsrColumn, PsrColumnEncoding, PsrColumnOptions, PsrSortingColumn},
         schema::PsrType,
@@ -276,7 +276,7 @@ fn version_seven_struct_layout_is_stable_on_64_bit_targets() {
     assert_eq!(std::mem::offset_of!(PsrOptions, writer_version), 56);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_fpp), 64);
     assert_eq!(std::mem::offset_of!(PsrOptions, bloom_filter_ndv), 72);
-    assert_eq!(crate::psr_abi_version(), 11);
+    assert_eq!(crate::psr_abi_version(), 12);
     assert_eq!(size_of::<PsrColumn>(), 80);
     assert_eq!(std::mem::offset_of!(PsrColumn, data_type), 24);
     assert_eq!(std::mem::offset_of!(PsrColumn, schema_json), 64);
@@ -426,6 +426,77 @@ fn nested_tree() -> serde_json::Value {
              ]}
         ]
     })
+}
+
+fn rewrite_row_group_count(original: &[u8], row_count: i64) -> Vec<u8> {
+    use parquet::file::metadata::{ParquetMetaDataReader, ParquetMetaDataWriter};
+    let metadata = ParquetMetaDataReader::new()
+        .parse_and_finish(&bytes::Bytes::copy_from_slice(original))
+        .unwrap();
+    let row_group = metadata
+        .row_group(0)
+        .clone()
+        .into_builder()
+        .set_num_rows(row_count)
+        .build()
+        .unwrap();
+    let metadata = metadata
+        .into_builder()
+        .set_row_groups(vec![row_group])
+        .build();
+    let footer_len = u32::from_le_bytes(
+        original[original.len() - 8..original.len() - 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let mut crafted = original[..original.len() - 8 - footer_len].to_vec();
+    let footer_start = crafted.len();
+    ParquetMetaDataWriter::new(&mut crafted, &metadata)
+        .finish()
+        .unwrap();
+    let footer_len = (crafted.len() - footer_start) as u32;
+    crafted.extend_from_slice(&footer_len.to_le_bytes());
+    crafted.extend_from_slice(b"PAR1");
+    crafted
+}
+
+#[test]
+fn oversized_row_group_counts_fail_after_bounded_column_reads() {
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let sink = Mutex::new(Sink {
+        file: output.reopen().unwrap(),
+        fail: false,
+        calls: 0,
+    });
+    let mut writer = create(&sink, 0);
+    let generation = writer.append_row_group().unwrap();
+    let column = writer.next_column(generation).unwrap();
+    writer.write_batch(generation, column, &[7], &[]).unwrap();
+    let column = writer.next_column(generation).unwrap();
+    writer.write_batch(generation, column, &[9], &[1]).unwrap();
+    writer.close().unwrap();
+    let original = std::fs::read(output.path()).unwrap();
+    crate::parquet_reader::ParquetFileReaderState::from_source_with_limits(
+        crate::parquet_reader::ReaderSource::Bytes(crate::parquet_reader::BytesSource(
+            bytes::Bytes::from(original.clone()),
+        )),
+        None,
+        16,
+        1024,
+    )
+    .unwrap();
+    let crafted = rewrite_row_group_count(&original, i64::MAX);
+    let baseline = crate::thread_allocated_bytes();
+    let (reader, _) = crate::parquet_reader::ParquetFileReaderState::from_source(
+        crate::parquet_reader::ReaderSource::Bytes(crate::parquet_reader::BytesSource(
+            bytes::Bytes::from(crafted),
+        )),
+        None,
+    )
+    .unwrap();
+    assert!(reader.column_json(0, 0).is_err());
+    assert!(reader.column_binary(0, 0).is_err());
+    assert!(crate::thread_allocated_bytes() - baseline < 4 * 1024 * 1024);
 }
 
 #[test]
@@ -1680,6 +1751,10 @@ fn write_and_read_non_shredded_and_shredded_variant_columns() {
     let data = std::fs::read(output.path()).unwrap();
     let reader_plain = crate::variant::read_variant(&data, 0, 0, None).unwrap();
     let reader_shredded = crate::variant::read_variant(&data, 0, 2, None).unwrap();
+    let crafted = rewrite_row_group_count(&data, i64::from(u32::MAX));
+    let baseline = crate::thread_allocated_bytes();
+    assert!(crate::variant::read_variant(&crafted, 0, 0, None).is_err());
+    assert!(crate::thread_allocated_bytes() - baseline < 4 * 1024 * 1024);
 
     for r in [reader_plain, reader_shredded] {
         let count = u32::from_le_bytes(r[0..4].try_into().unwrap());
@@ -2905,6 +2980,8 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
                     path_str.as_ptr(),
                     path_str.len(),
                     std::ptr::null(),
+                    0,
+                    0,
                     &mut handle,
                     &mut meta_ptr,
                     &mut meta_len,
@@ -2915,6 +2992,8 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
                     bytes.as_ptr(),
                     bytes.len(),
                     std::ptr::null(),
+                    0,
+                    0,
                     &mut handle,
                     &mut meta_ptr,
                     &mut meta_len,
@@ -2926,6 +3005,8 @@ fn reader_handle_sources_round_trip_columns_variants_and_bloom_filters() {
                     Some(read_at_slice),
                     bytes.len() as u64,
                     std::ptr::null(),
+                    0,
+                    0,
                     &mut handle,
                     &mut meta_ptr,
                     &mut meta_len,
