@@ -44,11 +44,20 @@ if [[ "$action" == stage || "$action" == pack ]]; then
         # Packed debug info runs dsymutil during linking, before Cargo removes object files.
         dsym="$native_directory/$library.dSYM"
         if [[ ! -d "$dsym" ]]; then dsym="$native_directory/deps/$library.dSYM"; fi
-        cp -R "$dsym" "$symbols/"
+        dwarf="Contents/Resources/DWARF/$library"
+        if [[ ! -f "$dsym/$dwarf" || ! -s "$dsym/$dwarf" ]]; then
+            echo "Missing or empty macOS debug symbols: $dsym/$dwarf" >&2
+            exit 1
+        fi
+        # Cargo can expose the bundle through a symlink into deps.
+        staged_dsym="$symbols/$library.dSYM"
+        if [[ -L "$staged_dsym" ]]; then rm -- "$staged_dsym"; fi
+        cp -RL "$dsym" "$symbols/"
         strip -S -x -o "$destination/$library" "$native_directory/$library"
         codesign --force --sign - "$destination/$library"
         uuid="$(dwarfdump --uuid "$destination/$library" | awk '/arm64/ {print $2}')"
-        if [[ -z "$uuid" || "$uuid" != "$(dwarfdump --uuid "$symbols/$library.dSYM" | awk '/arm64/ {print $2}')" ]]; then
+        dsym_uuid="$(dwarfdump --uuid "$staged_dsym/$dwarf" | awk '/arm64/ {print $2}')"
+        if [[ -z "$uuid" || "$uuid" != "$dsym_uuid" ]]; then
             echo "Missing or mismatched arm64 dSYM UUID for $library" >&2
             exit 1
         fi
