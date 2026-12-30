@@ -57,22 +57,13 @@ $inventory = foreach ($package in $metadata.packages | Sort-Object name, version
             -or $_.FullName.Substring($packageRoot.Length) -match '[/\\](LICENSES?|LICENCES?)[/\\]'
     })
     if ($files.Count -eq 0) {
-        $sharedApacheCrates = @(
-            @{ name = "flatbuffers"; version = "25.12.19" },
-            @{ name = "parquet-variant"; version = "60.2.0" },
-            @{ name = "parquet-variant-compute"; version = "60.2.0" },
-            @{ name = "parquet-variant-json"; version = "60.2.0" }
-        )
-        $matchedApache = $sharedApacheCrates | Where-Object {
-            $_.name -eq $package.name -and $_.version -eq $package.version -and $package.license -eq "Apache-2.0"
-        }
         $sharedBsdCrates = @(
             @{ name = "alloc-stdlib"; version = "0.3.0"; companion = "alloc-no-stdlib"; companionVersion = "3.0.0" }
         )
         $matchedBsd = $sharedBsdCrates | Where-Object {
             $_.name -eq $package.name -and $_.version -eq $package.version -and $package.license -eq "BSD-3-Clause"
         }
-        if ($matchedApache) {
+        if ($package.name -eq "flatbuffers" -and $package.version -eq "26.12.11" -and $package.license -eq "Apache-2.0") {
             if (-not (Test-Path (Join-Path $root "LICENSE.txt") -PathType Leaf)) {
                 throw "The shared Apache-2.0 license for $($package.name) is missing: LICENSE.txt."
             }
